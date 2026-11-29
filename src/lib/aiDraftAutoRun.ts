@@ -18,6 +18,7 @@ import { draftDataDeps } from "@/lib/aiDraftDeps";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import {
   badAutoSendReplies, decideAutoSend, decisionConfig, draftEligibility, isAutoSendLive, isStaffReply, HUMAN_OWNS_THREAD_MS, KILL_MAX_BAD,
+  handoffPlan, withFlag, isHandoffLine, ESCALATED_FLAG,
   type AutoSendConfig, type DraftMsg, type DecisionResult,
 } from "@/lib/aiDraftModel";
 import { whatsappWindowExpired } from "@/lib/crmWindow";
@@ -70,6 +71,19 @@ async function routeToHuman(sb: SupabaseClient, id: string, reason: string): Pro
   const staff_notes = [flags, `- ${reason}`, ...bullets].filter(Boolean).join("\n");
   const r = await sb.from("crm_ai_drafts").update({ decision: "human", decision_reason: reason, staff_notes }).eq("id", id);
   if (r.error) console.error("[auto-send] route to human failed", r.error.message);
+}
+
+// The draft becomes the escalation line: no action (a hold that sends it must never move money), the
+// flag first in the notes, the reason in the notes too. True when the row now carries the line.
+async function escalateDraft(sb: SupabaseClient, id: string, why: string, line: string): Promise<boolean> {
+  const cur = await sb.from("crm_ai_drafts").select("staff_notes").eq("id", id).maybeSingle();
+  if (cur.error) return false;
+  const notes = (cur.data?.staff_notes as string | null) ?? "";
+  const r = await sb.from("crm_ai_drafts").update({
+    draft_text: line, action: null, reply_without_action: null,
+    decision: "auto_send", decision_reason: `Escalated: ${why}`, staff_notes: withFlag(notes, ESCALATED_FLAG),
+  }).eq("id", id).eq("outcome", "pending").select("id");
+  return !r.error && (r.data ?? []).length === 1;
 }
 
 async function applyAutoAction(sb: SupabaseClient, d: HoldRow) {
@@ -194,9 +208,12 @@ async function sweepStuckSends(sb: SupabaseClient, now: number): Promise<void> {
 // More than 3 auto-sends in an hour drew a complaint-shaped reply: stop, cancel the rest, say why, tell Ryan.
 async function checkKillSwitch(sb: SupabaseClient, now: number): Promise<boolean> {
   const since = new Date(now - 3600e3).toISOString();
-  const sent = await sb.from("crm_messages").select("thread_id, sent_at, auto_sent_draft_id").not("auto_sent_draft_id", "is", null).gte("sent_at", since);
+  const sent = await sb.from("crm_messages").select("thread_id, sent_at, auto_sent_draft_id, body").not("auto_sent_draft_id", "is", null).gte("sent_at", since);
   if (sent.error) throw new Error(sent.error.message);
-  const sentRows = (sent.data ?? []) as { thread_id: string; sent_at: string; auto_sent_draft_id: string }[];
+  // THE ESCALATION LINE DOESN'T COUNT: a player answering it with "refund" or "no" is answering the problem
+  // a person now owns, not saying the bot was wrong. Counting it would trip the switch on a busy night.
+  const sentRows = ((sent.data ?? []) as { thread_id: string; sent_at: string; auto_sent_draft_id: string; body: string | null }[])
+    .filter((r) => !isHandoffLine(r.body));
   if (sentRows.length <= KILL_MAX_BAD) return false;
   // Each auto-send's category decides whether "refund" counts (killReplyRx). A failed read counts every
   // word, the stricter reading.
@@ -316,7 +333,18 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
       }, effective);
       await store(draftId, d);
       if (!live) return;
-      if (d.decision === "human") { await routeToHuman(sb, draftId, d.reason); return; }
+      if (d.decision === "human") {
+        const plan = handoffPlan(output, d, {
+          windowClosed: whatsappWindowExpired(channel, lastInbound?.sent_at ?? null, now),
+          humanRepliedRecently: all.some((m) => isStaffReply(m) && now - Date.parse(m.sent_at) < HUMAN_OWNS_THREAD_MS),
+          agentOff: !!config.off_categories?.includes(output.category),
+        });
+        if (plan?.kind !== "escalate") { await routeToHuman(sb, draftId, plan?.why ?? d.reason); return; }
+        // ESCALATE (Ryan, 2026-11-29): the draft becomes the fixed line, with no action, and goes out through
+        // the same hold and send as any auto-send. The "escalated" flag keeps the chat in Needs a person.
+        const esc = await escalateDraft(sb, draftId, plan.why, plan.line);
+        if (!esc) { await routeToHuman(sb, draftId, `${plan.why} (the escalation line couldn't be set up, nothing was sent)`); return; }
+      }
       const hold = await sb.from("crm_ai_drafts").update({ hold_status: "holding", hold_until: new Date(now + config.hold_minutes * 60e3).toISOString() }).eq("id", draftId);
       // One hold per thread (partial unique index). A second one waits for a person.
       if (hold.error) await routeToHuman(sb, draftId, "Another auto-send is already waiting on this thread.");

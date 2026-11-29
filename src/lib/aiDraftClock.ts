@@ -107,7 +107,14 @@ export type ScheduleEntry = {
   status: "cancelled" | "already started or finished" | "upcoming";
   open_spots: number | null;
   max_players: number | null;
+  /** Set when open_spots was withheld: the match is within 3 hours of kickoff. */
+  spots?: "check the app for live spots";
 };
+
+// NO SPOT COUNTS NEAR KICKOFF (Ryan, 2026-11-29). Our match copy lags the live roster: on Nov 23 it said 6
+// open spots for a match the app showed full. Within 3 hours of kickoff the count is withheld.
+export const SPOTS_WITHHELD_MS = 3 * 3600e3;
+export const withholdSpots = (startUtcMs: number, now: number) => startUtcMs > now && startUtcMs - now <= SPOTS_WITHHELD_MS;
 
 // From the start of the day the player wrote (in their zone) through the next 7 days, as WALL CLOCK
 // bounds for mdapi_matches.start_date.
@@ -162,17 +169,22 @@ export function selectSchedule(args: { rows: readonly ScheduleRow[]; texts: read
     .filter((r) => r.start_date && r.start_date_utc)
     .sort((a, b) => Date.parse(a.start_date_utc!) - Date.parse(b.start_date_utc!))
     .slice(0, SCHEDULE_LIMIT)
-    .map((r) => ({
-      match_id: r.api_id,
-      field: r.field_title ?? "",
-      when_local: wallClockText(r.start_date!),
-      status: r.is_cancelled ? "cancelled" : Date.parse(r.start_date_utc!) <= args.now ? "already started or finished" : "upcoming",
-      open_spots: r.max_player_count != null && r.player_count != null ? Math.max(0, r.max_player_count - r.player_count) : null,
-      max_players: r.max_player_count,
-    }));
+    .map((r) => {
+      const withheld = !r.is_cancelled && withholdSpots(Date.parse(r.start_date_utc!), args.now);
+      return {
+        match_id: r.api_id,
+        field: r.field_title ?? "",
+        when_local: wallClockText(r.start_date!),
+        status: r.is_cancelled ? "cancelled" : Date.parse(r.start_date_utc!) <= args.now ? "already started or finished" : "upcoming",
+        open_spots: withheld ? null : r.max_player_count != null && r.player_count != null ? Math.max(0, r.max_player_count - r.player_count) : null,
+        max_players: r.max_player_count,
+        ...(withheld ? { spots: "check the app for live spots" as const } : {}),
+      };
+    });
   // The city of the named field, for a thread with no player city.
   const fieldCity = basis === "field" ? picked.find((r) => r.city_identifier)?.city_identifier ?? null : null;
-  return { basis, fields, entries, fieldCity, startsById: new Map(picked.map((r) => [r.api_id, r.start_date_utc])) };
+  const nearKickoff = entries.some((e) => e.spots != null);
+  return { basis, fields, entries, fieldCity, nearKickoff, startsById: new Map(picked.map((r) => [r.api_id, r.start_date_utc])) };
 }
 
 // ── the guards ─────────────────────────────────────────────────────────────────────────────────

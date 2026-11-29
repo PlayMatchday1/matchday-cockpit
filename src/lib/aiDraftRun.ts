@@ -146,7 +146,7 @@ export type DraftDeps = {
 };
 
 // What makes a guest pass check worth reading: our database only, so a wide net costs nothing at MatchDay.
-export const GUEST_WORDS_RX = /guests?|pass(?:es)?|fp|friends?|referr|invit|amig[oa]s?|c[oó]digo|code/i;
+export const GUEST_WORDS_RX = /\bguests?\b|\bpass(?:es)?\b|\bfp\b|\bfriends?\b|referr|invit|\bamig[oa]s?\b|c[oó]digo|\bcode\b/i;
 
 export type DraftView = {
   id: string; text: string; staff_notes: string[]; category: string | null; flags: string[]; created_at: string;
@@ -362,6 +362,7 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     veryLate: clock.reply_is_very_late,
     allowedTimeSources: [...schedule.entries.map((e) => e.when_local), ...msgs.map((m) => m.body ?? ""), playbook.text],
     guestPass: ctxIn.guestPass ?? null,
+    nearKickoff: schedule.nearKickoff,
   });
   if (!guarded.ok) return fail(guarded.error, reply);
 

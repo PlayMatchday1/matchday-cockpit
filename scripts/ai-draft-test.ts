@@ -42,6 +42,9 @@ import { draftOutcomePatch, discardPatch } from "../src/lib/aiDraftOutcome";
 import { playbookForModel } from "../src/lib/aiDraftPlaybook";
 import { crmSendLogBody, logCrmSend } from "../src/lib/crmSendLog";
 import { linkThread, type LinkIO } from "../src/lib/crmThreadLink";
+import { handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
+import { GUEST_WORDS_RX } from "../src/lib/aiDraftRun";
+import { withholdSpots } from "../src/lib/aiDraftClock";
 import { phoneDigits10, extractPhoneNumbers, decideLinkSuggestion, linkSuggestionText, phoneShapes, renderTranscript, toNoteBullets, finalStaffNotes, type LinkSuggestion } from "../src/lib/aiDraftModel";
 import { sinceText, buildClock, scheduleWindow, fieldTokens, mentionedFields, selectSchedule, timesIn, unscheduledTimes, lateReplyProblem, staleDraftReason, matchKey, type ScheduleRow } from "../src/lib/aiDraftClock";
 import type { LogStore } from "../src/lib/changeLog";
@@ -1110,13 +1113,21 @@ console.log("\nREPLY LENGTH:");
   ok("the instructions aim under 20, with a hard limit of 30 unless there are two facts", /under 20 words/.test(DRAFT_INSTRUCTIONS) && /hard limit is 30 words, unless the reply has to state two facts/.test(DRAFT_INSTRUCTIONS));
 }
 
-console.log("\nTHE 25-DAY POLICY:");
+// RULE CHANGED 2026-11-29 (Ryan): the 1st to the 5th is free, the 6th on is charged once more; no "25-day"
+// wording. The two examples gain the cancel_by fields (null once cancelled); "the 5th itself is charged"
+// became "the 5th itself is free" because that is the rule now, not to make it pass.
+console.log("\nTHE MEMBERSHIP CANCEL RULE:");
 {
   const at = (ymdCentral: string) => `${ymdCentral}T17:00:00.000Z`; // midday in Chicago
-  eq("EXAMPLE: cancel Oct 2 → no Nov 1 charge, plays through Oct 31", cancelPolicyFor(at("2026-10-02")), { basis: "cancelled_on", charged_again: false, charge_date: null, last_day_to_play: "Oct 31, 2026" });
-  eq("EXAMPLE: cancel Oct 21 → charged Nov 1, plays through Nov 30", cancelPolicyFor(at("2026-10-21")), { basis: "cancelled_on", charged_again: true, charge_date: "Nov 1, 2026", last_day_to_play: "Nov 30, 2026" });
+  eq("EXAMPLE: cancel Oct 2 → no Nov 1 charge, plays through Oct 31", cancelPolicyFor(at("2026-10-02")), { basis: "cancelled_on", charged_again: false, charge_date: null, last_day_to_play: "Oct 31, 2026", cancel_by: null, skips_charge_on: null });
+  eq("EXAMPLE: cancel Oct 21 → charged Nov 1, plays through Nov 30", cancelPolicyFor(at("2026-10-21")), { basis: "cancelled_on", charged_again: true, charge_date: "Nov 1, 2026", last_day_to_play: "Nov 30, 2026", cancel_by: null, skips_charge_on: null });
   eq("the 4th is before the 5th", cancelPolicyFor(at("2026-10-04"))?.last_day_to_play, "Oct 31, 2026");
-  eq("the 5th itself is charged once more", cancelPolicyFor(at("2026-10-05"))?.last_day_to_play, "Nov 30, 2026");
+  eq("the 5th itself is free (Ryan 2026-11-29: the 1st to the 5th)", [cancelPolicyFor(at("2026-10-05"))?.charged_again, cancelPolicyFor(at("2026-10-05"))?.last_day_to_play], [false, "Oct 31, 2026"]);
+  // NOT CANCELLED YET: the real dates a reply names (Ryan's example: "cancel by Dec 5 to skip the Jan 1 charge").
+  const today = (ymd: string) => cancelPolicyFor(null, Date.parse(at(ymd)));
+  eq("asked Nov 29: charged Dec 1 either way, cancel by Dec 5 to skip Jan 1", [today("2026-11-29")?.charge_date, today("2026-11-29")?.cancel_by, today("2026-11-29")?.skips_charge_on, today("2026-11-29")?.last_day_to_play], ["Dec 1, 2026", "Dec 5, 2026", "Jan 1, 2027", "Dec 31, 2026"]);
+  eq("asked Dec 3: cancel by Dec 5 skips Jan 1, nothing more owed", [today("2026-12-03")?.charged_again, today("2026-12-03")?.cancel_by, today("2026-12-03")?.skips_charge_on], [false, "Dec 5, 2026", "Jan 1, 2027"]);
+  eq("asked Dec 6: charged Jan 1, cancel by Jan 5 skips Feb 1", [today("2026-12-06")?.charge_date, today("2026-12-06")?.cancel_by, today("2026-12-06")?.skips_charge_on], ["Jan 1, 2027", "Jan 5, 2027", "Feb 1, 2027"]);
   eq("  and the 6th, 7th and 8th have no grace", [cancelPolicyFor(at("2026-10-06"))?.charged_again, cancelPolicyFor(at("2026-10-08"))?.charged_again], [true, true]);
   eq("December rolls into January", [cancelPolicyFor(at("2026-12-20"))?.charge_date, cancelPolicyFor(at("2026-12-20"))?.last_day_to_play], ["Jan 1, 2027", "Jan 31, 2027"]);
   eq("January rolls into a short February", cancelPolicyFor(at("2027-01-20"))?.last_day_to_play, "Feb 28, 2027");
@@ -1142,7 +1153,8 @@ console.log("\nTHE 25-DAY POLICY:");
   const noRow = buildDraftContext(lateCancel(0));
   ok("no membership in context: nothing to check against", reply("You can play through Oct 31.", noRow).ok);
   const pb = playbookForModel(readFileSync("docs/support/PLAYBOOK.md", "utf8"));
-  ok("POSITIVE CONTROL: the playbook has the rule and both examples", /cancels \*\*before the 5th\*\*/.test(pb) && /Cancel Oct 2: no Nov 1 charge, plays through Oct 31/.test(pb) && /Cancel Oct 21: charged Nov 1, plays through Nov 30/.test(pb));
+  // WORDING CHANGED 2026-11-29: rule 8 now reads "cancels **on the 1st to the 5th**". Same examples.
+  ok("POSITIVE CONTROL: the playbook has the rule and both examples", /cancels \*\*on the 1st to the 5th\*\*/.test(pb) && /Cancel Oct 2: no Nov 1 charge, plays through Oct 31/.test(pb) && /Cancel Oct 21: charged Nov 1, plays through Nov 30/.test(pb));
   ok("the old 7th-or-8th grace is gone from what the model reads", !/7th or 8th|by the 8th|after the 8th/.test(pb));
   ok("the instructions say to state it from the context, not the month name", /cancel_policy/.test(DRAFT_INSTRUCTIONS) && /Never work them out from a month name/.test(DRAFT_INSTRUCTIONS));
   const f = fake({ now: () => Date.parse(at("2026-10-21")), msgs: [{ id: "x", direction: "inbound", body: "how do I cancel", sent_at: at("2026-10-21") }], ctx: { ...lateCancel(0, true), membership: { status: "ACTIVE", since: null, renews: null, canceledAt: null, price: 6650 } } });
@@ -1231,7 +1243,8 @@ console.log("\nNO STALLING:");
   ok("  an out-of-hours auto-reply isn't our last message", !waitingOnLookup([msg("inbound", "x", 3 * H), msg("outbound", "We're back at 9am, we'll get back to you then.", 2 * H, { is_auto_reply: true }), msg("inbound", "ok", 1 * H)]));
   ok("  nothing from the player since → not waiting", !waitingOnLookup([msg("inbound", "x", 3 * H), msg("outbound", "Let me check.", 2 * H)]));
   ok("isHoldingReply reads our messages only", isHoldingReply(msg("outbound", "Let me check.", H)) && !isHoldingReply(msg("inbound", "let me check my calendar", H)));
-  ok("the instructions forbid holding lines", /Never write a holding line/.test(DRAFT_INSTRUCTIONS) && !/thank them and say you're checking/.test(DRAFT_INSTRUCTIONS));
+  // WORDING CHANGED 2026-11-29: the bullet is now "Never promise that anyone will check, confirm, ask, send...".
+  ok("the instructions forbid holding lines", /Never promise that anyone will check, confirm, ask, send/.test(DRAFT_INSTRUCTIONS) && !/thank them and say you're checking/.test(DRAFT_INSTRUCTIONS) && !/say the team will (?:check|confirm)/.test(DRAFT_INSTRUCTIONS));
 }
 
 console.log("\nAUTO-LINK FROM A TYPED NUMBER:");
@@ -1498,29 +1511,142 @@ console.log("\nNEEDS A HUMAN SECTION:");
   eq("push: the marker is per inbound", humanPushPath("m1"), "/crm/human-push/m1");
 }
 
-console.log("\nSTRIKE HOLDING REPLIES:");
+// RULE CHANGED 2026-11-29 (Ryan): a disputed strike ESCALATES. The holding line ("I need to check with the
+// match manager... we'll get back to you") promised a check, which the bot no longer does. The old
+// "the holding line can send" positive became "the holding line never sends"; the promise negatives stay.
+console.log("\nSTRIKE DISPUTES ESCALATE:");
 {
   const on: AutoSendConfig = { auto_categories: ["strike", "veo"], action_categories: [], credit_cap_cents: 1500, hold_minutes: 3, enabled: true, shadow: false };
   const ctx: DecisionContext = { context: buildDraftContext(lateCancel(0)), windowClosed: false, humanRepliedRecently: false, guestPass: null };
   const hold = "Thanks for letting us know! I need to check with the match manager on that one, and we'll get back to you as soon as we hear.";
   const dispute = (reply: string, over: Record<string, unknown> = {}) => decideAutoSend({ reply, category: "strike", flags: ["strike_dispute"], action: null, ...over }, ctx, on);
-  eq("POSITIVE: the holding line can send", dispute(hold).decision, "auto_send");
+  eq("the old holding line never sends now", dispute(hold), { decision: "human", reason: STRIKE_DISPUTE_NOTE });
+  const plan = handoffPlan({ reply: hold, category: "strike", flags: ["strike_dispute"], action: null }, dispute(hold), { windowClosed: false, humanRepliedRecently: false, agentOff: false });
+  eq("  and the handoff is the escalation line", plan?.kind, "escalate");
   for (const b of ["We removed it.", "I'll remove that strike", "Your strike was cleared", "We'll clear it", "We reset your strikes", "It's been taken off", "I'll have it taken off, the match manager agreed", "You have 2 strikes, I'll check with the match manager", "You're at two strikes, checking with the match manager", "1 active strike, let me ask the match manager", "That won't count, I'll ask the match manager"]) {
     const r = dispute(b);
     ok(`NEGATIVE: "${b}" routes to a person`, r.decision === "human" && r.reason.startsWith(STRIKE_DISPUTE_NOTE));
   }
-  ok("NEGATIVE: a dispute reply that isn't the holding line", /holding line/.test(dispute("Thanks, we're looking into it.").reason));
   ok("a strike question with no dispute can send", decideAutoSend({ reply: "Strikes are for members, and 4 of them is a week's suspension.", category: "strike", flags: [], action: null }, ctx, on).decision === "auto_send");
   ok("  but it can't state a count either", decideAutoSend({ reply: "You have 3 strikes.", category: "strike", flags: [], action: null }, ctx, on).decision === "human");
-  ok("a strike can never act, with or without being on the action list", dispute(hold, { action: { kind: "credit", amount_cents: 1200, reason: "x" } }).decision === "human" && decideAutoSend({ reply: hold, category: "strike", flags: ["strike_dispute"], action: { kind: "credit", amount_cents: 1200, reason: "x" } }, ctx, { ...on, action_categories: ["strike"] }).decision === "human");
+  ok("a strike can never act", decideAutoSend({ reply: "Strikes are for members.", category: "strike", flags: [], action: { kind: "credit", amount_cents: 1200, reason: "x" } }, ctx, { ...on, action_categories: ["strike"] }).decision === "human");
   eq("strike can be turned on to send", AUTO_CATEGORIES.includes("strike"), true);
   eq("strike can't be turned on to act", AUTO_ACTION_CATEGORIES.includes("strike"), false);
-  eq("strike not turned on → human, with the note", dispute(hold, {}).decision === "auto_send" && decideAutoSend({ reply: hold, category: "strike", flags: ["strike_dispute"], action: null }, ctx, { ...on, auto_categories: [] }).reason, STRIKE_DISPUTE_NOTE);
   eq("the flag on any other category still stops it", decideAutoSend({ reply: hold, category: "veo", flags: ["strike_dispute"], action: null }, ctx, on).reason, STRIKE_DISPUTE_NOTE);
-  ok("another flag beside the dispute still stops it", decideAutoSend({ reply: hold, category: "strike", flags: ["strike_dispute", "escalate"], action: null }, ctx, on).reason === "Escalate");
   const pb = playbookForModel(readFileSync("docs/support/PLAYBOOK.md", "utf8"));
-  ok("POSITIVE CONTROL: the playbook has the strike answer", /check with the match manager on that/.test(pb));
+  // RULE CHANGED 2026-11-29: the strike answer is "escalate", not the holding line. Same positive control, new text.
+  ok("POSITIVE CONTROL: the playbook has the strike answer", /\*\*What to do:\*\* escalate \(rules 10 and 27\)/.test(pb));
+  ok("the playbook no longer carries the strike holding line", !/check with the match manager on that/.test(pb));
+  ok("the playbook has no 25-day wording, the swap rule and both fixed lines", !/25[- ]day/i.test(pb) && /tap View Teams, tap their spot and pick another one/.test(pb) && pb.includes(ESCALATION_LINE) && pb.includes(RENTAL_LINE));
   ok("the playbook's strike answer no longer states a count", !/I see \{n\} strike/.test(pb));
+}
+
+const baseOut = (): DraftOutput => ({ reply: "", staff_notes: [], category: "other", flags: [], offers_courtesy_credit: false, match_ids: [], next_step: "answer", bot_question: null });
+// ESCALATION, BOT QUESTIONS, NO PROMISES (Ryan, 2026-11-29). Every real line below went out on its own in
+// the two weeks to Nov 29, or is the exact reply that started a fix.
+console.log("\nESCALATION AND BOT QUESTIONS:");
+{
+  const on: AutoSendConfig = { auto_categories: ["logistics", "veo", "booking", "match_cancelled", "membership_billing", "guest_pass"], action_categories: [], credit_cap_cents: 1500, hold_minutes: 3, enabled: true, shadow: false };
+  const ctx: DecisionContext = { context: buildDraftContext(lateCancel(0)), windowClosed: false, humanRepliedRecently: false, guestPass: null };
+  const free = { windowClosed: false, humanRepliedRecently: false, agentOff: false };
+  const d = (reply: string, category: string, over: Record<string, unknown> = {}) => ({ reply, category, flags: [] as string[], action: null, ...over });
+  for (const line of [
+    "Thanks Andres. Tonight's Lou Fusz match still shows as on in our records, so the team will confirm with the city manager what happened.",
+    "Hey Ezra, the team will ask Leo and the ATH Pearland staff about your wallet from Tuesday night's match.",
+    "Since it's not on your account, we'll send you the Veo link here.",
+    "Thursday's match is still inside the 24 to 48 hour window, so look for the Veo link in the match chat by tonight.",
+    "Guest passes work as a code your friends enter. A teammate will send you yours.",
+    "I'm passing this to the team so they can look at restoring your free first match.",
+    "Let me take a look at your account.",
+    "Let me find your booking.",
+    "We'll get back to you soon.",
+    "Someone will be in touch.",
+  ]) ok(`BLOCKED: "${line.slice(0, 60)}"`, decideAutoSend(d(line, "logistics"), ctx, on).reason.startsWith(STALL_REASON_LEAD));
+  ok("POSITIVE CONTROL: a plain answer still sends", decideAutoSend(d("We play in the rain, and only call it for lightning.", "logistics"), ctx, on).decision === "auto_send");
+  ok("POSITIVE CONTROL: the escalation line itself isn't a stall", decideAutoSend(d(ESCALATION_LINE, "logistics"), ctx, on).decision === "auto_send");
+  eq("the escalation line is exactly Ryan's", ESCALATION_LINE, "Hi, I need to escalate this to someone who can help.");
+  // FIELD RENTALS (Ryan, 2026-11-29): all five details in → this exact line, then Needs a person like any escalation.
+  eq("the rental line is exactly Ryan's", RENTAL_LINE, "Thanks, that's everything we need for your rental request.");
+  ok("the wider filter lets the rental line through", stallPhrase(RENTAL_LINE) === null && decideAutoSend(d(RENTAL_LINE, "field_rental"), ctx, { ...on, auto_categories: [...on.auto_categories, "field_rental"] }).decision === "auto_send");
+  ok("POSITIVE CONTROL: the old rental promise is still blocked", stallPhrase("Thanks, that's everything we need. The city team will confirm availability with you.") !== null);
+  const rental = d("", "field_rental", { next_step: "escalate", flags: ["team_follow_up"] });
+  const rentalPlan = handoffPlan(rental, decideAutoSend(rental, ctx, on), free);
+  eq("a rental with every detail escalates with the rental line", rentalPlan?.kind === "escalate" ? rentalPlan.line : rentalPlan?.kind, RENTAL_LINE);
+  eq("  any other escalation gets the plain line", (() => { const e = d("", "logistics", { next_step: "escalate" }); const p = handoffPlan(e, decideAutoSend(e, ctx, on), free); return p?.kind === "escalate" ? p.line : p?.kind; })(), ESCALATION_LINE);
+  ok("  and after the rental line, a new message from the player sends nothing more", alreadyEscalated([msg("inbound", "Nov 14, LBJ, 6pm, 2 hours, 20 people", 2 * H), msg("outbound", RENTAL_LINE, 1.5 * H, { auto_sent_draft_id: "x" } as Partial<DraftMsg>), msg("inbound", "great!", 1 * H)]));
+  ok("the instructions name the rental line", DRAFT_INSTRUCTIONS.includes(RENTAL_LINE));
+
+  // next_step decides before anything else.
+  const bq = d("", "other", { next_step: "bot_question", bot_question: { question: "Can a guest use the free first match?", best_guess: "No", checked: "playbook" } });
+  eq("bot_question never sends, and carries the question", decideAutoSend(bq, ctx, on), { decision: "human", reason: `${BOT_QUESTION_LEAD}: Can a guest use the free first match?` });
+  eq("  its handoff sends nothing", handoffPlan(bq, decideAutoSend(bq, ctx, on), free)?.kind, "bot_question");
+  const esc = d("", "logistics", { next_step: "escalate" });
+  eq("escalate never sends the model's reply", decideAutoSend(esc, ctx, on), { decision: "human", reason: ESCALATE_REASON });
+  eq("  its handoff is the escalation line", handoffPlan(esc, decideAutoSend(esc, ctx, on), free)?.kind, "escalate");
+  ok("  even in a category that always goes to a person (complaint)", handoffPlan(d("", "complaint", { next_step: "escalate" }), decideAutoSend(d("", "complaint", { next_step: "escalate" }), ctx, on), free)?.kind === "escalate");
+  ok("an answer that sends has no handoff", handoffPlan(d("Yes", "logistics"), decideAutoSend(d("Yes", "logistics"), ctx, on), free) === null);
+  // A blocked "we'll check" line: an action category escalates, a fact goes to Ryan.
+  const refundStall = d("The team will confirm with the city manager.", "match_cancelled");
+  eq("a stall about a cancelled match escalates", handoffPlan(refundStall, decideAutoSend(refundStall, ctx, on), free)?.kind, "escalate");
+  const factStall = d("The team will confirm tonight's 9:15 runs that way.", "logistics");
+  eq("a stall about a fact becomes a bot question", handoffPlan(factStall, decideAutoSend(factStall, ctx, on), free)?.kind, "bot_question");
+  const wallet = d("The team will ask Leo about your wallet.", "logistics", { flags: ["team_follow_up"] });
+  eq("a lost item flagged for follow-up escalates", handoffPlan(wallet, decideAutoSend(wallet, ctx, on), free)?.kind, "escalate");
+  // Silent: nothing goes to the player.
+  eq("silent when a person replied in the last 2 hours", handoffPlan(esc, decideAutoSend(esc, ctx, on), { ...free, humanRepliedRecently: true })?.kind, "silent");
+  eq("silent when the WhatsApp window is closed", handoffPlan(esc, decideAutoSend(esc, ctx, on), { ...free, windowClosed: true })?.kind, "silent");
+  eq("silent when the agent is off for the category", handoffPlan(esc, decideAutoSend(esc, ctx, on), { ...free, agentOff: true })?.kind, "silent");
+  eq("silent when the draft failed a check", handoffPlan({ ...esc, guardError: "x" }, decideAutoSend({ ...esc, guardError: "x" }, ctx, on), free)?.kind, "silent");
+  eq("under 16 is a person's call, silent", handoffPlan(d("x", "age", { flags: ["under_16"] }), decideAutoSend(d("x", "age", { flags: ["under_16"] }), ctx, on), free)?.kind, "silent");
+  // One escalation per wait.
+  const escalated = [msg("inbound", "my wallet", 3 * H), msg("outbound", ESCALATION_LINE, 2 * H, { auto_sent_draft_id: "x" } as Partial<DraftMsg>), msg("inbound", "any news??", 1 * H)];
+  ok("alreadyEscalated: our last message was the line", alreadyEscalated(escalated));
+  ok("POSITIVE CONTROL: a person replied after it → not escalated", !alreadyEscalated([...escalated.slice(0, 2), msg("outbound", "Found it!", 1.5 * H, { sent_by_user_id: "u" } as Partial<DraftMsg>), msg("inbound", "thanks", 1 * H)]));
+  const again = decideAutoSend(esc, { ...ctx, msgs: escalated }, on);
+  eq("the player writes again after it → a person, nothing sent", [again.reason, handoffPlan(esc, again, free)?.kind], [ALREADY_ESCALATED, "silent"]);
+  // The flag that keeps the chat in Needs a person.
+  eq("withFlag adds to the flags line", withFlag("[flags: team_follow_up]\n- note", "escalated"), "[flags: team_follow_up, escalated]\n- note");
+  eq("withFlag creates one", withFlag("- note", "escalated"), "[flags: escalated]\n- note");
+  eq("withFlag doesn't repeat", withFlag("[flags: escalated]", "escalated"), "[flags: escalated]");
+  const sentEsc: AttentionDraft = { id: "e", thread_id: "t", based_on_message_id: "m", created_at: iso(H), outcome: "sent_unchanged", error: null, decision: "auto_send", decision_reason: "Escalated: Escalate", decision_shadow: false, hold_status: "sent", hold_note: null, hold_until: null, action_status: null, staff_notes: "[flags: escalated]\n- Lost wallet", action: null };
+  eq("an escalation that went out stays in Needs a person, with why", attentionFor({ awaiting: false, draft: sentEsc, humanRepliedSinceDraft: false }), { section: "human", reason: "Escalated: Escalate", hold_until: null });
+  eq("  until a person replies", attentionFor({ awaiting: false, draft: sentEsc, humanRepliedSinceDraft: true }), null);
+
+  // No staff moves.
+  ok("BLOCKED: the real spot swap reply", guardDraft({ ...baseOut(), reply: "Hey Kingston, no need to cancel, we can switch you! Which match and time do you want to move to?", category: "booking" }, { courtesy_credit_eligible: false }).ok === false);
+  for (const line of ["Yes, we can move you if the new match has an open spot!", "I'll move you over to the orange team.", "Next time, message us first and we can move you over."]) ok(`BLOCKED: "${line}"`, movePromise(line) != null);
+  ok("POSITIVE CONTROL: the self-serve answer passes", movePromise("You can switch yourself: open the match, tap View Teams, tap your spot and pick another one.") == null && guardDraft({ ...baseOut(), reply: "You can switch yourself: open the match, tap View Teams, tap your spot and pick another one.", category: "booking" }, { courtesy_credit_eligible: false }).ok);
+
+  // No spot counts within 3 hours of kickoff.
+  const T = Date.parse("2026-11-24T00:00:00Z");
+  const near = guardDraft({ ...baseOut(), reply: "Good news, tonight's 8pm at Keswick Park still has 6 open spots.", category: "booking" }, { courtesy_credit_eligible: false, nearKickoff: true });
+  ok("BLOCKED: the real Keswick reply near kickoff", near.ok === false);
+  ok("POSITIVE CONTROL: the same reply further out passes", guardDraft({ ...baseOut(), reply: "Good news, tonight's 8pm at Keswick Park still has 6 open spots.", category: "booking" }, { courtesy_credit_eligible: false, nearKickoff: false }).ok);
+  ok("the spot pattern reads the shapes players see", ["6 open spots", "a few spots left", "spots available", "still has room", "it's not full"].every(statesSpotCount) && !statesSpotCount("Book More Spots from the Home tab"));
+  ok("withholdSpots: 2h59m out yes, 3h01m out no, started no", withholdSpots(T + 179 * 60e3, T) && !withholdSpots(T + 181 * 60e3, T) && !withholdSpots(T - 60e3, T));
+  const sched = selectSchedule({ rows: [
+    { api_id: 1, field_title: "Keswick Park", start_date: "2026-11-24T01:00:00.000Z", start_date_utc: new Date(T + 2 * H).toISOString(), city_identifier: "ATL", is_cancelled: false, player_count: 12, max_player_count: 18 },
+    { api_id: 2, field_title: "Keswick Park", start_date: "2026-11-26T01:00:00.000Z", start_date_utc: new Date(T + 50 * H).toISOString(), city_identifier: "ATL", is_cancelled: false, player_count: 12, max_player_count: 18 },
+  ] as ScheduleRow[], texts: ["Keswick today?"], cityCode: "ATL", now: T });
+  eq("the schedule withholds the near match's count and keeps the far one", sched.entries.map((e) => [e.open_spots, e.spots ?? null]), [[null, "check the app for live spots"], [6, null]]);
+  eq("  and says it is near kickoff", sched.nearKickoff, true);
+
+  // Membership replies name real dates.
+  const mctx: DecisionContext = { ...ctx, msgs: [msg("inbound", "how do I avoid the next charge?", 1 * H)] };
+  eq("BLOCKED: \"cancel before the 5th\"", decideAutoSend(d("Cancel before the 5th and you won't be charged next month.", "membership_billing"), mctx, on).decision, "human");
+  ok("POSITIVE CONTROL: real dates go through that check", !/real dates/.test(decideAutoSend(d("Cancel by Dec 5, 2026 to skip the Jan 1, 2027 charge.", "membership_billing"), mctx, on).reason));
+  ok("the instructions carry the self-serve swap and the escalation order", /tap View Teams, tap their spot and pick another one/.test(DRAFT_INSTRUCTIONS) && /"escalate": only when a person has to take an action/.test(DRAFT_INSTRUCTIONS) && /never write "the 5th"/.test(DRAFT_INSTRUCTIONS));
+
+  // The schema and the parse.
+  ok("the schema requires next_step and bot_question", (DRAFT_OUTPUT_SCHEMA.required as readonly string[]).includes("next_step") && (DRAFT_OUTPUT_SCHEMA.required as readonly string[]).includes("bot_question"));
+  const parsed = parseDraftOutput(JSON.stringify({ ...baseOut(), next_step: "bot_question", bot_question: { question: "Call me at 512-555-0100, can guests use it?", best_guess: "no", checked: "x" } }));
+  eq("parse keeps next_step, scrubs a phone out of the question", [parsed?.next_step, parsed?.bot_question?.question], ["bot_question", "Call me at [phone], can guests use it?"]);
+  eq("an old-shape reply parses as answer with no question", [parseDraftOutput(JSON.stringify(baseOut()))?.next_step, parseDraftOutput(JSON.stringify(baseOut()))?.bot_question], ["answer", null]);
+
+  // THE BUG FOUND ON THE WAY (on main since dcf9f2f): the guest words pattern held literal backspace
+  // characters where \b belonged, so "guest" and "pass" never matched.
+  ok("guest words match \"guest pass\" and \"my friend\"", GUEST_WORDS_RX.test("how do I get my guest pass") && GUEST_WORDS_RX.test("can my friend come"));
+  ok("POSITIVE CONTROL: a match question isn't a guest ask", !GUEST_WORDS_RX.test("is the 8pm still on"));
 }
 
 console.log("\nIMAGES:");

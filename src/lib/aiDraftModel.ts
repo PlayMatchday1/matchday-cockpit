@@ -235,22 +235,39 @@ export function unconfirmedReason(c: Pick<DraftContextIn, "linked" | "accountCou
   return c.accountCount != null && c.accountCount > 1 ? `Number is on ${c.accountCount} accounts.` : "Number is on more than one account.";
 }
 
-// THE 25-DAY POLICY (Ryan, 2026-10-31). Cancel before the 5th: no charge on the 1st, plays through the end
-// of this month. Cancel on or after the 5th: charged once more on the 1st, plays through the end of that
-// following month. A cancel is an event, so its day is the Central day the member pressed the button.
-export type CancelPolicy = { basis: "cancelled_on" | "if_cancelled_today"; charged_again: boolean; charge_date: string | null; last_day_to_play: string };
+// THE MEMBERSHIP CANCEL RULE (Ryan, 2026-11-29, replacing the "25-day policy" wording and fixing the 5th).
+// Members are billed on the 1st for the month ahead. Cancel on the 1st to the 5th: no more charges, plays
+// until the end of that month. Cancel on the 6th or later: one last charge on the next 1st, plays until the
+// end of that next month. The $1 intro and prorated joiners follow the same rule. A cancel is an event, so
+// its day is the Central day the member pressed the button. Replies always name real dates ("cancel by
+// Dec 5 to skip the Jan 1 charge"), never "the 5th" or "next month" alone: cancel_by and skips_charge_on
+// are those dates for a member who hasn't cancelled.
+export type CancelPolicy = {
+  basis: "cancelled_on" | "if_cancelled_today"; charged_again: boolean; charge_date: string | null; last_day_to_play: string;
+  /** Not cancelled yet: the last day a cancel avoids the charge on skips_charge_on. Null once cancelled. */
+  cancel_by: string | null; skips_charge_on: string | null;
+};
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const LAST_FREE_CANCEL_DAY = 5;
 export function cancelPolicyFor(canceledAt: string | null | undefined, nowMs?: number): CancelPolicy | null {
   const at = canceledAt ? Date.parse(canceledAt) : nowMs;
   if (at == null || !Number.isFinite(at)) return null;
   const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(at).split("-").map(Number);
-  const chargedAgain = d >= 5;
+  const chargedAgain = d > LAST_FREE_CANCEL_DAY;
   // Date.UTC(y, month, 0) is the last day of the month before `month`, and month is 1-based here.
   const lastMonth = chargedAgain ? m + 1 : m;
   const last = new Date(Date.UTC(y, lastMonth, 0));
   const first = new Date(Date.UTC(y, m, 1));
   const label = (x: Date) => `${MONTH_NAMES[x.getUTCMonth()]} ${x.getUTCDate()}, ${x.getUTCFullYear()}`;
-  return { basis: canceledAt ? "cancelled_on" : "if_cancelled_today", charged_again: chargedAgain, charge_date: chargedAgain ? label(first) : null, last_day_to_play: label(last) };
+  // Not cancelled: within the 1st to the 5th, cancelling by this month's 5th skips next month's 1st;
+  // from the 6th, next month's 1st is owed either way, so the date that matters is next month's 5th.
+  const byMonth = chargedAgain ? m : m - 1; // 0-based month of the cancel_by date
+  const cancelBy = canceledAt ? null : new Date(Date.UTC(y, byMonth, LAST_FREE_CANCEL_DAY));
+  const skips = canceledAt ? null : new Date(Date.UTC(y, byMonth + 1, 1));
+  return {
+    basis: canceledAt ? "cancelled_on" : "if_cancelled_today", charged_again: chargedAgain, charge_date: chargedAgain ? label(first) : null, last_day_to_play: label(last),
+    cancel_by: cancelBy ? label(cancelBy) : null, skips_charge_on: skips ? label(skips) : null,
+  };
 }
 
 export function buildDraftContext(c: DraftContextIn) {
@@ -330,36 +347,46 @@ How to write the reply:
 - Use the player's first name when you have it, at most once.
 - Reply in the language the player wrote in.
 - Answer what they actually asked, using the facts in PLAYER CONTEXT. Never invent an amount, date, code, match or policy. If you need something you don't have, ask the player for the one piece you need.
-- Never write a holding line: "give me a sec", "let me check", "let me look", "the team's checking", "still on it", "we'll get back to you". Nobody follows those up. Answer now, or ask the player the one question that lets you answer. Only when the answer needs a lookup that only staff can do, say once, plainly, what the team will check: that draft always goes to a person, never out on its own.
+- NEXT STEP, IN THIS ORDER (set next_step):
+  1. "answer": answer from the playbook, PLAYER CONTEXT and SAVED ANSWERS. This is what most replies are.
+  2. "ask_player": you need one piece of information only the player has (which match, which field, the phone number on their account). Ask for it, in one short question.
+  3. "bot_question": you don't know a fact or a policy, and nothing in the playbook, PLAYER CONTEXT or SAVED ANSWERS covers it. Don't guess and don't escalate: set reply to "" and fill bot_question (the question in plain words, your best guess at the answer, and what you checked). Ryan answers it, and nothing goes to the player until he does.
+  4. "escalate": only when a person has to take an action you can't: a refund or a credit, a footage or Veo problem, a lost item, an injury, a complaint, a match manager or field problem on the night, or anything that changes a booking or a charge. Set reply to "" and say in staff_notes what the person has to do. The system sends the player one fixed line ("Hi, I need to escalate this to someone who can help.") and hands the chat to a person. Escalation is a last resort. A field rental (category field_rental) with all five details in also escalates, with flag team_follow_up; for that one the system sends "Thanks, that's everything we need for your rental request." instead.
+- Never promise that anyone will check, confirm, ask, send, look, follow up or get back to the player later, and never give a time ("by tonight", "shortly"). No "give me a sec", "let me check", "let me take a look", "the team will confirm", "we'll send you the link". Nobody follows those up. If you'd need one, pick next_step 3 or 4 instead.
+- A player can swap their own spot or team inside a match: open the match, tap View Teams, tap their spot and pick another one (update the app if they don't see it). Moving to a different match is a cancel and a rebook under the normal cancel policy. Never say staff will move or switch them.
 - You can propose one action, which a staff member applies by pressing a button (see "action" below). Without a proposed action, never say a credit, refund, code, strike removal, move, hold or cancellation is done. Say "I'll" or "let me" only for an action staff will take, and name that action in staff_notes.
 - Only offer a courtesy credit when PLAYER CONTEXT says courtesy_credit_eligible is true, and set offers_courtesy_credit to true when you do.
 - A credit action's amount is the match_price of the match in question, never the paid amount. Never propose a credit for a member's match, a match already marked club_cancelled, or a cancel more than 24 hours before kickoff: those are either nothing to credit or credited automatically.
-- A membership's last day to play and whether there's one more charge come from membership.cancel_policy in PLAYER CONTEXT: state last_day_to_play and charge_date as written there. Never work them out from a month name. It's worked out from cancelled_on, or from today if they haven't cancelled yet (basis says which).
+- A membership's last day to play and whether there's one more charge come from membership.cancel_policy in PLAYER CONTEXT: state last_day_to_play and charge_date as written there, and for a member who hasn't cancelled, cancel_by and skips_charge_on ("cancel by Dec 5, 2026 to skip the Jan 1, 2027 charge"). Never work them out from a month name, and never write "the 5th", "the 1st" or "next month" on their own: always the real date. It's worked out from cancelled_on, or from today if they haven't cancelled yet (basis says which).
 - You cannot cancel a membership. Give the in-app cancel steps and put "Cancel requested: confirm in Player Lookup or walk them through the app." in staff_notes.
-- Answer camera questions only from recorded_fields in PLAYER CONTEXT. It lists the fields in the player's city with a camera on recent or upcoming matches, with how many: recorded_matches lower than matches means the camera rotates, so say it's only on some matches. A field not listed had no camera on those matches. If recorded_fields is empty, say the team will check. Never answer from memory.
-- A player's images may be attached, for the last few images in what they just sent. Describe what the image shows in your first staff note and use it to answer: a Home tab screenshot confirms the member number for guest passes, a strike screen names the match, an error dialog says what failed. Never read a payment number, email or phone number out of an image into the reply or the notes. If you can't make out an attached image, set image_unreadable to true and say the team will check.
-- When a player disputes a strike, the only reply is a holding line: acknowledge it, say we'll check with the match manager, and promise nothing. Never say a strike is or will be removed, cleared, reset or taken off, and never state how many strikes they have.
+- Answer camera questions only from recorded_fields in PLAYER CONTEXT. It lists the fields in the player's city with a camera on recent or upcoming matches, with how many: recorded_matches lower than matches means the camera rotates, so say it's only on some matches. A field not listed had no camera on those matches. If recorded_fields is empty, that's a bot_question. A video that should be up and isn't is a footage problem: escalate. Never answer from memory.
+- A player's images may be attached, for the last few images in what they just sent. Describe what the image shows in your first staff note and use it to answer: a Home tab screenshot confirms the member number for guest passes, a strike screen names the match, an error dialog says what failed. Never read a payment number, email or phone number out of an image into the reply or the notes. If you can't make out an attached image, set image_unreadable to true and escalate.
+- When a player disputes a strike, escalate. Never say a strike is or will be removed, cleared, reset or taken off, and never state how many strikes they have.
+- OPEN SPOTS: SCHEDULE gives open_spots only for matches more than 3 hours away. For a match closer than that, open_spots is null: never state a spot count, tell the player the app shows live spots.
+- SAVED ANSWERS, when present, are Ryan's own answers to questions the bot asked him. They're policy: use them like the playbook.
 - EXAMPLES OF HOW THE TEAM WRITES, when present, show length and voice only. Copy how they sound. Never take a fact, amount, date, match or name from them.
-- Answer what you can before you ask. If PLAYER CONTEXT says account_confirmed is false, we don't know which account is writing: state no account facts at all (no credits, bookings, membership, strikes or matches, and nothing about what happened to their booking). The rules themselves are not account facts, so still explain the rule that applies to what they asked (for example, a cancel more than 24 hours before kickoff goes back to their account automatically as credit), then ask for the phone number on their MatchDay account (it's in their profile in the app; never ask for an email), and say what you'll do once you have it. Don't make them wait a round trip just to learn the policy. When a player sends the phone number on their account and it matches exactly one account, the system links it before you write, so PLAYER CONTEXT already has their account: answer their real question in this reply. If account_confirmed is still false after they sent a number, say that number isn't on a single account and a teammate will link it.
+- Answer what you can before you ask. If PLAYER CONTEXT says account_confirmed is false, we don't know which account is writing: state no account facts at all (no credits, bookings, membership, strikes or matches, and nothing about what happened to their booking). The rules themselves are not account facts, so still explain the rule that applies to what they asked (for example, a cancel more than 24 hours before kickoff goes back to their account automatically as credit), then ask for the phone number on their MatchDay account (it's in their profile in the app; never ask for an email). Don't make them wait a round trip just to learn the policy. When a player sends the phone number on their account and it matches exactly one account, the system links it before you write, so PLAYER CONTEXT already has their account: answer their real question in this reply. If account_confirmed is still false after they sent a number, escalate: a person links the account.
 - Time matters. CLOCK says what time it is now and when the player wrote. Read "today", "tonight" and "tomorrow" from when the PLAYER wrote, not from now. If what they asked about has already happened, say so kindly and point to the next real option.
-- Never work out how long ago a match was, or say a video should be up by now, unless the context gives that match's date and time. If it doesn't, say the team will check.
-- SCHEDULE lists the real matches at the field they named (or in their city). Quote match times ONLY from SCHEDULE. Never state a match time that isn't there. If SCHEDULE is empty or missing what they need, say the team will check.
+- Never work out how long ago a match was, or say a video should be up by now, unless the context gives that match's date and time. If it doesn't, ask the player which match.
+- SCHEDULE lists the real matches at the field they named (or in their city). Quote match times ONLY from SCHEDULE. Never state a match time that isn't there. If SCHEDULE is empty or missing what they need, ask the player which field and day, or point them to the app for times.
 - Apologize only when we actually caused a problem: a match we cancelled, a mistake on our side, or a wait over 24 hours (CLOCK says reply_is_very_late is true; then open with a short, natural sorry for the wait). Never open with an apology by default, and never apologize for a wait under 24 hours. (Separately, never apologize for how long a video takes.)
 - When a player asks for a refund, give the credit answer directly and positively: where the money goes (their MatchDay account, as credit) and how they use it (it applies automatically on their next booking). Don't escalate on the first ask. Escalate (flag "escalate" and "refund_pushback") only if they push back after hearing it.
-- A match in recent_matches with cut_short set was stopped early on our side (lights, weather, injury). Treat a question about it like a match we cancelled: category match_cancelled, propose a credit of its match_price. If the player says a match was stopped early (lights out, weather) and no match in recent_matches has cut_short, don't promise anything: say the team will confirm with the city manager.
+- A match in recent_matches with cut_short set was stopped early on our side (lights, weather, injury). Treat a question about it like a match we cancelled: category match_cancelled, propose a credit of its match_price. If the player says a match was stopped early (lights out, weather, no host) and no match in recent_matches has cut_short, escalate: don't promise anything.
 - MEMBERSHIP REFUNDS follow membership_refund in PLAYER CONTEXT and nothing else. eligible true: write the reply as done ("We've refunded your $71.99 charge and ended your membership."); staff refund it before sending. eligible false or null: no refund, and don't apologize for the policy. If they already cancelled, confirm there are no more charges and they can play through membership.cancel_policy.last_day_to_play. If they haven't, give the in-app cancel steps and say, from membership.cancel_policy, whether one more charge comes on charge_date. Firm and friendly. Never promise a membership refund when eligible isn't true.
-- GUEST PASSES follow guest_pass in PLAYER CONTEXT and nothing else: do what its "say" says, category guest_pass. Never write a guest code yourself; the code only ever appears as the literal placeholder {code}, which the server fills in. If guest_pass is null and they ask about guest passes, say a teammate will send it and propose no action.
+- GUEST PASSES follow guest_pass in PLAYER CONTEXT and nothing else: do what its "say" says, category guest_pass. Never write a guest code yourself; the code only ever appears as the literal placeholder {code}, which the server fills in. If guest_pass is null, or its answer leaves it to a person, and they ask about guest passes, escalate and propose no action.
 - CITY: if city_unknown is true and the player hasn't said where they play, end the reply with one short question asking which city or field they play at. Set city_guess to one code from known_cities only when the conversation makes their city clear, otherwise "".
-- If the conversation is not something a reply can handle (a safety problem, a legal threat, a refund demand after the credit answer), write a short kind holding reply and set the flag.
+- If the conversation is not something a reply can handle (a safety problem, a legal threat, a refund demand after the credit answer), escalate and set the flag.
 
 Output fields:
-- reply: the message text for the player, or "" if no reply should be sent. When you propose an action, write this as if the action is done ("We've credited $8.00 to your account, it'll apply to your next booking").
+- next_step: "answer", "ask_player", "bot_question" or "escalate" (see NEXT STEP above).
+- bot_question: only when next_step is "bot_question": question (what you need answered, in plain words, with no player name, phone or email), best_guess (what you think the answer is), checked (what you looked at). Otherwise all three are "".
+- reply: the message text for the player, or "" if no reply should be sent (always "" for bot_question and escalate). When you propose an action, write this as if the action is done ("We've credited $8.00 to your account, it'll apply to your next booking").
 - reply_without_action: when you propose an action, the same answer without claiming the action happened, for staff who won't press the button. "" when action.kind is "none".
 - action: one proposed action, only for these categories: needs_credit, player_cancel, match_cancelled, membership_billing, guest_pass, promo_code. kind is "credit" (amount_cents is the match price in cents), "issue_guest_code" (amount_cents is null; the server builds the code, so never write one: put the literal placeholder {code} in reply and say it's live in a few minutes), or "none" (amount_cents is null, reason is ""). reason is one line for the audit log, with no name, phone or email in it.
 - staff_notes: at most 3 short bullets for staff only, never shown to the player, most important first, plain words. Never repeat a line, and never restate that the account is unconfirmed or unlinked: when it is, the system adds that line itself as the first bullet and it counts as one of the 3. Name any action needed (with amounts) and anything you could not verify. Use the exact phrases the playbook requires ("Hold requested: tell Ryan", "Strike dispute: check with the match manager", "Guest passes: confirm the membership, then issue the code", "Under 16"). No recap of the conversation unless it changes what staff should do.
 - match_ids: the match_id of every SCHEDULE match the reply mentions. Empty if none.
 - category: one short label for the request type, like "membership_billing", "match_cancelled", "player_cancel", "needs_credit", "veo", "promo_code", "guest_pass", "strike", "booking", "logistics", "field_rental" (a private field rental or event), "refund", "payment", "account", "age", "complaint", "other".
-- flags: any of "escalate", "urgent", "hold_requested", "strike_dispute", "guest_pass", "under_16", "refund_pushback", "needs_credit", "team_follow_up" (the reply tells the player the team will confirm something, like a field rental once every detail is in). Empty if none.
+- flags: any of "escalate", "urgent", "hold_requested", "strike_dispute", "guest_pass", "under_16", "refund_pushback", "needs_credit", "team_follow_up" (a person has to follow up, like a field rental once every detail is in; escalate). Empty if none.
 - offers_courtesy_credit: true only if the reply offers a courtesy credit for a late cancel.
 - image_unreadable: true only if an image is attached and you couldn't read it.
 - city_guess: a code from known_cities when the conversation shows where the player plays, otherwise "".`;
@@ -379,6 +406,13 @@ export const DRAFT_OUTPUT_SCHEMA = {
     image_unreadable: { type: "boolean" },
     reply_without_action: { type: "string" },
     city_guess: { type: "string" },
+    next_step: { type: "string", enum: ["answer", "ask_player", "bot_question", "escalate"] },
+    bot_question: {
+      type: "object",
+      properties: { question: { type: "string" }, best_guess: { type: "string" }, checked: { type: "string" } },
+      required: ["question", "best_guess", "checked"],
+      additionalProperties: false,
+    },
     action: {
       type: "object",
       properties: {
@@ -390,7 +424,7 @@ export const DRAFT_OUTPUT_SCHEMA = {
       additionalProperties: false,
     },
   },
-  required: ["reply", "staff_notes", "category", "flags", "offers_courtesy_credit", "match_ids", "image_unreadable", "reply_without_action", "city_guess", "action"],
+  required: ["reply", "staff_notes", "category", "flags", "offers_courtesy_credit", "match_ids", "image_unreadable", "reply_without_action", "city_guess", "next_step", "bot_question", "action"],
   additionalProperties: false,
 } as const;
 
@@ -502,7 +536,13 @@ export type DraftOutput = {
   reply_without_action?: string; action?: DraftAction | null; image_unreadable?: boolean;
   /** The model's read of the player's city, a known code or "". */
   city_guess?: string;
+  /** What the model chose to do (2026-11-29). Absent on a draft parsed from before it existed: "answer". */
+  next_step?: NextStep;
+  bot_question?: BotQuestionOut | null;
 };
+export type NextStep = "answer" | "ask_player" | "bot_question" | "escalate";
+export type BotQuestionOut = { question: string; best_guess: string; checked: string };
+const NEXT_STEPS: readonly NextStep[] = ["answer", "ask_player", "bot_question", "escalate"];
 
 export const MAX_NOTE_BULLETS = 3;
 
@@ -559,7 +599,18 @@ export function parseDraftOutput(text: string): DraftOutput | null {
     reply_without_action: action && typeof r.reply_without_action === "string" ? r.reply_without_action : "",
     action, image_unreadable: r.image_unreadable === true,
     city_guess: typeof r.city_guess === "string" ? r.city_guess.trim().toUpperCase().slice(0, 8) : "",
+    next_step: NEXT_STEPS.includes(r.next_step as NextStep) ? (r.next_step as NextStep) : "answer",
+    bot_question: parseBotQuestion(r.bot_question),
   };
+}
+
+// The question the model asks Ryan, scrubbed like everything else on this path. Null unless it asked one.
+function parseBotQuestion(v: unknown): BotQuestionOut | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const s = (x: unknown, n: number) => (typeof x === "string" ? scrubPii(x).trim().slice(0, n) : "");
+  const q = { question: s(o.question, 400), best_guess: s(o.best_guess, 600), checked: s(o.checked, 400) };
+  return q.question ? q : null;
 }
 
 const DASH_RX = /[—–‒―]/; // em, en, figure, horizontal bar
@@ -593,13 +644,26 @@ export type GuardCtx = Pick<DraftContext, "courtesy_credit_eligible"> & {
   allowedTimeSources?: readonly string[];
   /** The guest pass answer, when one was worked out. A guest_pass reply is checked against it. */
   guestPass?: GuestPassAnswer | null;
+  /** A match in SCHEDULE kicks off within 3 hours: no spot count may be stated (our copy lags the app). */
+  nearKickoff?: boolean;
 };
+
+// NO STAFF MOVES (Ryan, 2026-11-29). A player swaps their own spot from View Teams; another match is a
+// cancel and a rebook. The real reply that started this: "No need to cancel, we can switch you!"
+const MOVE_PROMISE_RX = /\b(?:we|i)(?:'ll|'d| will| can| could| would)\s+(?:be happy to\s+|gladly\s+|just\s+)?(?:move|switch|swap|transfer)\s+(?:you|your|them|him|her)\b|\b(?:we|i) can (?:get you )?(?:moved|switched)\b|\bmessage us (?:first|before)[^.!?]{0,40}\b(?:move|switch)/i;
+export const movePromise = (s: string) => s.match(MOVE_PROMISE_RX)?.[0] ?? null;
+// A SPOT COUNT. Our match copy lags the app close to kickoff: Nov 23, "tonight's 8pm still has 6 open
+// spots", and the app said full.
+const SPOT_COUNT_RX = /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple|plenty of|lots of)\s+(?:open\s+|free\s+|more\s+)?spots?\b(?!\s+(?:per|a)\b)|\bspots? (?:left|open|available|remaining)\b|\bstill (?:has|have) (?:open )?(?:room|spots?)\b|\bnot (?:full|sold out)\b/i;
+export const statesSpotCount = (s: string) => SPOT_COUNT_RX.test(s);
+export const NEAR_KICKOFF_MS = 3 * 3600e3;
 
 export function guardDraft(raw: DraftOutput, ctx: GuardCtx): GuardResult {
   const action: DraftAction | null = raw.action ? { ...raw.action, reason: sanitizeDraft(raw.action.reason) } : null;
   const output: DraftOutput = {
     ...raw, reply: sanitizeDraft(raw.reply), staff_notes: toNoteBullets(raw.staff_notes.map((n) => (ctx.imagesAttached ? scrubPii(sanitizeDraft(n)) : sanitizeDraft(n)))),
     reply_without_action: action ? sanitizeDraft(raw.reply_without_action ?? "") : "", action,
+    bot_question: raw.bot_question ? { question: sanitizeDraft(raw.bot_question.question), best_guess: sanitizeDraft(raw.bot_question.best_guess), checked: sanitizeDraft(raw.bot_question.checked) } : raw.bot_question,
   };
   const texts = action ? [output.reply, output.reply_without_action ?? ""] : [output.reply];
   if (output.category === "membership_billing") {
@@ -609,6 +673,9 @@ export function guardDraft(raw: DraftOutput, ctx: GuardCtx): GuardResult {
   }
   if (ctx.imagesAttached && texts.some((t) => scrubPii(t) !== t)) return { ok: false, error: "Draft quoted an email, phone or card number. Not shown." };
   if (texts.some(hasDash) || output.staff_notes.some(hasDash)) return { ok: false, error: "Draft still contained a dash after cleanup." };
+  const moved = texts.map(movePromise).find(Boolean);
+  if (moved) return { ok: false, error: `Draft said we'd move the player ("${moved}"). Players swap their own spot from View Teams. Not shown.` };
+  if (ctx.nearKickoff && texts.some(statesSpotCount)) return { ok: false, error: "Draft stated a spot count for a match within 3 hours of kickoff. Not shown." };
   if (output.offers_courtesy_credit && !ctx.courtesy_credit_eligible) {
     return { ok: false, error: "Draft offered a courtesy credit to a player who has already had one, or whose history couldn't be read. Not shown." };
   }
@@ -883,7 +950,62 @@ export function categoryMode(c: Pick<AutoSendConfig, "auto_categories" | "off_ca
 }
 export type AutoDecision = "auto_send" | "auto_send_with_action" | "human";
 export type DecisionResult = { decision: AutoDecision; reason: string };
-export type DecisionDraft = Pick<DraftOutput, "reply" | "category" | "flags" | "action" | "image_unreadable"> & { guardError?: string | null };
+export type DecisionDraft = Pick<DraftOutput, "reply" | "category" | "flags" | "action" | "image_unreadable" | "next_step" | "bot_question"> & { guardError?: string | null };
+
+// ── escalation (Ryan, 2026-11-29) ──────────────────────────────────────────────────────────────
+// A LAST RESORT. When a person has to take an action the bot can't, the player gets exactly this line,
+// sent on its own, and the chat stays in Needs a person until someone replies. No reply time, no promise.
+export const ESCALATION_LINE = "Hi, I need to escalate this to someone who can help.";
+/** A FIELD RENTAL with every detail in (Ryan, 2026-11-29) gets this instead, then goes to a person the same way. */
+export const RENTAL_LINE = "Thanks, that's everything we need for your rental request.";
+const HANDOFF_LINES = [ESCALATION_LINE, RENTAL_LINE];
+export const isHandoffLine = (body: string | null | undefined) => HANDOFF_LINES.includes((body ?? "").trim());
+export const ESCALATE_REASON = "Escalate";
+export const ALREADY_ESCALATED = "Already escalated, waiting on a person";
+export const STALL_REASON_LEAD = "Holding reply nobody would follow up";
+export const BOT_QUESTION_LEAD = "Bot question";
+export const botQuestionReason = (q: BotQuestionOut | null) => (q?.question ? `${BOT_QUESTION_LEAD}: ${q.question}` : BOT_QUESTION_LEAD);
+/** The flag the tick writes on a draft it turned into the escalation line. It keeps the chat in Needs a person. */
+export const ESCALATED_FLAG = "escalated";
+/** Flags that mean a person has to act: the escalation line goes out. under_16 is a person's call, not an action: silent. */
+export const ESCALATE_FLAGS = ["escalate", "urgent", "refund_pushback", "hold_requested", "strike_dispute", "team_follow_up"];
+/** Where a blocked "we'll check" line means a person has to act, rather than a fact Ryan can answer. */
+export const ESCALATION_CATEGORIES = ["refund", "needs_credit", "match_cancelled", "player_cancel", "complaint", "payment", "guest_pass", "membership_billing", "strike", "field_rental"];
+// "the 5th", "next month", "the 1st" with no month in front of them.
+const VAGUE_DATE_RX = /(?<!\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s)\bthe (?:1st|5th|6th|first|fifth|sixth)\b|\bnext month\b/i;
+
+/** Adds a flag to the "[flags: a, b]" line that leads staff_notes, creating it when there is none. */
+export function withFlag(notes: string, flag: string): string {
+  const m = notes.match(/^\[flags: ([^\]]*)\]/);
+  if (!m) return [`[flags: ${flag}]`, notes].filter(Boolean).join("\n");
+  const flags = m[1].split(",").map((f) => f.trim()).filter(Boolean);
+  return flags.includes(flag) ? notes : notes.replace(m[0], `[flags: ${[...flags, flag].join(", ")}]`);
+}
+
+const isEscalationMsg = (m: Pick<DraftMsg, "direction" | "body">) => m.direction === "outbound" && isHandoffLine(m.body);
+/** Our last real message was the escalation line and no person has replied since. */
+export function alreadyEscalated(msgs: readonly DraftMsg[]): boolean {
+  const real = msgs.filter((m) => !(m.direction === "outbound" && m.is_auto_reply === true) && m.media_kind !== "reaction");
+  const lastOut = [...real].reverse().find((m) => m.direction === "outbound");
+  return !!lastOut && isEscalationMsg(lastOut);
+}
+
+export type HandoffPlan = { kind: "escalate"; why: string; line: string } | { kind: "bot_question"; why: string } | { kind: "silent"; why: string };
+const escalateWith = (draft: Pick<DecisionDraft, "category">, why: string): HandoffPlan =>
+  ({ kind: "escalate", why, line: draft.category === "field_rental" ? RENTAL_LINE : ESCALATION_LINE });
+/** WHAT A "HUMAN" DECISION DOES. Escalate: the escalation line goes out and a person takes over. Bot question:
+ *  nothing goes out, the question waits for Ryan. Silent: nothing goes out, a person takes over (a person
+ *  owns the thread, the window is closed, the agent is off, a check failed, it's already escalated). */
+export function handoffPlan(draft: DecisionDraft, decision: DecisionResult, ctx: { windowClosed: boolean; humanRepliedRecently: boolean; agentOff: boolean }): HandoffPlan | null {
+  if (decision.decision !== "human") return null;
+  const why = decision.reason;
+  if (ctx.agentOff || ctx.windowClosed || ctx.humanRepliedRecently || draft.guardError || why === ALREADY_ESCALATED) return { kind: "silent", why };
+  if (draft.next_step === "bot_question") return { kind: "bot_question", why };
+  const flagged = draft.flags.some((f) => ESCALATE_FLAGS.includes(f));
+  if (draft.next_step === "escalate" || flagged) return escalateWith(draft, why);
+  if (why.startsWith(STALL_REASON_LEAD)) return ESCALATION_CATEGORIES.includes(draft.category) ? escalateWith(draft, why) : { kind: "bot_question", why: `${BOT_QUESTION_LEAD}: the bot didn't know and wanted to check (${why.slice(STALL_REASON_LEAD.length).trim()})` };
+  return { kind: "silent", why };
+}
 export type DecisionContext = {
   context: DraftContext;
   windowClosed: boolean;
@@ -907,7 +1029,7 @@ export const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).le
 // "refund" is NOT here since 2026-11-02: a first ask gets the policy answer on its own (Ryan's rule,
 // aiDraftPolicy). Asking again after hearing it is "Refund pushback", below.
 const MEMBERSHIP_ESCALATE_RX = /\b(disputes?|disputing|chargebacks?|charge back|banks?|lawyers?|attorneys?|bbb|scam\w*|fraud\w*)\b/i;
-const POLICY_TOLD_RX = /\b25[- ]day|\bcancel[^.!?\n]{0,30}\b(?:by|before) the 5th|\bon or after the 5th|\b(?:be|been|get|got) charged\b|\bcharged (?:on|once)\b|\bnext charge\b|\b(?:the )?\w* ?charge (?:will|still|stands|went)\b/i;
+const POLICY_TOLD_RX = /\b25[- ]day|\bcancel[^.!?\n]{0,30}\b(?:by|before) the 5th|\bcancel[^.!?\n]{0,30}\bby (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? 5\b|\bon or after the 5th|\b(?:be|been|get|got) charged\b|\bcharged (?:on|once)\b|\bnext charge\b|\b(?:the )?\w* ?charge (?:will|still|stands|went)\b/i;
 const STEPS_GIVEN_RX = /\bMembership Details\b|\bCancel Membership\b/i;
 const NOT_WORKING_RX = /\b(?:not|isn'?t|won'?t|doesn'?t|didn'?t|can'?t|cannot|couldn'?t|unable to)\s+(?:let(?:ting)?(?: me)?|work\w*|load\w*|go through|open\w*|click\w*|cancel\w*)\b/i;
 const CANT_FIND_RX = /\b(?:can'?t|cannot|couldn'?t|unable to|don'?t|didn'?t)\s+(?:find|see)\b|\b(?:no|not an?) (?:option|button)\b|\bnot there\b/i;
@@ -989,26 +1111,30 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   if (draft.guardError) return human(`The draft failed a check: ${draft.guardError}`);
   // OFF (the dial's bottom setting): the agent stays out of this category. The card shows no draft.
   if (config.off_categories?.includes(draft.category)) return human(agentOffReason(draft.category));
+  // ESCALATED ALREADY: one escalation line per wait. The player wrote again before a person did.
+  if (ctx.msgs && alreadyEscalated(ctx.msgs)) return human(ALREADY_ESCALATED);
+  // THE MODEL'S OWN NEXT STEP (Ryan, 2026-11-29): a question for Ryan or an escalation never sends its reply.
+  if (draft.next_step === "bot_question") return human(botQuestionReason(draft.bot_question ?? null));
+  if (draft.next_step === "escalate") return human(ESCALATE_REASON);
   if (draft.image_unreadable) return human("Image unreadable");
   // ONE HOLDING LINE PER BURST (2026-11-02). We held them last time and they wrote again: a person.
   if (ctx.msgs && waitingOnLookup(ctx.msgs)) return human(WAITING_ON_LOOKUP);
   if (ctx.linkMiss && ctx.linkMiss.kind !== "one") return human(linkSuggestionText(ctx.linkMiss));
-  const disputing = draft.flags.includes("strike_dispute");
-  // A disputed strike is only ever answered inside the strike category. Everywhere else the flag stops it.
-  const flag = draft.flags.find((f) => AUTO_HUMAN_FLAGS.includes(f) && !(f === "strike_dispute" && draft.category === "strike"));
+  // A disputed strike escalates (2026-11-29): the old holding line promised a check with the match manager.
+  const flag = draft.flags.find((f) => AUTO_HUMAN_FLAGS.includes(f));
   if (flag) return human(FLAG_REASON[flag] ?? flag);
   if (draft.category === "strike") {
-    const problem = strikeReplyProblem(draft.reply, disputing);
-    if (problem) return human(disputing ? `${STRIKE_DISPUTE_NOTE} (${problem})` : `Strike question: ${problem}`);
-    if (draft.action) return human(disputing ? STRIKE_DISPUTE_NOTE : "A strike reply can't carry an action.");
+    const problem = strikeReplyProblem(draft.reply, false);
+    if (problem) return human(`Strike question: ${problem}`);
+    if (draft.action) return human("A strike reply can't carry an action.");
   }
   if (AUTO_HUMAN_CATEGORIES.includes(draft.category)) return human(`Category ${draft.category} always goes to a person.`);
   if (!draft.reply.trim()) return human("The draft has no reply.");
   if (wordCount(draft.reply) > REPLY_WORD_LIMIT) return human("Reply too long");
-  // NO STALLING. An auto-send never promises a step nobody will take. The strike holding line is the
-  // one exception: it is a person's to follow up, and the thread stays in Needs a human (crmAttention).
+  // NO STALLING, no exceptions since 2026-11-29. An auto-send never promises a step nobody will take.
   const stall = stallPhrase(draft.reply);
-  if (stall && !(draft.category === "strike" && disputing)) return human(`Holding reply nobody would follow up ("${stall}")`);
+  if (stall) return human(`${STALL_REASON_LEAD} ("${stall}")`);
+  if (draft.category === "membership_billing" && VAGUE_DATE_RX.test(draft.reply)) return human("A membership reply needs real dates, not \"the 5th\" or \"next month\".");
   // A CUT-SHORT COMPLAINT about a match nobody marked: the city manager knows, the draft doesn't.
   if (ctx.msgs && complainsCutShort(pendingText(ctx.msgs)) && !ctx.context.recent_matches.some((m) => m.cut_short)) return human(NOT_MARKED_CUT_SHORT);
   if (draft.category === "membership_billing") {
@@ -1034,7 +1160,6 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   // DRAFT ONLY (the dial's middle setting): a person sends it. The rest is still worked out, so the review
   // can show what the agent would have done with the category on (Ryan 2026-11-08: one day on draft only).
   const draftOnly = !config.auto_categories.includes(draft.category);
-  if (draftOnly && disputing) return human(STRIKE_DISPUTE_NOTE);
   const r = decideCategoryOn(draft, ctx, config);
   if (!draftOnly) return r;
   const lead = `Category ${draft.category} isn't turned on.`;

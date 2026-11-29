@@ -20,16 +20,26 @@ import type { DraftMsg } from "@/lib/aiDraftModel";
 // me a sec to find your account", "The team's still checking", "Still on it", "Let me check what
 // happened and I'll get it sorted", "we'll update you as soon as we know", "The team will check and
 // get back to you".
+//
+// WIDENED 2026-11-29 (Ryan): the bot never promises to check, confirm, ask or send something later. The
+// lines that got through the old list, all auto-sent in the two weeks to Nov 29: "the team will confirm
+// with the city manager", "the team will ask Leo", "we'll send you the Veo link here", "look for the Veo
+// link by tonight", "a teammate will send you yours", "I'm passing this to the team".
+const DOER = String.raw`(?:the |our |city |a |your )?(?:team|teammate|staff|city manager|match manager|someone|somebody|a person)`;
+const LATER = String.raw`(?:check|look|find|review|investigat|get back|follow|confirm|ask|send|reach|contact|text|message|update|link|sort|handle|take care|let you know|be in touch|be reaching|get in touch)`;
 const STALL_RX = new RegExp([
   String.raw`\bgive me (?:a |one )?(?:sec(?:ond)?|min(?:ute)?|moment|bit)\b`,
   String.raw`\b(?:one|a|just a) (?:sec|second|moment|min(?:ute)?)\b`,
   String.raw`\bhang (?:on|tight)\b`,
-  String.raw`\b(?:let me|lemme|i'?ll|i will|we'?ll|we will)\s+(?:quickly\s+|just\s+|have the team\s+|get the team to\s+)?(?:check|look|find|see|ask|dig|confirm|verify|investigate|sort|get back|update|follow up|let you know)\b`,
-  String.raw`\b(?:the |our )?team(?:'s| is| are| will| 'll)?\s+(?:still\s+)?(?:check|look|find|review|investigat|get back|follow)\w*`,
+  String.raw`\b(?:let me|lemme|i'?ll|i will|we'?ll|we will|we'?re going to|i'?m going to|we'?re gonna|i'?m gonna)\s+(?:quickly\s+|just\s+|go ahead and\s+|have the team\s+|get the team to\s+|get someone to\s+)?(?:check|look|find|see|ask|dig|confirm|verify|investigate|sort|get back|update|follow up|let you know|send|text|message|reach out|pass|forward|contact|take a look|keep you|loop|have someone)\b`,
+  String.raw`\b${DOER}(?:'s|'ll| is| are| will| 'll| can| should)?\s+(?:still\s+)?${LATER}\w*`,
   String.raw`\bstill (?:on it|checking|looking|working on)\b`,
   String.raw`\b(?:get|getting|be) back to you\b`,
   String.raw`\bas soon as (?:we|i) (?:know|hear|can)\b`,
   String.raw`\b(?:looking|checking) (?:into|on) (?:it|this|that)\b`,
+  String.raw`\b(?:need|have) to (?:check|confirm|ask|verify)\b`,
+  String.raw`\bby (?:tonight|tomorrow|later|the end of (?:the )?day|end of day|this (?:evening|afternoon))\b`,
+  String.raw`\b(?:passing|pass|passed|sending|forwarding|handing) (?:this|it|that) (?:on |along |over )?to\b`,
 ].join("|"), "i");
 
 /** The stall phrase in a reply, or null. */

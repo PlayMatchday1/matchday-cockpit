@@ -21,9 +21,12 @@ const FAILED_ACTION = new Set(["failed", "not_applied", "unknown"]);
 
 // The strike holding reply answered the player and resolved nothing, so the thread stays with a person
 // until one of them replies.
+// So does the escalation line (2026-11-29): the bot handed the chat to a person, who still owes the reply.
 export const isStrikeHolding = (d: AttentionDraft | null) =>
-  d?.hold_status === "sent" && /^\[flags: [^\]]*\b(?:strike_dispute|team_follow_up)\b/.test(d.staff_notes ?? "");
-const heldReason = (d: AttentionDraft) => (/^\[flags: [^\]]*\bstrike_dispute\b/.test(d.staff_notes ?? "") ? STRIKE_DISPUTE_NOTE : TEAM_FOLLOW_UP_NOTE);
+  d?.hold_status === "sent" && /^\[flags: [^\]]*\b(?:strike_dispute|team_follow_up|escalated)\b/.test(d.staff_notes ?? "");
+const heldReason = (d: AttentionDraft) =>
+  /^\[flags: [^\]]*\bescalated\b/.test(d.staff_notes ?? "") ? d.decision_reason ?? "Escalated"
+    : /^\[flags: [^\]]*\bstrike_dispute\b/.test(d.staff_notes ?? "") ? STRIKE_DISPUTE_NOTE : TEAM_FOLLOW_UP_NOTE;
 
 export function attentionFor(a: { awaiting: boolean; draft: AttentionDraft | null; humanRepliedSinceDraft: boolean }): Attention | null {
   const d = a.draft;
