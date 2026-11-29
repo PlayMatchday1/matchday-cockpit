@@ -18,6 +18,7 @@
 //
 // Response: { thread: <updated row>, assignee: <app_users row | null> }
 
+import { cancelPendingBotReply } from "@/lib/autoSendCancel";
 import { authenticateCrm } from "@/lib/crmAuth";
 import { assertThreadInScope } from "@/lib/crmScope";
 
@@ -150,6 +151,8 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
     console.error("[crm:assign] thread update failed", upd.error);
     return Response.json({ error: "DB error" }, { status: 500 });
   }
+  // ASSIGNED TO SOMEONE (Ryan, 2026-11-29): a person owns the chat now, so the bot's pending reply stops.
+  if (toUserId) await cancelPendingBotReply(supabase, threadId, { email: auth.email ?? null, appUserId }, "assigned").catch(() => false);
 
   // Audit row.
   const logIns = await supabase.from("crm_assignment_log").insert({

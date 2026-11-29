@@ -32,7 +32,7 @@ import {
 import { decideGuestPass, guestPassForModel, guestReplyProblem, guestCodeToFill, type GuestPassFacts } from "../src/lib/guestPass";
 import { agentScoreboard, type ScoreMsg } from "../src/lib/agentScoreboard";
 import { isOverdue } from "../src/lib/awaitingReply";
-import { bucket } from "../src/lib/inbox2Model";
+import { bucket, botHoldText } from "../src/lib/inbox2Model";
 import { applyDraftAction, creditReason, guestCodeBody, guestCodeFor, guestCodeRefusal, staffConfirmedMembership, writeStatusFrom, type ActionIO } from "../src/lib/aiDraftAction";
 import { buildRecordedFields, type CameraRow } from "../src/lib/aiDraftCamera";
 import { attentionFor, rowAttention, humanPushDue, humanPushPath, STRIKE_DISPUTE_NOTE, TEAM_FOLLOW_UP_NOTE, type AttentionDraft } from "../src/lib/crmAttention";
@@ -1842,6 +1842,26 @@ console.log("\nOVERDUE TO THE ASSIGNEE, FOLLOW-UPS, SPEED:");
   eq("  then Ryan alone", overdueRecipients(staff, null, 1, ["n", "r"]), ["r"]);
   ok("a policy answer stops, with no follow-up question", /A policy answer is the same everywhere: answer it and stop, with no follow-up question/.test(DRAFT_INSTRUCTIONS) && !/end the reply with one short question asking which city/.test(DRAFT_INSTRUCTIONS));
   eq("the bot drafts 30 seconds after the last message", DRAFT_AFTER_MS, 30e3);
+}
+
+// STOPPING THE BOT'S PENDING REPLY (Ryan, 2026-11-29): Stop, typing, a person's send, or assigning.
+console.log("\nSTOP THE PENDING BOT REPLY:");
+{
+  const T = Date.parse("2026-11-29T20:00:00Z");
+  eq("the line counts down", botHoldText({ status: "holding", hold_until: new Date(T + 45e3).toISOString() }, T), "Bot replying in 0:45");
+  eq("  past due or sending: now", [botHoldText({ status: "holding", hold_until: new Date(T - 1e3).toISOString() }, T), botHoldText({ status: "sending", hold_until: null }, T)], ["Bot replying now", "Bot replying now"]);
+  eq("  nothing pending: no line", botHoldText(null, T), null);
+  // SOURCE (HTTP boundary): every person's send path, and assigning, stops a holding reply on that chat.
+  const strip = (s: string) => s.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const send = strip(readFileSync("src/app/api/crm/send/route.ts", "utf8"));
+  ok("POSITIVE CONTROL: a person's text send stops it first, only with a person", /if \(appUserId\) await cancelPendingBotReply\(supabase, threadId, \{[^}]*\}, "sent"\)/.test(send));
+  ok("NEGATIVE: the auto-send itself (no person) never cancels a hold", (send.match(/cancelPendingBotReply\(/g) ?? []).length === 1);
+  for (const r of ["send-media", "send-template"]) ok(`${r}: a person's send stops it too`, /if \(appUserId && auth\.canSendMessages\) await cancelPendingBotReply\(supabase, threadId, \{[^}]*\}, "sent"\)/.test(strip(readFileSync(`src/app/api/crm/${r}/route.ts`, "utf8"))));
+  ok("assigning to someone stops it (not unassigning)", /if \(toUserId\) await cancelPendingBotReply\(supabase, threadId, \{[^}]*\}, "assigned"\)/.test(strip(readFileSync("src/app/api/crm/threads/[id]/assign/route.ts", "utf8"))));
+  const lib = strip(readFileSync("src/lib/autoSendCancel.ts", "utf8"));
+  ok("only a holding reply is cancelled (one already sending can't be called back)", /\.eq\("thread_id", threadId\)\.eq\("hold_status", "holding"\)/.test(lib) && !/eq\("hold_status", "sending"\)\s*\.select\("id"\)/.test(lib));
+  const inbox = strip(readFileSync("src/app/(internal)/match-ops/player-chats/v2/Inbox2.tsx", "utf8"));
+  ok("2.0: typing while it's holding stops it", /if \(text\.trim\(\) && pending\?\.status === "holding"\) void stopBotReply\("typing"\)/.test(inbox));
 }
 
 console.log("\nIMAGES:");

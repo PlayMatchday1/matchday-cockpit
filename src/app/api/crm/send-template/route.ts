@@ -27,6 +27,7 @@
 // CHANGE LOG (2026-10-20): every send, landed or failed, is recorded through logCrmSend, the same
 // metadata-only shape as /api/crm/send: template NAME and body LENGTH, never the variables.
 
+import { cancelPendingBotReply } from "@/lib/autoSendCancel";
 import { markWinbackSent } from "@/lib/churnWinback";
 import { assertThreadInScope } from "@/lib/crmScope";
 import { authenticateCrm } from "@/lib/crmAuth";
@@ -84,6 +85,8 @@ export async function POST(req: Request) {
     const scope = await assertThreadInScope(auth, threadId);
     if (!scope.ok) return Response.json({ error: scope.error }, { status: scope.status });
   }
+  // A PERSON IS REPLYING (Ryan, 2026-11-29): stop the bot's pending reply first. A failed cancel never blocks the send.
+  if (appUserId && auth.canSendMessages) await cancelPendingBotReply(supabase, threadId, { email: auth.email ?? null, appUserId }, "sent").catch(() => false);
   // SENDING IS ITS OWN RIGHT (crmAuth canSendMessages), on every send path, not only /api/crm/send.
   // Ryan, 2026-10-30. Checked before anything is sent.
   if (!auth.canSendMessages) {

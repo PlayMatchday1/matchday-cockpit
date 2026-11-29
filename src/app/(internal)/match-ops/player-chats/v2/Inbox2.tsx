@@ -26,7 +26,7 @@ import { freshAccessToken } from "@/lib/crmSession";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { useAppActivity } from "@/components/AppActivityCard";
 import { annotate } from "@/lib/appActivity";
-import { appendLine, bucket, dayDivider, detailsPrefKey, nextMatch, readDetailsPref, waitingCount, type Inbox2Tab, type Section } from "@/lib/inbox2Model";
+import { botHoldText, appendLine, bucket, dayDivider, detailsPrefKey, nextMatch, readDetailsPref, waitingCount, type Inbox2Tab, type Section } from "@/lib/inbox2Model";
 import type { CrmChannel } from "@/components/ChannelChip";
 import MessageBubble, { type ConversationMessage } from "../components/MessageBubble";
 import Composer from "../components/Composer";
@@ -131,6 +131,59 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
       }
     })();
   }, [onSent, questionId, canTeach, saveAnswer, selectedId, loadDetail]);
+
+  // ── the bot's pending reply (Ryan, 2026-11-29): "Bot replying in 0:45 · Stop" above the composer ──
+  // Read every 8 seconds while a chat is open; Stop, typing, sending, or assigning stops it (the last two
+  // on the server too). The hold can't be shown from the list alone: it starts after the player's message.
+  const [pending, setPending] = useState<{ status: "holding" | "sending"; hold_until: string | null } | null>(null);
+  const [holdNote, setHoldNote] = useState<string | null>(null);
+  const [clock, setClock] = useState(() => Date.now());
+  const stopping = useRef(false);
+  useEffect(() => {
+    setPending(null); setHoldNote(null);
+    if (!selectedId) return;
+    let live = true;
+    const read = async () => {
+      const token = await freshAccessToken().catch(() => null);
+      if (!token || !live) return;
+      const res = await fetch(`/api/crm/threads/${selectedId}/auto-send/status`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" }).catch(() => null);
+      const j = res?.ok ? ((await res.json().catch(() => null)) as { pending?: { status: "holding" | "sending"; hold_until: string | null } | null } | null) : null;
+      if (live && j) setPending(j.pending ?? null);
+    };
+    void read();
+    const t = setInterval(() => void read(), 8000);
+    return () => { live = false; clearInterval(t); };
+  }, [selectedId]);
+  useEffect(() => { if (!pending) return; const t = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(t); }, [pending]);
+  const stopBotReply = useCallback(async (why: "stop" | "typing") => {
+    if (!selectedId || stopping.current) return;
+    stopping.current = true;
+    try {
+      const token = await freshAccessToken();
+      if (!token) throw new Error("no session");
+      const res = await fetch(`/api/crm/threads/${selectedId}/auto-send/cancel`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ why }),
+      });
+      const j = (await res.json().catch(() => ({}))) as { cancelled?: boolean; error?: string };
+      setPending(null);
+      setHoldNote(j.cancelled ? "Bot reply stopped. Nothing was sent." : j.error ?? "It had already gone.");
+      void loadThreads();
+    } catch {
+      setHoldNote("The bot reply couldn't be stopped. Check the chat.");
+    } finally {
+      stopping.current = false;
+    }
+  }, [selectedId, loadThreads]);
+  const holdText = botHoldText(pending, clock);
+  const holdLine = holdText ? (
+    <div data-testid="crm-bot-hold" className="flex items-center gap-2 rounded-[8px] bg-[#f0faf5] px-3 py-[7px] text-[12px] font-semibold text-[#0e3b2c]">
+      <span aria-live="polite">{holdText}</span>
+      {pending?.status === "holding" && <>
+        <span aria-hidden>·</span>
+        <button type="button" data-testid="crm-bot-hold-stop" onClick={() => void stopBotReply("stop")} className="underline">Stop</button>
+      </>}
+    </div>
+  ) : holdNote ? <div data-testid="crm-bot-hold-note" className="px-1 text-[12px] font-semibold text-[#5e6b66]">{holdNote}</div> : null;
 
   // ── the queue ──
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -343,7 +396,7 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
               customerName={firstName}
               onSent={onSentAnswer}
               bodyValue={drafts[selectedId] ?? ""}
-              onBodyChange={(text) => setDraft(selectedId, text)}
+              onBodyChange={(text) => { setDraft(selectedId, text); if (text.trim() && pending?.status === "holding") void stopBotReply("typing"); }}
               refundAction={detail?.attention?.refund ?? null}
               beforeSend={detail?.bot_question && detail.can_teach_bot ? (
                 <label data-testid="crm-save-answer" className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] font-semibold text-[#13241d]">
@@ -352,12 +405,15 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
                 </label>
               ) : null}
               quickActions={quickActions}
-              aboveBox={creditOpen && prof?.player.id != null ? (
-                <GiveCreditPanel playerId={prof.player.id} playerName={prof.player.name} firstName={firstName}
-                  balanceCents={ctx.credits ?? 0} canCredit={canCredit} onBalance={ctx.setLiveCredits}
-                  onAddLine={(line) => setDraft(selectedId, appendLine(drafts[selectedId] ?? "", line))}
-                  onClose={() => setCreditOpen(false)} />
-              ) : null}
+              aboveBox={<>
+                {holdLine}
+                {creditOpen && prof?.player.id != null ? (
+                  <GiveCreditPanel playerId={prof.player.id} playerName={prof.player.name} firstName={firstName}
+                    balanceCents={ctx.credits ?? 0} canCredit={canCredit} onBalance={ctx.setLiveCredits}
+                    onAddLine={(line) => setDraft(selectedId, appendLine(drafts[selectedId] ?? "", line))}
+                    onClose={() => setCreditOpen(false)} />
+                ) : null}
+              </>}
             />
           </>
         )}

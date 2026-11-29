@@ -53,6 +53,14 @@ export function waitTone(fromIso: string, nowMs: number): WaitTone {
 }
 export const WAIT_COLOR: Record<WaitTone, string> = { red: "#d64531", amber: "#c27a00", plain: "#5e6b66" };
 
+/** "Bot replying in 0:45" while the bot's reply is on hold; "Bot replying now" once it's due or sending. */
+export function botHoldText(p: { status: "holding" | "sending"; hold_until: string | null } | null, nowMs: number): string | null {
+  if (!p) return null;
+  const left = p.hold_until ? Math.ceil((Date.parse(p.hold_until) - nowMs) / 1000) : 0;
+  if (p.status === "sending" || !(left > 0)) return "Bot replying now";
+  return `Bot replying in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+
 /** The Waiting tab's true count from the server's own totals (open minus awaiting), never negative. */
 export const waitingCount = (c: { open: number; awaiting: number }) => Math.max(0, c.open - c.awaiting);
 

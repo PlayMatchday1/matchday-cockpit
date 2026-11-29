@@ -27,6 +27,7 @@
 //   5. Update thread last_message_at + last_message_preview.
 //   6. Return the new message row.
 
+import { cancelPendingBotReply } from "@/lib/autoSendCancel";
 import { markWinbackSent } from "@/lib/churnWinback";
 import Telnyx from "telnyx";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -113,6 +114,9 @@ export async function POST(req: Request) {
       );
     }
   }
+  // A PERSON IS REPLYING (Ryan, 2026-11-29): the bot's pending reply on this chat is stopped first. A failed
+  // cancel doesn't block the person's send; the hold's own check stops it at the end ("A staff member replied").
+  if (appUserId) await cancelPendingBotReply(supabase, threadId, { email: auth.email ?? null, appUserId }, "sent").catch(() => false);
 
   if (!body.trim()) {
     return Response.json({ error: "body required" }, { status: 400 });

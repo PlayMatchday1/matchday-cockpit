@@ -35,6 +35,7 @@
 // SMS-channel threads cannot send media (Telnyx MMS is a separate
 // feature; rejected with 400 here).
 
+import { cancelPendingBotReply } from "@/lib/autoSendCancel";
 import { randomUUID } from "node:crypto";
 import { assertThreadInScope } from "@/lib/crmScope";
 import { authenticateCrm } from "@/lib/crmAuth";
@@ -110,6 +111,8 @@ export async function POST(req: Request) {
     const scope = await assertThreadInScope(auth, threadId);
     if (!scope.ok) return Response.json({ error: scope.error }, { status: scope.status });
   }
+  // A PERSON IS REPLYING (Ryan, 2026-11-29): stop the bot's pending reply first. A failed cancel never blocks the send.
+  if (appUserId && auth.canSendMessages) await cancelPendingBotReply(supabase, threadId, { email: auth.email ?? null, appUserId }, "sent").catch(() => false);
   // SENDING IS ITS OWN RIGHT (crmAuth canSendMessages), on every send path, not only /api/crm/send.
   // Ryan, 2026-10-30. Checked before anything is sent.
   if (!auth.canSendMessages) {
