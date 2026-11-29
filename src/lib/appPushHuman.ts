@@ -25,7 +25,7 @@ import { isAwaitingReply } from "./awaitingReply";
 import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { HUMAN_PUSH_WITHIN_MS, NO_DRAFT_YET } from "./crmAttention";
 import { finalRecipients, logPushSkip, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "./appPush";
-import { humanPushText, humanRecipients, settledHuman, waitStartOf, withRyan, overdueStep, overduePath, overduePushText, OVERDUE_PUSH_FOR_MS, type WaitMsg } from "./appPushHumanRules";
+import { humanPushText, humanRecipients, settledHuman, waitStartOf, withRyan, overdueRecipients, overdueStep, overduePath, overduePushText, OVERDUE_PUSH_FOR_MS, type WaitMsg } from "./appPushHumanRules";
 import { overdueAtMs } from "./awaitingReply";
 import { recordWrite, supabaseLogStore } from "./changeLog";
 import { randomUUID } from "node:crypto";
@@ -106,8 +106,9 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
       if (!(seen.data ?? []).length) {
         const at = new Date(now).toISOString();
         // Step 0: Ryan and every unconfined admin (the people the old 20-minute push reached). Then Ryan alone.
+        // ASSIGNED (Ryan, 2026-11-29): the assignee and Ryan only, every step. Unassigned keeps the rule above.
         const admins = staff.filter((u) => u.is_admin === true && !(u.city_identifier ?? "").trim() && u.is_service_account !== true).map((u) => u.id);
-        const to = withRyan(step === 0 ? admins : [], staff);
+        const to = overdueRecipients(staff, t.assigned_to_user_id, step, admins);
         const logged = await recordWrite(
           {
             env: "production", source: "crm-human-push", actorName: "auto-send", actorEmail: null, saveId: randomUUID(), matchId: null, matchName: null,

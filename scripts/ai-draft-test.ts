@@ -51,7 +51,8 @@ import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
 import { isAckText, ackOnly, staffOnlyLine, overdueBanner, markDoneWarning } from "../src/lib/crmAttention";
 import { overdueAtMs } from "../src/lib/awaitingReply";
 import { questionBanner, SAVE_TICK_LABEL, escalateAtMs, escalatesText, answeredLabel, answerToSave, savedAnswersForModel, SAVED_LIMIT, weekStrip, escalationTrend } from "../src/lib/botQuestions";
-import { withRyan, overdueStep, overduePath, overduePushText, waitedText } from "../src/lib/appPushHumanRules";
+import { withRyan, overdueStep, overduePath, overduePushText, waitedText, overdueRecipients } from "../src/lib/appPushHumanRules";
+import { DRAFT_AFTER_MS } from "../src/lib/aiDraftAutoRun";
 import { phoneDigits10, extractPhoneNumbers, decideLinkSuggestion, linkSuggestionText, phoneShapes, renderTranscript, toNoteBullets, finalStaffNotes, type LinkSuggestion } from "../src/lib/aiDraftModel";
 import { sinceText, buildClock, scheduleWindow, fieldTokens, mentionedFields, selectSchedule, timesIn, unscheduledTimes, lateReplyProblem, staleDraftReason, matchKey, type ScheduleRow } from "../src/lib/aiDraftClock";
 import type { LogStore } from "../src/lib/changeLog";
@@ -1827,6 +1828,19 @@ console.log("\nPOLICY QUESTIONS WITHOUT AN ACCOUNT:");
   eq("  POSITIVE CONTROL: a person who replied in the last 2 hours still keeps it silent", handoffPlan({ ...q, request_kind: "action" }, blocked, { ...free, humanRepliedRecently: true })?.kind, "silent");
   const tick = readFileSync("src/lib/aiDraftAutoRun.ts", "utf8").replace(/\/\/[^\n]*/g, "");
   ok("a draft that failed outright escalates too (once, not when a person owns it or the window is closed)", /if \(live && !owned && !whatsappWindowExpired\(channel, lastIn\?\.sent_at \?\? null, now\) && !alreadyEscalated\(msgs\)\) \{\s*if \(await escalateDraft\(sb, result\.draft_id, reason, ESCALATION_LINE\)\)/.test(tick));
+}
+
+// RYAN, 2026-11-29: assigned overdue pushes, no tacked-on follow-up, faster replies.
+console.log("\nOVERDUE TO THE ASSIGNEE, FOLLOW-UPS, SPEED:");
+{
+  const staff = [{ id: "r", email: "rmancuso@playmatchday.com" }, { id: "a", email: "a@x.com" }, { id: "n", email: "n@x.com" }];
+  eq("assigned: the assignee and Ryan, at the overdue time", overdueRecipients(staff, "a", 0, ["n", "r"]), ["a", "r"]);
+  eq("  and on every repeat", overdueRecipients(staff, "a", 3, ["n", "r"]), ["a", "r"]);
+  eq("assigned to Ryan himself: Ryan once", overdueRecipients(staff, "r", 0, ["n", "r"]), ["r"]);
+  eq("POSITIVE CONTROL: unassigned keeps Ryan and the admins at step 0", overdueRecipients(staff, null, 0, ["n", "r"]), ["n", "r"]);
+  eq("  then Ryan alone", overdueRecipients(staff, null, 1, ["n", "r"]), ["r"]);
+  ok("a policy answer stops, with no follow-up question", /A policy answer is the same everywhere: answer it and stop, with no follow-up question/.test(DRAFT_INSTRUCTIONS) && !/end the reply with one short question asking which city/.test(DRAFT_INSTRUCTIONS));
+  eq("the bot drafts 30 seconds after the last message", DRAFT_AFTER_MS, 30e3);
 }
 
 console.log("\nIMAGES:");

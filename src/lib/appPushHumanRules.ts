@@ -3,9 +3,9 @@
 import { NO_DRAFT_YET, type Attention } from "./crmAttention";
 import { cityPushRecipients } from "./aiDraftPolicy";
 
-/** The tick drafts a thread 90 s after its last player message (aiDraftAutoRun DRAFT_AFTER_MS); two more
+/** The tick drafts a thread 30 s after its last player message (aiDraftAutoRun DRAFT_AFTER_MS); two more
  *  ticks of grace before "No draft yet" is taken as final. */
-export const DRAFT_SETTLE_MS = 90e3 + 120e3;
+export const DRAFT_SETTLE_MS = 30e3 + 120e3;
 
 export type WaitMsg = { direction: "inbound" | "outbound"; sent_at: string; sent_by_user_id: string | null; media_kind: string | null };
 
@@ -84,4 +84,11 @@ export function overduePushText(player: { first_name: string | null; last_name: 
   const r = reason.replace(/\s+/g, " ").trim().replace(/[.!]+$/, "");
   const shown = r.length > 100 ? `${r.slice(0, 99).trimEnd()}…` : r;
   return { title: `Overdue · ${name}${city ? `, ${city}` : ""}`, body: `${shown}. Waiting ${waitedText(waitedMs)} for a person.` };
+}
+
+/** Who an overdue push goes to (Ryan, 2026-11-29). Assigned: the assignee and Ryan, every step. Unassigned:
+ *  Ryan and the unconfined admins at the overdue time, then Ryan alone every 2 hours. */
+export function overdueRecipients(staff: readonly { id: string; email?: string | null; is_service_account?: boolean | null }[], assigneeId: string | null, step: number, admins: readonly string[]): string[] {
+  if (assigneeId && staff.some((u) => u.id === assigneeId && u.is_service_account !== true)) return withRyan([assigneeId], staff);
+  return withRyan(step === 0 ? admins : [], staff);
 }

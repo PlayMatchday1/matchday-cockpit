@@ -5,7 +5,7 @@ import "server-only"; // no-op under --conditions=react-server
 //   2. A send that never finished stops blocking its thread and goes to a person.
 //   3. Holds that have ended: stop, or apply the action and send (src/lib/aiDraftAuto.ts).
 //   4. The kill switch.
-//   5. Draft threads whose latest inbound is 90 seconds to 15 minutes old with no draft yet, so a burst
+//   5. Draft threads whose latest inbound is 30 seconds to 15 minutes old with no draft yet, so a burst
 //      of texts gets one reply. The 15 minutes bounds the scan: a greeting stores no row, so it would
 //      otherwise be looked at every minute forever. Anything missed falls back to the card.
 //
@@ -44,7 +44,8 @@ import { withRyan } from "@/lib/appPushHumanRules";
 import { POST as sendPOST } from "@/app/api/crm/send/route";
 
 const ENV = FULL_EDITOR_ENV;
-const DRAFT_AFTER_MS = 90e3;
+// 30 seconds since 2026-11-29 (Ryan: was 90), so a burst of texts still gets one reply.
+export const DRAFT_AFTER_MS = 30e3;
 const DRAFT_WITHIN_MS = 15 * 60e3;
 const MAX_DRAFTS_PER_TICK = 5;
 const STUCK_SENDING_MS = 10 * 60e3;
