@@ -126,6 +126,7 @@ export default function Composer({
   compact = false,
   onOpenInFullPane,
   refundAction,
+  beforeSend,
   variant,
   quickActions,
   aboveBox,
@@ -161,6 +162,8 @@ export default function Composer({
   draftMessages?: ConversationMessage[];
   // An eligible membership refund on this chat's latest draft (thread detail attention.refund), or null.
   refundAction?: { draft_id: string; amount_cents: number | null } | null;
+  // 2.0 only: shown just before Send (the "Save as the bot's answer" tick box, Ryan 2026-11-29).
+  beforeSend?: React.ReactNode;
   // PLAYER CHATS 2.0 (Figma 20851:225, 20852:322). The same composer — the same submitText,
   // submitMedia, template modal and every guard — laid out as the frame: the Suggested reply card,
   // anything the page puts above the box (Give credit), then one box with the quick actions under
@@ -681,6 +684,7 @@ export default function Composer({
                 <Paperclip aria-hidden className="h-3.5 w-3.5" strokeWidth={1.8} /> <span className="max-[519px]:sr-only">Attach</span>
               </button>
               <span className="ml-auto flex items-center gap-2">
+              {beforeSend}
               {pill && (
                 <span data-testid="crm-window-pill" data-open={pill.open ? 1 : 0}
                   className="rounded-full bg-[#e3f7ed] px-2 py-[3px] text-[11px] font-semibold text-[#0e3b2c]">{pill.text}</span>

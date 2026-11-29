@@ -18,6 +18,8 @@ import { confinedCity, assertConfinedRoute } from "./cityConfinement";
 import { applyViewAs, VIEW_AS_HEADER, VIEW_AS_ADMINS_ONLY } from "./viewAs";
 
 export type CrmAuthOk = {
+  /** TEACH THE BOT (0277), read fresh. */
+  canTeachBot?: boolean;
   ok: true;
   // THE CITY SCOPE, or null when unconfined. A route holding a non-null value MUST push it into
   // the query — including the count queries. A total that counts threads the viewer cannot open
@@ -129,6 +131,9 @@ export async function authenticateCrm(req: Request): Promise<CrmAuthResult> {
   // Send is its own right (Phase 19 Step 1) — NOT implied by is_admin or can_access_chats. Read
   // fresh here; the send route checks it and 403s early so no send path is reachable without it.
   const canSendMessages = row.can_send_messages === true;
+  // TEACH THE BOT (0277): answer bot questions into the bot's knowledge, edit and delete saved answers.
+  // Read fresh here like every right; undefined (before 0277 is applied) is false.
+  const canTeachBot = row.can_teach_bot === true;
   // THE CITY BOUNDARY. Chats is one of the six a confined account keeps, so this does not refuse —
   // it hands the route the scope it must push into its query.
   const scopeCity = confinedCity(row);
@@ -150,6 +155,7 @@ export async function authenticateCrm(req: Request): Promise<CrmAuthResult> {
     isAdmin,
     canAccessChats,
     canSendMessages,
+    canTeachBot,
     confinedCity: scopeCity,
     supabase: sb,
   };

@@ -18,7 +18,7 @@ import { draftDataDeps } from "@/lib/aiDraftDeps";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import {
   badAutoSendReplies, decideAutoSend, decisionConfig, draftEligibility, isAutoSendLive, isStaffReply, HUMAN_OWNS_THREAD_MS, KILL_MAX_BAD,
-  handoffPlan, withFlag, isHandoffLine, ESCALATED_FLAG,
+  handoffPlan, withFlag, isHandoffLine, ESCALATED_FLAG, ESCALATION_LINE,
   type AutoSendConfig, type DraftMsg, type DecisionResult,
 } from "@/lib/aiDraftModel";
 import { whatsappWindowExpired } from "@/lib/crmWindow";
@@ -38,6 +38,9 @@ import { humanPushDue, humanPushPath, HUMAN_PUSH_WITHIN_MS } from "@/lib/crmAtte
 import { notifyAppNeedsHuman } from "@/lib/appPushHuman";
 import { humanRecipients } from "@/lib/appPushHumanRules";
 import { loadAttention, strikeHoldingThreadIds } from "@/lib/crmAttentionLoad";
+import { escalateAtMs, questionToSave } from "@/lib/botQuestions";
+import { finalRecipients, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "@/lib/appPush";
+import { withRyan } from "@/lib/appPushHumanRules";
 import { POST as sendPOST } from "@/app/api/crm/send/route";
 
 const ENV = FULL_EDITOR_ENV;
@@ -339,7 +342,20 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
           humanRepliedRecently: all.some((m) => isStaffReply(m) && now - Date.parse(m.sent_at) < HUMAN_OWNS_THREAD_MS),
           agentOff: !!config.off_categories?.includes(output.category),
         });
-        if (plan?.kind !== "escalate") { await routeToHuman(sb, draftId, plan?.why ?? d.reason); return; }
+        if (plan?.kind !== "escalate") {
+          // A BOT QUESTION (Ryan, 2026-11-29): Ryan is asked, the player gets nothing yet. A failure to
+          // record it (or 0277 not applied) still leaves the chat with a person, as before.
+          if (plan?.kind === "bot_question" && lastInbound) {
+            await openBotQuestion(sb, {
+              threadId, draftId, basedOnMessageId: lastInbound.id, now,
+              question: output.bot_question?.question || plan.why.replace(/^Bot question:\s*/, ""),
+              bestGuess: output.bot_question?.best_guess || output.reply || null,
+              checked: output.bot_question?.checked || null,
+            }).catch((e: unknown) => console.error("[auto-send] bot question not recorded", e instanceof Error ? e.message.slice(0, 160) : e));
+          }
+          await routeToHuman(sb, draftId, plan?.why ?? d.reason);
+          return;
+        }
         // ESCALATE (Ryan, 2026-11-29): the draft becomes the fixed line, with no action, and goes out through
         // the same hold and send as any auto-send. The "escalated" flag keeps the chat in Needs a person.
         const esc = await escalateDraft(sb, draftId, plan.why, plan.line);
@@ -365,6 +381,12 @@ export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string
 
   if (!isAutoSendLive(config)) await cancelAllHolds(sb, "Auto-send is off.");
   await sweepStuckSends(sb, now);
+  // BOT QUESTIONS before the holds, so an escalation set up here goes out in this same tick. Isolated:
+  // before 0277 is applied the table isn't there, and that must never stop the tick.
+  out.bot_questions = await processBotQuestions(sb, now, isAutoSendLive(config)).catch((e: unknown) => {
+    console.error("[auto-send] bot questions failed", e instanceof Error ? e.message.slice(0, 200) : e);
+    return "error";
+  });
   if (isAutoSendLive(config)) {
     if (await checkKillSwitch(sb, now)) {
       out.killed = true;
@@ -409,4 +431,87 @@ export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string
   out.drafts = tally;
   out.app_push = await appPush();
   return out;
+}
+
+// ── bot questions (Ryan, 2026-11-29) ─────────────────────────────────────────────────────────────
+
+type OpenArgs = { threadId: string; draftId: string; basedOnMessageId: string; now: number; question: string; bestGuess: string | null; checked: string | null };
+// One open question per chat (a partial unique index): a second one on the same chat waits for the first.
+async function openBotQuestion(sb: SupabaseClient, a: OpenArgs): Promise<void> {
+  const ins = await sb.from("crm_bot_questions").insert({
+    thread_id: a.threadId, draft_id: a.draftId, based_on_message_id: a.basedOnMessageId,
+    question: questionToSave(a.question) || "The bot didn't know how to answer this.",
+    best_guess: a.bestGuess ? questionToSave(a.bestGuess).slice(0, 600) : null,
+    checked: a.checked ? questionToSave(a.checked) : null,
+    escalate_at: new Date(escalateAtMs(a.now)).toISOString(),
+  }).select("id, question").maybeSingle();
+  if (ins.error) {
+    if (ins.error.code === "23505") return; // this chat already has an open question
+    throw new Error(ins.error.message);
+  }
+  await pushBotQuestion(sb, a.threadId, (ins.data?.question as string) ?? a.question);
+}
+
+// THE PUSH (frame 22234:339): "Bot question · Dana Kim, Houston" / "Can a guest use the free first match?
+// Tap to answer." To Ryan only, through the same staff app push (his own switch, the kill switch).
+async function pushBotQuestion(sb: SupabaseClient, threadId: string, question: string): Promise<void> {
+  const [staff, t] = await Promise.all([
+    sb.from("app_users").select("id, email, is_admin, can_access_chats, can_access_matchops, is_city_manager, is_service_account, city_identifier"),
+    sb.from("crm_threads").select("player_id, phone_number").eq("id", threadId).maybeSingle(),
+  ]);
+  if (staff.error || t.error) throw new Error(staff.error?.message ?? t.error?.message);
+  const rows = (staff.data ?? []) as StaffRow[];
+  const ids = finalRecipients(withRyan([], rows), rows, null, PUSH_TEST_ONLY_EMAILS);
+  let name = `Number ending ${String(t.data?.phone_number ?? "").replace(/\D/g, "").slice(-4)}`, city = "";
+  if (t.data?.player_id != null) {
+    const p = await sb.from("mdapi_users").select("first_name, last_name, preferable_city_normalized").eq("id", t.data.player_id).maybeSingle();
+    const full = [p.data?.first_name, p.data?.last_name].map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean).join(" ");
+    if (full) name = full;
+    city = (p.data?.preferable_city_normalized as string | null)?.trim() ?? "";
+  }
+  const q = question.trim();
+  await sendAppPush(sb, {
+    event: "player_chat", subject: `${threadId}:bot-question`, recipientIds: ids,
+    title: `Bot question · ${name}${city ? `, ${city}` : ""}`, body: `${q}${/[?.!]$/.test(q) ? "" : "."} Tap to answer.`,
+    reason: `Bot question: ${q.slice(0, 120)}`, data: { kind: "player_chat", threadId },
+  });
+}
+
+// EVERY TICK: a question a person has replied to is answered (not saved: only the tick box saves). One whose
+// escalate_at has passed with no reply gets the escalation line through the usual hold, and the chat goes
+// to Needs a person; the question can still be answered and saved afterwards.
+async function processBotQuestions(sb: SupabaseClient, now: number, live: boolean): Promise<Record<string, number>> {
+  const tally: Record<string, number> = {};
+  const bump = (k: string) => { tally[k] = (tally[k] ?? 0) + 1; };
+  const open = await sb.from("crm_bot_questions").select("id, thread_id, created_at, escalate_at, question, status").in("status", ["open", "escalated"]).is("answered_at", null).limit(200);
+  if (open.error) throw new Error(open.error.message);
+  for (const q of (open.data ?? []) as { id: string; thread_id: string; created_at: string; escalate_at: string; question: string; status: string }[]) {
+    const reply = await sb.from("crm_messages").select("id, sent_by_user_id, sent_at").eq("thread_id", q.thread_id).eq("direction", "outbound")
+      .not("sent_by_user_id", "is", null).gt("sent_at", q.created_at).order("sent_at", { ascending: true }).limit(1).maybeSingle();
+    if (reply.error) throw new Error(reply.error.message);
+    if (reply.data) {
+      const u = await sb.from("crm_bot_questions").update({ status: "answered", answered_at: reply.data.sent_at, answered_by_user_id: reply.data.sent_by_user_id, sent_message_id: reply.data.id })
+        .eq("id", q.id).is("answered_at", null);
+      if (u.error) throw new Error(u.error.message);
+      bump("answered_in_chat");
+      continue;
+    }
+    if (q.status !== "open" || Date.parse(q.escalate_at) > now) continue;
+    // Escalate with the chat's latest draft that hasn't gone anywhere (the player may have written again).
+    const d = await sb.from("crm_ai_drafts").select("id, outcome, hold_status").eq("thread_id", q.thread_id).eq("outcome", "pending").is("hold_status", null)
+      .order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (d.error) throw new Error(d.error.message);
+    let note: string;
+    if (!live) note = "Auto-send is off, so the escalation line wasn't sent.";
+    else if (!d.data) note = "No unsent draft to carry the escalation line, so nothing was sent.";
+    else if (!(await escalateDraft(sb, d.data.id as string, `Bot question not answered in time: ${q.question}`, ESCALATION_LINE))) note = "The escalation line couldn't be set up, so nothing was sent.";
+    else {
+      const h = await sb.from("crm_ai_drafts").update({ hold_status: "holding", hold_until: new Date(now).toISOString() }).eq("id", d.data.id);
+      note = h.error ? "Another send is already waiting on this chat, so the escalation line wasn't queued." : "Escalation line sent.";
+    }
+    const u = await sb.from("crm_bot_questions").update({ status: "escalated", escalated_at: new Date(now).toISOString(), escalation_note: note }).eq("id", q.id).eq("status", "open");
+    if (u.error) throw new Error(u.error.message);
+    bump(note === "Escalation line sent." ? "escalated" : "escalated_unsent");
+  }
+  return tally;
 }

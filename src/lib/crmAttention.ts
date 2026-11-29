@@ -46,6 +46,7 @@ export function isAckText(body: string | null | undefined, mediaKind?: string | 
 /** Every message the player sent since our last real message is an ack, and there is at least one. */
 export const ackOnly = (pending: readonly { body: string | null; media_kind: string | null }[]) => pending.length > 0 && pending.every((m) => isAckText(m.body, m.media_kind));
 export const ACK_REASON = "Only a thanks or an ok, nothing owed";
+export const BOT_QUESTION_WAIT = "Waiting for Ryan's answer to a bot question";
 export const NO_DRAFT_YET = "No draft yet";
 const usd = (c: number | null) => `$${((c ?? 0) / 100).toFixed(2)}`;
 const FAILED_ACTION = new Set(["failed", "not_applied", "unknown"]);
@@ -103,6 +104,8 @@ export type DetailAttention = {
   refund: { draft_id: string; amount_cents: number | null } | null;
   pushes: { at: string; to_you: boolean; others: number }[];
 };
+/** The chat's unanswered bot question (open, or escalated and not yet answered). */
+export type ChatBotQuestion = { id: string; question: string; best_guess: string | null; status: "open" | "escalated"; escalate_at: string };
 
 /** The small grey line under the player chips, or null. Only on a chat that's owed a reply. */
 export function staffOnlyLine(a: Pick<DetailAttention, "section" | "reason" | "staff_note" | "escalated"> | null | undefined): string | null {

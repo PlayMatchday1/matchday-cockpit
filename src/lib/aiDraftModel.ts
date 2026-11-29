@@ -456,6 +456,7 @@ export function buildDraftRequest(args: {
   tz?: string; clock?: DraftClock | null; schedule?: { basis: string | null; entries: ScheduleEntry[] } | null;
   examples?: readonly string[];
   images?: readonly DraftImage[];
+  savedAnswers?: readonly { question: string; answer: string }[];
 }): DraftRequest {
   const tz = args.tz ?? FALLBACK_TZ;
   const clock = args.clock ?? null;
@@ -467,6 +468,9 @@ export function buildDraftRequest(args: {
   const scheduleBlock = schedule && schedule.basis
     ? `SCHEDULE (our real matches ${schedule.basis === "field" ? "at the field the player named" : "in the player's city"}, from the day they wrote through the next 7 days; times are local to the field):\n${JSON.stringify(schedule.entries, null, 2)}`
     : "SCHEDULE: none (the player named no field or day). Don't state any match times.";
+  const savedBlock = args.savedAnswers?.length
+    ? `SAVED ANSWERS (Ryan's own answers to questions the bot asked him; policy, use them like the playbook, and never copy a name from them):\n${JSON.stringify(args.savedAnswers, null, 2)}\n\n`
+    : "";
   const examplesBlock = args.examples?.length
     ? `EXAMPLES OF HOW THE TEAM WRITES (real replies to other players, for length and voice only):\n${args.examples.map((e) => `- ${e}`).join("\n")}\n\n`
     : "";
@@ -482,6 +486,7 @@ export function buildDraftRequest(args: {
           `${clockBlock}\n\n` +
           `PLAYER CONTEXT (from our records; the player cannot see this):\n${JSON.stringify(args.context, null, 2)}\n\n` +
           `${scheduleBlock}\n\n` +
+          savedBlock +
           examplesBlock +
           `CONVERSATION (oldest first, times in ${tz}; the last messages are what needs a reply):\n${renderTranscript(args.msgs, tz, (args.images ?? []).map((i) => i.messageId))}\n\n` +
           `Draft the next reply from MatchDay.`,

@@ -2,7 +2,7 @@ import "server-only"; // no-op under --conditions=react-server
 // THE DATA BEHIND attentionFor: each thread's latest inbound and the draft made for that exact message.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { attentionFor, isStrikeHolding, ackOnly, ACK_REASON, type Attention, type AttentionDraft } from "@/lib/crmAttention";
+import { attentionFor, isStrikeHolding, ackOnly, ACK_REASON, BOT_QUESTION_WAIT, type Attention, type AttentionDraft } from "@/lib/crmAttention";
 import { overdueAtMs } from "@/lib/awaitingReply";
 
 const STRIKE_WINDOW_MS = 14 * 86400e3;
@@ -46,6 +46,14 @@ export async function loadAttention(sb: SupabaseClient, threads: readonly { id: 
     if (d.error) throw new Error(d.error.message);
     for (const r of (d.data ?? []) as AttentionDraft[]) if (latestInbound.get(r.thread_id)?.id === r.based_on_message_id) drafts.set(r.thread_id, r);
   }
+  // OPEN BOT QUESTIONS (0277): the chat waits on Ryan, not on Needs a person, until it escalates. A failed
+  // read (the table isn't there before 0277) leaves the attention as it was.
+  const asking = new Set<string>();
+  for (const part of chunks(ids)) {
+    const q = await sb.from("crm_bot_questions").select("thread_id").eq("status", "open").in("thread_id", part);
+    if (q.error) break;
+    for (const r of q.data ?? []) asking.add(r.thread_id as string);
+  }
   const held = [...drafts.values()].filter(isStrikeHolding);
   const replied = new Set<string>();
   for (const part of chunks(held.map((d) => d.thread_id))) {
@@ -60,6 +68,7 @@ export async function loadAttention(sb: SupabaseClient, threads: readonly { id: 
     const msgs = byThread.get(t.id) ?? [];
     // THANKS AND OK AREN'T A HANDOFF (2026-11-29), unless the chat was handed to a person and is still owed.
     if (a?.section === "human" && !(draft && isStrikeHolding(draft)) && ackOnly(pendingSinceOurs(msgs))) a = { section: "none", reason: ACK_REASON, hold_until: null };
+    if (a?.section === "human" && !(draft && isStrikeHolding(draft)) && asking.has(t.id)) a = { section: "none", reason: BOT_QUESTION_WAIT, hold_until: null };
     const waitStart = waitStartedAt(msgs);
     if (a) out.set(t.id, {
       ...a, inbound_id: inbound?.id ?? null, entered_at: inbound?.sent_at ?? t.last_message_at,

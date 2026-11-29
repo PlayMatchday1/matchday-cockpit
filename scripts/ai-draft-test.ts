@@ -49,6 +49,7 @@ import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/m
 import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
 import { isAckText, ackOnly, staffOnlyLine, overdueBanner, markDoneWarning } from "../src/lib/crmAttention";
 import { overdueAtMs } from "../src/lib/awaitingReply";
+import { questionBanner, SAVE_TICK_LABEL, escalateAtMs, escalatesText, answeredLabel, answerToSave, savedAnswersForModel, SAVED_LIMIT, weekStrip, escalationTrend } from "../src/lib/botQuestions";
 import { withRyan, overdueStep, overduePath, overduePushText, waitedText } from "../src/lib/appPushHumanRules";
 import { phoneDigits10, extractPhoneNumbers, decideLinkSuggestion, linkSuggestionText, phoneShapes, renderTranscript, toNoteBullets, finalStaffNotes, type LinkSuggestion } from "../src/lib/aiDraftModel";
 import { sinceText, buildClock, scheduleWindow, fieldTokens, mentionedFields, selectSchedule, timesIn, unscheduledTimes, lateReplyProblem, staleDraftReason, matchKey, type ScheduleRow } from "../src/lib/aiDraftClock";
@@ -1735,6 +1736,52 @@ console.log("\nHANDOFFS THAT LAND:");
   eq("  not once a person replied on screen", markDoneWarning(banner, [{ direction: "outbound", sent_at: "2026-11-30T15:50:00Z", sent_by_user_id: "u" }]), null);
   ok("  an auto-send or the escalation line isn't a person's reply", markDoneWarning(banner, [{ direction: "outbound", sent_at: "2026-11-30T15:50:00Z", sent_by_user_id: null }]) !== null);
   eq("  no warning when nothing is owed", markDoneWarning({ section: "none", wait_started_at: null }, []), null);
+}
+
+const iso30 = (ms: number) => new Date(ms).toISOString();
+// PART 3 (Ryan, 2026-11-29): bot questions, answered in the chat, saved into what the bot knows.
+console.log("\nBOT QUESTIONS:");
+{
+  const at = (iso: string) => Date.parse(iso);
+  eq("the chat banner is Ryan's wording", questionBanner("Can a guest use the free first match?"), "The bot needs your answer: Can a guest use the free first match? Reply to the player below. Tick Save so the bot knows next time.");
+  eq("  a question without a question mark gets a stop", questionBanner("Parking at Lou Fusz after 8pm"), "The bot needs your answer: Parking at Lou Fusz after 8pm. Reply to the player below. Tick Save so the bot knows next time.");
+  eq("the tick box label", SAVE_TICK_LABEL, "Save as the bot's answer");
+  eq("escalates by the overdue rule: by day 30 min", iso30(escalateAtMs(at("2026-11-30T16:00:00Z"))), "2026-11-30T16:30:00.000Z");
+  eq("  at night, 10 AM", iso30(escalateAtMs(at("2026-12-01T05:00:00Z"))), "2026-12-01T16:00:00.000Z");
+  const open = { status: "open" as const, escalate_at: "2026-11-30T16:30:00Z" };
+  eq("escalatesText", [escalatesText(open, at("2026-11-30T16:12:00Z")), escalatesText(open, at("2026-11-30T16:31:00Z")), escalatesText({ ...open, status: "escalated" }, 0), escalatesText({ status: "open", escalate_at: "2026-12-01T16:00:00Z" }, at("2026-12-01T05:00:00Z"))],
+    ["Escalates in 18 min", "Escalating now", "Escalated", "Escalates at 10:00 AM"]);
+  eq("answeredLabel", [answeredLabel({ status: "answered", saved_answer_id: "a" }), answeredLabel({ status: "answered", saved_answer_id: null }), answeredLabel({ status: "escalated", saved_answer_id: null })], ["Saved", "Sent, not saved", "Escalated, not answered"]);
+  eq("what's saved: the greeting name is cut, no dashes, no phone", answerToSave("Hey Dana, guests don't get the free first match — call 512-555-0100 if stuck."), "Guests don't get the free first match, call [phone] if stuck.");
+  ok("POSITIVE CONTROL: an answer with no greeting is kept as written", answerToSave("Guests don't get the free first match.") === "Guests don't get the free first match.");
+  const many = Array.from({ length: 120 }, (_, i) => ({ question: `q${i}`, answer: "a".repeat(100) }));
+  eq("saved answers for the bot stop at the limit", savedAnswersForModel(many).length, SAVED_LIMIT);
+  ok("  and at the character budget", savedAnswersForModel(Array.from({ length: 20 }, () => ({ question: "q", answer: "a".repeat(2000) }))).length === 7);
+  const now = at("2026-11-29T18:00:00Z");
+  const w = weekStrip({ nowMs: now,
+    autoSent: [{ sent_at: "2026-11-29T10:00:00Z", isHandoffLine: false }, { sent_at: "2026-11-28T10:00:00Z", isHandoffLine: true }, { sent_at: "2026-11-20T10:00:00Z", isHandoffLine: true }, { sent_at: "2026-11-19T10:00:00Z", isHandoffLine: true }],
+    questions: [{ created_at: "2026-11-27T10:00:00Z" }, { created_at: "2026-11-15T10:00:00Z" }] });
+  eq("the weekly strip counts this 7 days against the 7 before", w, { now: { answeredByBot: 1, askedYou: 1, escalated: 1 }, last: { answeredByBot: 0, askedYou: 0, escalated: 2 } });
+  eq("  and the trend line", escalationTrend(w), "Escalations ▼ from 2 last week");
+  // What the bot reads.
+  const ctxD = buildDraftContext(lateCancel(0));
+  const withSaved = buildDraftRequest({ playbook: "P", context: ctxD, msgs: [msg("inbound", "hi there, can a guest play free?", H)], now: NOW, savedAnswers: [{ question: "Can a guest use the free first match?", answer: "Guests don't get it." }] });
+  ok("the request carries SAVED ANSWERS when there are some", withSaved.messages[0].content.includes("SAVED ANSWERS") && withSaved.messages[0].content.includes("Guests don't get it."));
+  ok("  POSITIVE CONTROL: and no block when there are none", !buildDraftRequest({ playbook: "P", context: ctxD, msgs: [msg("inbound", "x", H)], now: NOW }).messages[0].content.includes("SAVED ANSWERS"));
+  // SOURCE (HTTP and DB boundaries): who may teach, and that teaching never sends.
+  const strip = (s: string) => s.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const answerRoute = strip(readFileSync("src/app/api/crm/bot-questions/[id]/answer/route.ts", "utf8"));
+  const answersRoute = strip(readFileSync("src/app/api/crm/bot-answers/[id]/route.ts", "utf8"));
+  ok("POSITIVE CONTROL: the answer route gates on canTeachBot", /if \(!auth\.canTeachBot\) return/.test(answerRoute));
+  ok("  and so do edit and delete", /if \(!auth\.canTeachBot\) return/.test(answersRoute));
+  ok("NEGATIVE: teaching never sends a message", !/\/api\/crm\/send|sendWhatsApp|telnyx/i.test(answerRoute + answersRoute));
+  ok("NEGATIVE: and never logs the answer text (lengths only)", !/body: \{[^}]*\banswer\b\s*[,}]/.test(answerRoute + answersRoute) && /answer_length/.test(answerRoute));
+  ok("crmAuth reads the right fresh from the row", /const canTeachBot = row\.can_teach_bot === true;/.test(readFileSync("src/lib/crmAuth.ts", "utf8")));
+  const tick = strip(readFileSync("src/lib/aiDraftAutoRun.ts", "utf8"));
+  ok("the tick opens a question only on a bot_question handoff", (tick.match(/openBotQuestion\(sb,/g) ?? []).length === 1 && /plan\?\.kind === "bot_question" && lastInbound\) \{\s*await openBotQuestion/.test(tick));
+  ok("an escalated question sends the plain escalation line through the hold", /escalateDraft\(sb, d\.data\.id as string, `Bot question not answered in time: \$\{q\.question\}`, ESCALATION_LINE\)/.test(tick));
+  const inbox = strip(readFileSync("src/app/(internal)/match-ops/player-chats/v2/Inbox2.tsx", "utf8"));
+  ok("the tick box shows only with a question and the right", /beforeSend=\{detail\?\.bot_question && detail\.can_teach_bot \?/.test(inbox));
 }
 
 console.log("\nIMAGES:");

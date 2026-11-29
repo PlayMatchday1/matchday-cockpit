@@ -251,6 +251,14 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       return (r.data?.category as string | null) ?? null;
     },
 
+    // RYAN'S SAVED ANSWERS (crm_bot_answers, 0277), newest first, deleted ones left out. Throws on a read
+    // error (the table isn't there before 0277 is applied): runDraft catches it and drafts without them.
+    async loadSavedAnswers() {
+      const r = await supabase.from("crm_bot_answers").select("question, answer").is("deleted_at", null).order("updated_at", { ascending: false }).limit(200);
+      if (r.error) throw new Error(r.error.message);
+      return (r.data ?? []) as { question: string; answer: string }[];
+    },
+
     // The last staff messages in that category's threads, this thread left out (it's in the transcript).
     async loadExampleMessages(category) {
       let q = supabase.from("crm_messages").select("id, direction, body, sent_at, is_auto_reply, media_kind, template_name, auto_sent_draft_id")

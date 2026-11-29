@@ -1,6 +1,6 @@
 "use client";
 
-import type { DetailAttention } from "@/lib/crmAttention";
+import type { DetailAttention, ChatBotQuestion } from "@/lib/crmAttention";
 
 // Phase 19 Step 2 B1 — the CRM conversation/inbox DATA LAYER, lifted out of CrmClient (2,364
 // lines) into a provider MOUNTED IN match-ops/layout.tsx, which does not remount between Match
@@ -120,6 +120,9 @@ export type ThreadDetail = {
   latest_inbound_at: string | null;
   /** Needs a person, its wait, overdue time, staff-only note and refund (GET /api/crm/threads/[id]). */
   attention?: DetailAttention | null;
+  /** An unanswered bot question on this chat (0277), and whether the viewer may save answers (can_teach_bot). */
+  bot_question?: ChatBotQuestion | null;
+  can_teach_bot?: boolean;
 };
 
 // What the CURRENT Match Ops screen is about (a player + a human label). The dock compares it to

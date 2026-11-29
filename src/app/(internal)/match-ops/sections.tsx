@@ -46,7 +46,7 @@ export type RailItem = {
   href: string;
   desc: string; // one-line, used by the mobile sheet
   icon: React.ReactNode;
-  badge?: "awaiting" | "manager-pay" | "partner-dashboards" | "disputes"; // which shared count feeds this item's badge
+  badge?: "awaiting" | "manager-pay" | "partner-dashboards" | "disputes" | "bot-questions"; // which shared count feeds this item's badge
   /** An optional `data-testid` for the item's LABEL. The Link itself always stays `rail-item`. */
   testId?: string;
 };
@@ -87,6 +87,8 @@ export const MATCH_OPS_SECTIONS: MatchOpsSection[] = [
   { key: "reviews", section: "daily", group: "Operations", label: "Reviews", href: "/match-ops/reviews", desc: "Per-match ratings and manager standings", access: "matchops", icon: <I><path d="m12 4 2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.6-4.8 2.6.9-5.4L4.2 9.7l5.4-.8z" /></I> },
   { key: "match-chats", section: "daily", group: "Conversations", label: "Match Chats", href: "/match-ops/match-chats", desc: "One in-app chat per match", access: "chats", icon: <I><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.9 8.9 0 0 1-3.8-.9L3 21l1.9-5.1A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4z" /></I> },
   { key: "player-chats", section: "daily", group: "Conversations", label: "Player Chats", href: "/match-ops/player-chats", desc: "1:1 threads with players", access: "chats", icon: <I><circle cx="9" cy="8" r="3.4" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M17 7.5a3 3 0 0 1 0 6M18.5 20a6 6 0 0 0-3-5.2" /></I>, badge: "awaiting" },
+  // BOT QUESTIONS (0277, Ryan 2026-11-29): what the bot asked Ryan. Admins only; the badge is the open count.
+  { key: "bot-questions", section: "daily", group: "Conversations", label: "Bot Questions", href: "/match-ops/player-chats/bot-questions", desc: "What the bot asked you", access: "admin", icon: <I><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6" /><path d="M12 17h.01" /></I>, badge: "bot-questions" },
   // BACK OFFICE — the weeks-long rhythm: 8 items in 4 groups.
   { key: "master", section: "back", group: "Scheduling", label: "Master Schedule", href: "/match-ops/master-schedule", desc: "Recurring weekly slots, by city", access: "matchops", icon: <I><rect x="3" y="4" width="18" height="17" rx="2.5" /><path d="M3 9h18M8 2v4M16 2v4" /></I> },
   { key: "slate-review", section: "back", group: "Scheduling", label: "Slate Review", href: "/match-ops/slate-review", desc: "Weekly per-city decision snapshot", access: "matchops", icon: <I><path d="M4 5h16v14H4z" /><path d="M8 9h8M8 13h8M8 17h5" /></I> },

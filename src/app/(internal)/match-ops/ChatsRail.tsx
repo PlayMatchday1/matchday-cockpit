@@ -20,6 +20,7 @@ import { useAuth } from "@/lib/useAuth";
 import { useCrmAwaitingCount } from "@/lib/useCrmAwaitingCount";
 import { useManagerPayAttnCount } from "@/lib/useManagerPayAttnCount";
 import { useDisputesCount } from "@/lib/useDisputesCount";
+import { useBotQuestionsCount } from "@/lib/useBotQuestionsCount";
 import { usePartnerDashboardsCount } from "@/lib/usePartnerDashboardsCount";
 import { visibleSections, tabForPath, type RailItem } from "./sections";
 import SectionSwitch from "./SectionSwitch";
@@ -46,6 +47,7 @@ export default function ChatsRail({
   const managerPayAttn = useManagerPayAttnCount();
   const partnerCount = usePartnerDashboardsCount();
   const disputesCount = useDisputesCount();
+  const botQuestions = useBotQuestionsCount();
 
   // Phase 24 — only the CURRENT tab's items, derived from the route (no tab state).
   const items: RailItem[] = itemsProp ?? visibleSections(appUser, tabForPath(pathname));
@@ -53,8 +55,8 @@ export default function ChatsRail({
   // the city tier's three items would otherwise get one heading over the whole list, which labels
   // nothing and reads as a section that has no sibling.
   const showGroups = new Set(items.map((i) => i.group)).size > 1;
-  const badgeCount = (kind?: "awaiting" | "manager-pay" | "partner-dashboards" | "disputes") =>
-    kind === "awaiting" ? awaiting : kind === "manager-pay" ? managerPayAttn : kind === "partner-dashboards" ? partnerCount : kind === "disputes" ? disputesCount : undefined;
+  const badgeCount = (kind?: "awaiting" | "manager-pay" | "partner-dashboards" | "disputes" | "bot-questions") =>
+    kind === "awaiting" ? awaiting : kind === "manager-pay" ? managerPayAttn : kind === "partner-dashboards" ? partnerCount : kind === "disputes" ? disputesCount : kind === "bot-questions" ? botQuestions : undefined;
 
   let lastGroup: string | undefined;
 

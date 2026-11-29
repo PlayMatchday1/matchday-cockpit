@@ -16,6 +16,7 @@
 // A DRAFT WHOSE ACTION WAS PRESSED IS NEVER REPLACED. Its reply describes money that moved, and a new
 // draft could propose moving it again.
 
+import { savedAnswersForModel } from "@/lib/botQuestions";
 import {
   buildDraftContext, buildDraftRequest, capReached, draftCostUsd, draftEligibility, guardDraft,
   monthStartUtcIso, parseDraftOutput, finalStaffNotes, MONTHLY_CAP_USD, SKIP_REASON_TEXT, AI_DRAFT_MODEL,
@@ -132,6 +133,8 @@ export type DraftDeps = {
   priorCategory: () => Promise<string | null>;
   /** Recent outbound staff messages, newest first: in that category, or across all when null. */
   loadExampleMessages: (category: string | null) => Promise<DraftMsg[]>;
+  /** Ryan's saved answers (crm_bot_answers, 0277), newest first. Optional: a read that fails drafts without them. */
+  loadSavedAnswers?: () => Promise<{ question: string; answer: string }[]>;
   /** The player's image, downscaled for the model. Null when it couldn't be read. */
   loadImage?: (messageId: string, storagePath: string) => Promise<DraftImage | null>;
   /** Actions pressed on this thread lately whose write landed or may have. */
@@ -316,16 +319,18 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   // the thread's last drafted category, or the latest across all categories on a first draft.
   const exampleCategory = await deps.priorCategory().catch(() => null);
   const examples = selectExamples(await deps.loadExampleMessages(exampleCategory).catch(() => [] as DraftMsg[]));
+  // SAVED ANSWERS (Ryan, 2026-11-29): what he taught the bot. A read that fails, or a table not there yet, drafts without them.
+  const savedAnswers = savedAnswersForModel(deps.loadSavedAnswers ? await deps.loadSavedAnswers().catch(() => []) : []);
   // THE LAST 3 IMAGES in what the player just sent, read fresh. One that won't load stays a placeholder
   // and the draft goes to a person: it would otherwise answer without having seen what they sent.
   const wanted = deps.loadImage ? imagesToAttach(elig.pending) : [];
   const loadedImages = await Promise.all(wanted.map((m) => deps.loadImage!(m.id, m.media_url!)));
   const images = loadedImages.filter((i): i is DraftImage => i != null);
   const imageMissing = images.length < wanted.length;
-  const req = buildDraftRequest({ playbook: playbook.text, context, msgs, now, tz, clock, schedule, examples, images });
+  const req = buildDraftRequest({ playbook: playbook.text, context, msgs, now, tz, clock, schedule, examples, images, savedAnswers });
   if (images.length) keys = [...keys, `images:${images.length}`];
   if (schedule.basis) keys = [...keys, `schedule:${schedule.basis}`];
-  keys = [...keys, `examples:${examples.length}`];
+  keys = [...keys, `examples:${examples.length}`, `saved_answers:${savedAnswers.length}`];
 
   if (supersede) await deps.supersedePending();
 

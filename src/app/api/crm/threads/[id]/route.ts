@@ -223,6 +223,16 @@ async function getRoute(req: Request, ctx: RouteCtx) {
     console.error("[crm:threads.detail] attention lookup error", e);
   }
 
+  // THE CHAT'S BOT QUESTION (0277): open, or escalated with no answer yet. A failed read (before 0277 is
+  // applied) shows no question rather than failing the chat.
+  type ChatQ = { id: string; question: string; best_guess: string | null; status: "open" | "escalated"; escalate_at: string };
+  let bot_question: ChatQ | null = null;
+  {
+    const q = await supabase.from("crm_bot_questions").select("id, question, best_guess, status, escalate_at")
+      .eq("thread_id", threadId).in("status", ["open", "escalated"]).is("answered_at", null).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (!q.error && q.data) bot_question = q.data as ChatQ;
+  }
+
   return Response.json(
     {
       thread,
@@ -230,6 +240,8 @@ async function getRoute(req: Request, ctx: RouteCtx) {
       assignee,
       latest_inbound_at,
       attention,
+      bot_question,
+      can_teach_bot: auth.canTeachBot === true,
     },
     { status: 200 },
   );

@@ -21,6 +21,8 @@ import { useCrmConversation, markThreadRead, type ThreadListRow, type ThreadDeta
 import { whatsappWindowExpired, whatsappWindowRemainingMs } from "@/lib/crmWindow";
 import { isAwaitingReply } from "@/lib/awaitingReply";
 import { rowAttention, overdueBanner, markDoneWarning } from "@/lib/crmAttention";
+import { questionBanner, escalatesText, SAVE_TICK_LABEL } from "@/lib/botQuestions";
+import { freshAccessToken } from "@/lib/crmSession";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { useAppActivity } from "@/components/AppActivityCard";
 import { annotate } from "@/lib/appActivity";
@@ -100,6 +102,35 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
     setThreads((prev) => prev.map((t) => (t.id === selectedId ? { ...t, is_unread: false } : t)));
     void markThreadRead(selectedId);
   }, [selectedId, loadDetail]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── the bot question (0277, Ryan 2026-11-29) ──
+  // "Save as the bot's answer" is ticked by default whenever the chat has an unanswered question. Sending
+  // sends as always; then the reply closes the question, and with the box ticked becomes a saved answer.
+  const [saveAnswer, setSaveAnswer] = useState(true);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const questionId = detail?.bot_question?.id ?? null;
+  const canTeach = detail?.can_teach_bot === true;
+  useEffect(() => { setSaveAnswer(true); setSaveError(null); }, [questionId]);
+  const onSentAnswer = useCallback((m: ConversationMessage) => {
+    onSent(m);
+    if (!questionId || !canTeach || m.direction !== "outbound") return;
+    const save = saveAnswer;
+    void (async () => {
+      try {
+        const token = await freshAccessToken();
+        if (!token) throw new Error("no session");
+        const res = await fetch(`/api/crm/bot-questions/${questionId}/answer`, {
+          method: "POST", headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ message_id: m.id, save }),
+        });
+        const j = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
+        setSaveError(null);
+        if (selectedId) void loadDetail(selectedId);
+      } catch (e) {
+        setSaveError(`Your reply went to the player, but ${save ? "it wasn't saved" : "the question wasn't closed"} (${e instanceof Error ? e.message : "error"}). You can save it from Bot Questions.`);
+      }
+    })();
+  }, [onSent, questionId, canTeach, saveAnswer, selectedId, loadDetail]);
 
   // ── the queue ──
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -296,7 +327,9 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
               onAssign={(u) => void actions.onAssign(selectedId, u)} onBack={() => { setDetailsOpen(false); selectThread(null); }}
               threadStatus={threadStatus} canManageStatus={canManageStatus} onSetStatus={(a) => void actions.onSetStatus(selectedId, a)}
               menu={menu} onOpenDetails={openDetails} detailsOpen={detailsOpen} activity={activity} canActivity={canActivity} nowMs={nowMs} />
-            <OverdueBanner attention={detail?.attention ?? null} messages={detail?.messages ?? []} nowMs={nowMs} />
+            {detail?.bot_question
+              ? <BotQuestionBanner question={detail.bot_question} nowMs={nowMs} saveError={saveError} />
+              : <OverdueBanner attention={detail?.attention ?? null} messages={detail?.messages ?? []} nowMs={nowMs} />}
             <Messages selectedId={selectedId} messages={(detail?.messages ?? []) as ConversationMessage[]} loading={detailLoading} error={detailError} onOpenImage={setLightbox} />
             <Composer
               variant="v2"
@@ -308,10 +341,16 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
               windowClosesInMs={remainingMs}
               latestInboundAt={detail?.latest_inbound_at ?? null}
               customerName={firstName}
-              onSent={onSent}
+              onSent={onSentAnswer}
               bodyValue={drafts[selectedId] ?? ""}
               onBodyChange={(text) => setDraft(selectedId, text)}
               refundAction={detail?.attention?.refund ?? null}
+              beforeSend={detail?.bot_question && detail.can_teach_bot ? (
+                <label data-testid="crm-save-answer" className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] font-semibold text-[#13241d]">
+                  <input type="checkbox" checked={saveAnswer} onChange={(e) => setSaveAnswer(e.target.checked)} className="h-4 w-4 accent-[#0e3b2c]" />
+                  {SAVE_TICK_LABEL}
+                </label>
+              ) : null}
               quickActions={quickActions}
               aboveBox={creditOpen && prof?.player.id != null ? (
                 <GiveCreditPanel playerId={prof.player.id} playerName={prof.player.name} firstName={firstName}
@@ -399,6 +438,21 @@ function OverdueBanner({ attention, messages, nowMs }: {
         <span className="text-[13px] font-semibold text-[#a3301f]">{b.waiting}</span>
         <span className="flex-1" />
         <span className="text-[12px] text-[#a3301f]">{b.detail}</span>
+      </div>
+    </div>
+  );
+}
+
+// THE BOT QUESTION BANNER (Ryan, 2026-11-29), in his words, with when it escalates.
+function BotQuestionBanner({ question, nowMs, saveError }: { question: NonNullable<ThreadDetail["bot_question"]>; nowMs: number; saveError: string | null }) {
+  const when = escalatesText(question, nowMs);
+  return (
+    <div className="shrink-0 px-4 pt-4 min-[900px]:px-12">
+      <div data-testid="crm-bot-question-banner" role="status" className="flex flex-wrap items-center gap-[10px] rounded-[10px] border border-[#f0dca8] bg-[#fff4dc] px-[14px] py-[10px]">
+        <span className="rounded-full bg-[#8a5a00] px-2 py-[3px] text-[11px] font-bold text-white">BOT QUESTION</span>
+        <span className="min-w-0 flex-1 text-[13px] font-semibold text-[#5c3d00]">{questionBanner(question.question)}</span>
+        {when && <span className="text-[12px] text-[#8a5a00]">{when}</span>}
+        {saveError && <span className="basis-full text-[12px] font-semibold text-[#a82a18]">{saveError}</span>}
       </div>
     </div>
   );
