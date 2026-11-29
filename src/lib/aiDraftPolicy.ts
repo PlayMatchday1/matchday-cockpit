@@ -70,7 +70,7 @@ export const membershipRefundPath = (playerId: number) => `/clubhouse/membership
 
 // An earlier outbound that told this player the 25-day policy or the cancel cutoff. The words Ryan
 // and the drafts use: "25-day", "cancel before the 5th", "on or after the 5th", "cancel by the 5th".
-const POLICY_EXPLAINED_RX = /\b25[- ]?day\b|\bcancel\w*\b[^.!?\n]{0,40}\b(?:by|before|on or after|after) the 5th\b|\b(?:on or )?(?:before|after) the 5th\b[^.!?\n]{0,40}\b(?:charge|charged|bill|billed|cancel\w*)\b/i;
+const POLICY_EXPLAINED_RX = /\b25[- ]?day\b|\bcancel\w*\b[^.!?\n]{0,40}\bby (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? 5\b|\bcancel\w*\b[^.!?\n]{0,40}\b(?:by|before|on or after|after) the 5th\b|\b(?:on or )?(?:before|after) the 5th\b[^.!?\n]{0,40}\b(?:charge|charged|bill|billed|cancel\w*)\b/i;
 
 export const statesCancelPolicy = (body: string | null | undefined) => POLICY_EXPLAINED_RX.test(body ?? "");
 

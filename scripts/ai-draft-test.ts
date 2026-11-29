@@ -45,6 +45,8 @@ import { linkThread, type LinkIO } from "../src/lib/crmThreadLink";
 import { handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
 import { GUEST_WORDS_RX } from "../src/lib/aiDraftRun";
 import { withholdSpots } from "../src/lib/aiDraftClock";
+import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/membershipCancelRule";
+import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
 import { phoneDigits10, extractPhoneNumbers, decideLinkSuggestion, linkSuggestionText, phoneShapes, renderTranscript, toNoteBullets, finalStaffNotes, type LinkSuggestion } from "../src/lib/aiDraftModel";
 import { sinceText, buildClock, scheduleWindow, fieldTokens, mentionedFields, selectSchedule, timesIn, unscheduledTimes, lateReplyProblem, staleDraftReason, matchKey, type ScheduleRow } from "../src/lib/aiDraftClock";
 import type { LogStore } from "../src/lib/changeLog";
@@ -1647,6 +1649,36 @@ console.log("\nESCALATION AND BOT QUESTIONS:");
   // characters where \b belonged, so "guest" and "pass" never matched.
   ok("guest words match \"guest pass\" and \"my friend\"", GUEST_WORDS_RX.test("how do I get my guest pass") && GUEST_WORDS_RX.test("can my friend come"));
   ok("POSITIVE CONTROL: a match question isn't a guest ask", !GUEST_WORDS_RX.test("is the 8pm still on"));
+}
+
+// RYAN'S POLICY WORDS AND {dates} (2026-11-29): one copy for the saved reply and the bot.
+console.log("\nMEMBERSHIP POLICY WORDS AND {dates}:");
+{
+  const at = (ymd: string) => Date.parse(`${ymd}T17:00:00.000Z`);
+  eq("Nov 29: charged Dec 1 either way, cancel by Dec 5, plays through Dec 31", datesLine(at("2026-11-29")), "you'll be charged on Dec 1, 2026 either way. Cancel by Dec 5, 2026 and that's your last charge, and you can keep playing through Dec 31, 2026.");
+  eq("Dec 3: cancel by Dec 5 and no more charges", datesLine(at("2026-12-03")), "cancel by Dec 5, 2026 and you won't be charged again. You can keep playing through Dec 31, 2026.");
+  eq("Dec 5 itself is still free", datesLine(at("2026-12-05")).startsWith("cancel by Dec 5, 2026 and you won't be charged again"), true);
+  eq("Dec 6 rolls to the Jan 1 charge", datesLine(at("2026-12-06")).startsWith("you'll be charged on Jan 1, 2027 either way. Cancel by Jan 5, 2027"), true);
+  eq("fillSavedReply fills the token", fillSavedReply("For you right now: {dates}", at("2026-12-03")), "For you right now: cancel by Dec 5, 2026 and you won't be charged again. You can keep playing through Dec 31, 2026.");
+  eq("POSITIVE CONTROL: text without the token is untouched", fillSavedReply("Cancel by the 5th.", at("2026-12-03")), "Cancel by the 5th.");
+  ok("the words and the line carry no dash", !MEMBERSHIP_POLICY_WORDS.some(hasDash) && !hasDash(datesLine(at("2026-11-29"))));
+  ok("the words aren't a stall", MEMBERSHIP_POLICY_WORDS.every((w) => stallPhrase(w) === null) && stallPhrase(datesLine(at("2026-11-29"))) === null);
+  ok("the instructions carry Ryan's words", MEMBERSHIP_POLICY_WORDS.every((w) => DRAFT_INSTRUCTIONS.includes(w)));
+  const on: AutoSendConfig = { auto_categories: ["membership_billing"], action_categories: [], credit_cap_cents: 1500, hold_minutes: 3, enabled: true, shadow: false };
+  const mctx: DecisionContext = { context: buildDraftContext(lateCancel(0)), windowClosed: false, humanRepliedRecently: false, guestPass: null, msgs: [msg("inbound", "how does cancelling work?", 1 * H)] };
+  const full = `${MEMBERSHIP_POLICY_WORDS.join(" ")} For you right now: ${datesLine(at("2026-11-29"))}`;
+  const r = decideAutoSend({ reply: full, category: "membership_billing", flags: [], action: null }, mctx, on);
+  ok("the full policy with real dates gets past the length and date checks", r.reason !== "Reply too long" && !/real dates/.test(r.reason));
+  eq("  the words without the dates line go to a person", decideAutoSend({ reply: MEMBERSHIP_POLICY_WORDS.join(" "), category: "membership_billing", flags: [], action: null }, mctx, on).reason, "A membership reply needs real dates, not \"the 5th\" or \"next month\".");
+  eq("  the long allowance is only for the policy words", decideAutoSend({ reply: Array.from({ length: 60 }, (_, i) => `word${i}`).join(" "), category: "membership_billing", flags: [], action: null }, mctx, on).reason, "Reply too long");
+  ok("telling the policy with a real date counts as explained before (refund rule)", statesCancelPolicy("Cancel by Dec 5, 2026 and you won't be charged again.") && statesCancelPolicy(MEMBERSHIP_POLICY_WORDS[1]));
+  // SOURCE (an HTTP boundary): the list route fills {dates} unless ?raw=1, and only the admin editor asks raw.
+  const route = readFileSync("src/app/api/crm/canned-responses/route.ts", "utf8");
+  const admin = readFileSync("src/components/CannedResponsesAdminView.tsx", "utf8");
+  const picker = readFileSync("src/app/(internal)/match-ops/player-chats/components/TemplatesPicker.tsx", "utf8");
+  ok("the list route fills body_text unless raw", /raw \|\| !r\.body_text \? r : \{ \.\.\.r, body_text: fillSavedReply\(r\.body_text, now\) \}/.test(route));
+  ok("the admin editor reads raw", /canned-responses\?raw=1/.test(admin));
+  ok("NEGATIVE: the chat picker never reads raw", /\/api\/crm\/canned-responses"/.test(picker) && !/raw=1/.test(picker));
 }
 
 console.log("\nIMAGES:");

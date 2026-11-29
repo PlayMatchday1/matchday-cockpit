@@ -18,6 +18,8 @@
 // timeZone "UTC" so the wall clock prints as written, never re-shifted.
 
 import { whatsappWindowExpired } from "@/lib/crmWindow";
+import { cancelPolicyFor, MEMBERSHIP_POLICY_WORDS } from "@/lib/membershipCancelRule";
+export { cancelPolicyFor, LAST_FREE_CANCEL_DAY, type CancelPolicy } from "@/lib/membershipCancelRule";
 import { STRIKE_DISPUTE_NOTE } from "@/lib/crmAttention";
 import { dayAndTime, lateReplyProblem, unscheduledTimes, FALLBACK_TZ, type DraftClock, type ScheduleEntry } from "@/lib/aiDraftClock";
 import { guestPassForModel, guestReplyProblem, type GuestPassAnswer } from "@/lib/guestPass";
@@ -235,40 +237,6 @@ export function unconfirmedReason(c: Pick<DraftContextIn, "linked" | "accountCou
   return c.accountCount != null && c.accountCount > 1 ? `Number is on ${c.accountCount} accounts.` : "Number is on more than one account.";
 }
 
-// THE MEMBERSHIP CANCEL RULE (Ryan, 2026-11-29, replacing the "25-day policy" wording and fixing the 5th).
-// Members are billed on the 1st for the month ahead. Cancel on the 1st to the 5th: no more charges, plays
-// until the end of that month. Cancel on the 6th or later: one last charge on the next 1st, plays until the
-// end of that next month. The $1 intro and prorated joiners follow the same rule. A cancel is an event, so
-// its day is the Central day the member pressed the button. Replies always name real dates ("cancel by
-// Dec 5 to skip the Jan 1 charge"), never "the 5th" or "next month" alone: cancel_by and skips_charge_on
-// are those dates for a member who hasn't cancelled.
-export type CancelPolicy = {
-  basis: "cancelled_on" | "if_cancelled_today"; charged_again: boolean; charge_date: string | null; last_day_to_play: string;
-  /** Not cancelled yet: the last day a cancel avoids the charge on skips_charge_on. Null once cancelled. */
-  cancel_by: string | null; skips_charge_on: string | null;
-};
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export const LAST_FREE_CANCEL_DAY = 5;
-export function cancelPolicyFor(canceledAt: string | null | undefined, nowMs?: number): CancelPolicy | null {
-  const at = canceledAt ? Date.parse(canceledAt) : nowMs;
-  if (at == null || !Number.isFinite(at)) return null;
-  const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(at).split("-").map(Number);
-  const chargedAgain = d > LAST_FREE_CANCEL_DAY;
-  // Date.UTC(y, month, 0) is the last day of the month before `month`, and month is 1-based here.
-  const lastMonth = chargedAgain ? m + 1 : m;
-  const last = new Date(Date.UTC(y, lastMonth, 0));
-  const first = new Date(Date.UTC(y, m, 1));
-  const label = (x: Date) => `${MONTH_NAMES[x.getUTCMonth()]} ${x.getUTCDate()}, ${x.getUTCFullYear()}`;
-  // Not cancelled: within the 1st to the 5th, cancelling by this month's 5th skips next month's 1st;
-  // from the 6th, next month's 1st is owed either way, so the date that matters is next month's 5th.
-  const byMonth = chargedAgain ? m : m - 1; // 0-based month of the cancel_by date
-  const cancelBy = canceledAt ? null : new Date(Date.UTC(y, byMonth, LAST_FREE_CANCEL_DAY));
-  const skips = canceledAt ? null : new Date(Date.UTC(y, byMonth + 1, 1));
-  return {
-    basis: canceledAt ? "cancelled_on" : "if_cancelled_today", charged_again: chargedAgain, charge_date: chargedAgain ? label(first) : null, last_day_to_play: label(last),
-    cancel_by: cancelBy ? label(cancelBy) : null, skips_charge_on: skips ? label(skips) : null,
-  };
-}
 
 export function buildDraftContext(c: DraftContextIn) {
   if (!accountConfirmed(c)) {
@@ -358,6 +326,7 @@ How to write the reply:
 - Only offer a courtesy credit when PLAYER CONTEXT says courtesy_credit_eligible is true, and set offers_courtesy_credit to true when you do.
 - A credit action's amount is the match_price of the match in question, never the paid amount. Never propose a credit for a member's match, a match already marked club_cancelled, or a cancel more than 24 hours before kickoff: those are either nothing to credit or credited automatically.
 - A membership's last day to play and whether there's one more charge come from membership.cancel_policy in PLAYER CONTEXT: state last_day_to_play and charge_date as written there, and for a member who hasn't cancelled, cancel_by and skips_charge_on ("cancel by Dec 5, 2026 to skip the Jan 1, 2027 charge"). Never work them out from a month name, and never write "the 5th", "the 1st" or "next month" on their own: always the real date. It's worked out from cancelled_on, or from today if they haven't cancelled yet (basis says which).
+- WHEN YOU EXPLAIN THE MEMBERSHIP POLICY, use Ryan's words exactly: "${MEMBERSHIP_POLICY_WORDS.join(" ")}" Then add "For you right now:" and their real dates from membership.cancel_policy. This is the one reply allowed to run long. Answering a single question (when is my last day, will I be charged again) doesn't need the whole policy: just give the real dates.
 - You cannot cancel a membership. Give the in-app cancel steps and put "Cancel requested: confirm in Player Lookup or walk them through the app." in staff_notes.
 - Answer camera questions only from recorded_fields in PLAYER CONTEXT. It lists the fields in the player's city with a camera on recent or upcoming matches, with how many: recorded_matches lower than matches means the camera rotates, so say it's only on some matches. A field not listed had no camera on those matches. If recorded_fields is empty, that's a bot_question. A video that should be up and isn't is a footage problem: escalate. Never answer from memory.
 - A player's images may be attached, for the last few images in what they just sent. Describe what the image shows in your first staff note and use it to answer: a Home tab screenshot confirms the member number for guest passes, a strike screen names the match, an error dialog says what failed. Never read a payment number, email or phone number out of an image into the reply or the notes. If you can't make out an attached image, set image_unreadable to true and escalate.
@@ -971,6 +940,11 @@ export const ESCALATED_FLAG = "escalated";
 export const ESCALATE_FLAGS = ["escalate", "urgent", "refund_pushback", "hold_requested", "strike_dispute", "team_follow_up"];
 /** Where a blocked "we'll check" line means a person has to act, rather than a fact Ryan can answer. */
 export const ESCALATION_CATEGORIES = ["refund", "needs_credit", "match_cancelled", "player_cancel", "complaint", "payment", "guest_pass", "membership_billing", "strike", "field_rental"];
+// RYAN'S POLICY WORDS (2026-11-29) say "the 5th" and "next month" on purpose: a reply carrying them must also
+// carry a real date (REAL_DATE_RX), and it may run to POLICY_WORD_LIMIT words.
+const REAL_DATE_RX = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d{1,2}\b/i;
+export const POLICY_WORD_LIMIT = 110;
+const explainsPolicy = (d: Pick<DecisionDraft, "category" | "reply">) => d.category === "membership_billing" && d.reply.includes(MEMBERSHIP_POLICY_WORDS[1]);
 // "the 5th", "next month", "the 1st" with no month in front of them.
 const VAGUE_DATE_RX = /(?<!\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s)\bthe (?:1st|5th|6th|first|fifth|sixth)\b|\bnext month\b/i;
 
@@ -1130,11 +1104,11 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   }
   if (AUTO_HUMAN_CATEGORIES.includes(draft.category)) return human(`Category ${draft.category} always goes to a person.`);
   if (!draft.reply.trim()) return human("The draft has no reply.");
-  if (wordCount(draft.reply) > REPLY_WORD_LIMIT) return human("Reply too long");
+  if (wordCount(draft.reply) > (explainsPolicy(draft) ? POLICY_WORD_LIMIT : REPLY_WORD_LIMIT)) return human("Reply too long");
   // NO STALLING, no exceptions since 2026-11-29. An auto-send never promises a step nobody will take.
   const stall = stallPhrase(draft.reply);
   if (stall) return human(`${STALL_REASON_LEAD} ("${stall}")`);
-  if (draft.category === "membership_billing" && VAGUE_DATE_RX.test(draft.reply)) return human("A membership reply needs real dates, not \"the 5th\" or \"next month\".");
+  if (draft.category === "membership_billing" && VAGUE_DATE_RX.test(draft.reply) && !REAL_DATE_RX.test(draft.reply)) return human("A membership reply needs real dates, not \"the 5th\" or \"next month\".");
   // A CUT-SHORT COMPLAINT about a match nobody marked: the city manager knows, the draft doesn't.
   if (ctx.msgs && complainsCutShort(pendingText(ctx.msgs)) && !ctx.context.recent_matches.some((m) => m.cut_short)) return human(NOT_MARKED_CUT_SHORT);
   if (draft.category === "membership_billing") {

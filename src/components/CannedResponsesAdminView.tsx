@@ -80,7 +80,8 @@ export default function CannedResponsesAdminView() {
       return;
     }
     try {
-      const res = await fetch("/api/crm/canned-responses", { headers });
+      // raw=1: the editor shows {dates} as written; every chat composer gets it filled with today's dates.
+      const res = await fetch("/api/crm/canned-responses?raw=1", { headers });
       const j = (await res.json().catch(() => ({}))) as {
         responses?: CannedResponse[];
         error?: string;

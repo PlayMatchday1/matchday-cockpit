@@ -19,6 +19,7 @@
 // Returns the inserted row (image_path included; signed URL minted
 // separately by /[id]/signed-url).
 
+import { fillSavedReply } from "@/lib/membershipCancelRule";
 import { randomUUID } from "node:crypto";
 import { authenticateCrm } from "@/lib/crmAuth";
 import {
@@ -69,7 +70,12 @@ async function getRoute(req: Request) {
     console.error("[crm:canned-responses.list] db error", res.error);
     return Response.json({ error: "DB error" }, { status: 500 });
   }
-  return Response.json({ responses: res.data ?? [] }, { status: 200 });
+  // {dates} IS FILLED HERE (Ryan, 2026-11-29): every chat composer, the desktop picker and the staff app,
+  // gets today's real membership dates. Only the admin editor asks for ?raw=1, so the token survives an edit.
+  const raw = new URL(req.url).searchParams.get("raw") === "1";
+  const now = Date.now();
+  const rows = (res.data ?? []).map((r) => (raw || !r.body_text ? r : { ...r, body_text: fillSavedReply(r.body_text, now) }));
+  return Response.json({ responses: rows }, { status: 200 });
 }
 
 export async function POST(req: Request) {
