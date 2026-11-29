@@ -66,7 +66,7 @@ import {
 import { formatBytes, maybeCompressImage } from "@/lib/imageCompression";
 import TemplatesPicker from "./TemplatesPicker";
 import TemplateSendModal from "./TemplateSendModal";
-import AiDraftCard from "./AiDraftCard";
+import RefundAction from "./RefundAction";
 import { WHATSAPP_TEMPLATES } from "@/lib/whatsappTemplates";
 import { closedWindowText, windowPill } from "@/lib/inbox2Model";
 
@@ -125,7 +125,7 @@ export default function Composer({
   sendLabel,
   compact = false,
   onOpenInFullPane,
-  draftMessages,
+  refundAction,
   variant,
   quickActions,
   aboveBox,
@@ -159,6 +159,8 @@ export default function Composer({
   onOpenInFullPane?: () => void;
   // The thread's messages, for the Claude draft card (full pane only). Omitted → no card.
   draftMessages?: ConversationMessage[];
+  // An eligible membership refund on this chat's latest draft (thread detail attention.refund), or null.
+  refundAction?: { draft_id: string; amount_cents: number | null } | null;
   // PLAYER CHATS 2.0 (Figma 20851:225, 20852:322). The same composer — the same submitText,
   // submitMedia, template modal and every guard — laid out as the frame: the Suggested reply card,
   // anything the page puts above the box (Give credit), then one box with the quick actions under
@@ -547,25 +549,17 @@ export default function Composer({
     [canSendMedia, onFileSelected],
   );
 
-  // THE DRAFT CARD, defined once so the old layout and 2.0 render the SAME element (one onUse).
-  const draftCard = !compact && draftMessages ? (
-    <AiDraftCard
+  // THE SUGGESTED REPLY BOX IS GONE (Ryan, 2026-11-29). The bot's replies in the auto categories keep
+  // going out on their own; a person writes everything else. What's left is the one money button with no
+  // other home, an eligible membership refund, which fills the box and never sends.
+  const draftCard = !compact && refundAction ? (
+    <RefundAction
       threadId={threadId}
-      channel={channel}
-      messages={draftMessages}
-      usedDraftId={usedDraftId}
-      variant={variant}
-      // FILLS THE BOX, NEVER SENDS. The staff member reads it, edits it, and presses Send.
-      onUse={(text, draftId) => {
+      refund={refundAction}
+      onFilled={(text, draftId) => {
         setBody(text);
         setUsedDraftId(draftId);
         setTimeout(() => taRef.current?.focus(), 0);
-      }}
-      onDiscarded={(draftId) => {
-        if (usedDraftId === draftId) {
-          setUsedDraftId(null);
-          setBody("");
-        }
       }}
     />
   ) : null;

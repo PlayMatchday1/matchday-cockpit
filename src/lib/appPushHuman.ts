@@ -25,8 +25,8 @@ import { isAwaitingReply } from "./awaitingReply";
 import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { HUMAN_PUSH_WITHIN_MS, NO_DRAFT_YET } from "./crmAttention";
 import { finalRecipients, logPushSkip, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "./appPush";
-import { escalationPath, escalationRecipients, humanPushText, humanRecipients, settledHuman, waitStartOf, type WaitMsg } from "./appPushHumanRules";
-import { ESCALATE_AFTER_MS } from "./aiDraftPolicy";
+import { humanPushText, humanRecipients, settledHuman, waitStartOf, withRyan, overdueStep, overduePath, overduePushText, OVERDUE_PUSH_FOR_MS, type WaitMsg } from "./appPushHumanRules";
+import { overdueAtMs } from "./awaitingReply";
 import { recordWrite, supabaseLogStore } from "./changeLog";
 import { randomUUID } from "node:crypto";
 
@@ -56,7 +56,9 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
     if (r.error) throw new Error(r.error.message);
     rows = (r.data ?? []) as ThreadRow[];
   } else {
-    const open = await sb.from("crm_threads").select(COLS).eq("status", "open").eq("last_message_direction", "inbound").gte("last_message_at", new Date(now - HUMAN_PUSH_WITHIN_MS).toISOString());
+    // 72 hours, not 2 (2026-11-29): an overdue wait keeps pushing Ryan. The FIRST push still only goes out
+    // within 2 hours of the wait starting, so a deploy can't page anyone about yesterday's first message.
+    const open = await sb.from("crm_threads").select(COLS).eq("status", "open").eq("last_message_direction", "inbound").gte("last_message_at", new Date(now - OVERDUE_PUSH_FOR_MS).toISOString());
     if (open.error) throw new Error(open.error.message);
     rows = [...((open.data ?? []) as ThreadRow[])];
     const held = await strikeHoldingThreadIds(sb, now);
@@ -86,33 +88,46 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
       if (s.error) throw new Error(s.error.message);
       staff = (s.data ?? []) as StaffRow[];
     }
-    // THE SECOND PUSH (2026-11-02): a thread that went to its city's staff first goes to the admins
-    // once it has waited ESCALATE_AFTER_MS with no staff reply (a staff reply starts a new wait). Once
-    // per inbound: the change_log marker is written before the push.
-    const escalateTo = escalationRecipients(staff, t.assigned_to_user_id, t.city_code);
-    if (escalateTo.length && a.inbound_id && now - Date.parse(waitStart) >= ESCALATE_AFTER_MS && !opts.dryRun) {
-      const path = escalationPath(a.inbound_id);
+    let player: { first_name: string | null; last_name: string | null; preferable_city_normalized: string | null } | null = null;
+    const loadPlayer = async () => {
+      if (player || t.player_id == null) return player;
+      const p = await sb.from("mdapi_users").select("first_name, last_name, preferable_city_normalized").eq("id", t.player_id).maybeSingle();
+      player = (p.data as typeof player) ?? null;
+      return player;
+    };
+    // OVERDUE (Ryan, 2026-11-29, replacing the 20-minute admin push): at the overdue time Ryan and the
+    // admins, then Ryan alone every 2 hours until a person replies. One push per step: the change_log
+    // marker is written first. Only the step due now is sent, so an outage doesn't release a burst.
+    const step = a.inbound_id ? overdueStep(overdueAtMs(Date.parse(waitStart)), now) : null;
+    if (step != null && now - Date.parse(waitStart) <= OVERDUE_PUSH_FOR_MS && !opts.dryRun) {
+      const path = overduePath(a.inbound_id!, step);
       const seen = await sb.from("change_log").select("id").eq("endpoint", path).limit(1);
       if (seen.error) throw new Error(seen.error.message);
       if (!(seen.data ?? []).length) {
         const at = new Date(now).toISOString();
+        // Step 0: Ryan and every unconfined admin (the people the old 20-minute push reached). Then Ryan alone.
+        const admins = staff.filter((u) => u.is_admin === true && !(u.city_identifier ?? "").trim() && u.is_service_account !== true).map((u) => u.id);
+        const to = withRyan(step === 0 ? admins : [], staff);
         const logged = await recordWrite(
           {
             env: "production", source: "crm-human-push", actorName: "auto-send", actorEmail: null, saveId: randomUUID(), matchId: null, matchName: null,
-            method: "POST", path, body: { thread_id: t.id, to: "admins", city: t.city_code }, keys: [], label: (k) => k, applied: () => true,
-            changes: [{ key: "push", field: "Needs a human, escalated", before: "", after: a.reason ?? "" }],
+            method: "POST", path, body: { thread_id: t.id, to: step === 0 ? "ryan and admins" : "ryan", step, city: t.city_code }, keys: [], label: (k) => k, applied: () => true,
+            changes: [{ key: "push", field: "Needs a person, overdue", before: "", after: a.reason ?? "" }],
           },
           { readResource: async () => ({}), write: async () => ({}), now: () => at },
           supabaseLogStore(),
         );
         if (logged.logged) {
-          const ids = finalRecipients(escalateTo, staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
-          const text = humanPushText(null, t.phone_number, `No reply in 20 minutes · ${t.city_code ?? ""} · ${a.reason ?? "Needs a person"}`);
-          await sendAppPush(sb, { event: "player_chat", subject: `${t.id}:escalate`, recipientIds: ids, ...text, reason: `Needs a human, escalated: ${a.reason ?? ""}`, data: { kind: "player_chat", threadId: t.id } })
-            .catch((e: unknown) => console.error("[app-push] escalation failed", e instanceof Error ? e.message : e));
+          const ids = finalRecipients(to, staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
+          const text = overduePushText(await loadPlayer(), t.phone_number, reason, now - Date.parse(waitStart));
+          await sendAppPush(sb, { event: "player_chat", subject: `${t.id}:overdue:${step}`, recipientIds: ids, ...text, reason: `Needs a person, overdue: ${a.reason ?? ""}`, data: { kind: "player_chat", threadId: t.id } })
+            .catch((e: unknown) => console.error("[app-push] overdue push failed", e instanceof Error ? e.message : e));
         }
       }
     }
+
+    // THE FIRST PUSH only within 2 hours of the wait starting (see the scan above).
+    if (now - Date.parse(waitStart) > HUMAN_PUSH_WITHIN_MS) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: step != null ? "already" : "skipped", reason: "Past the first push window." }); continue; }
 
     if (!opts.dryRun) {
       const claim = await sb.from("app_push_chat_waits").insert({ thread_id: t.id, wait_started_at: waitStart, inbound_id: a.inbound_id });
@@ -123,14 +138,9 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
       }
     }
 
-    const recipientIds = finalRecipients(humanRecipients(staff, t.assigned_to_user_id, t.city_code), staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
-
-    let player: { first_name: string | null; last_name: string | null; preferable_city_normalized: string | null } | null = null;
-    if (t.player_id != null) {
-      const p = await sb.from("mdapi_users").select("first_name, last_name, preferable_city_normalized").eq("id", t.player_id).maybeSingle();
-      player = (p.data as typeof player) ?? null;
-    }
-    const text = humanPushText(player, t.phone_number, reason);
+    // City staff as before, and Ryan directly for every real handoff (2026-11-29).
+    const recipientIds = finalRecipients(withRyan(humanRecipients(staff, t.assigned_to_user_id, t.city_code), staff), staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
+    const text = humanPushText(await loadPlayer(), t.phone_number, reason);
     if (opts.dryRun) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "sent", reason: `dry run: ${text.body}`, recipients: recipientIds.length }); continue; }
 
     const r = await sendAppPush(sb, { event: "player_chat", subject: t.id, recipientIds, ...text, reason: `Needs a human: ${reason}`, data: { kind: "player_chat", threadId: t.id } });

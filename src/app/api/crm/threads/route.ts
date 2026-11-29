@@ -509,7 +509,9 @@ async function getRoute(req: Request) {
     const a = attention.get(t.id);
     return {
       ...t, auto_send: autoByThread.get(t.id) ?? null, last_outbound_auto: agentLast.has(t.id),
-      attention: a ? { section: a.section, reason: a.reason, hold_until: a.hold_until, ...(a.error ? { error: true } : {}), as_of: t.last_message_at } : null,
+      // An escalated chat ends on our line, so the awaiting scan gives it no wait start: take the handoff's.
+      waiting_since: t.waiting_since ?? (a?.section === "human" ? a.wait_started_at : null),
+      attention: a ? { section: a.section, reason: a.reason, hold_until: a.hold_until, ...(a.error ? { error: true } : {}), as_of: t.last_message_at, wait_started_at: a.wait_started_at, overdue_at: a.overdue_at } : null,
     };
   });
   return Response.json({ threads: withAuto, counts }, { status: 200 });

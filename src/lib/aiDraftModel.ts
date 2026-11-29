@@ -20,7 +20,7 @@
 import { whatsappWindowExpired } from "@/lib/crmWindow";
 import { cancelPolicyFor, MEMBERSHIP_POLICY_WORDS } from "@/lib/membershipCancelRule";
 export { cancelPolicyFor, LAST_FREE_CANCEL_DAY, type CancelPolicy } from "@/lib/membershipCancelRule";
-import { STRIKE_DISPUTE_NOTE } from "@/lib/crmAttention";
+import { STRIKE_DISPUTE_NOTE, ackOnly } from "@/lib/crmAttention";
 import { dayAndTime, lateReplyProblem, unscheduledTimes, FALLBACK_TZ, type DraftClock, type ScheduleEntry } from "@/lib/aiDraftClock";
 import { guestPassForModel, guestReplyProblem, type GuestPassAnswer } from "@/lib/guestPass";
 import { stallPhrase, waitingOnLookup, complainsCutShort, WAITING_ON_LOOKUP, NOT_MARKED_CUT_SHORT, type CutShort, type RefundEligibility } from "@/lib/aiDraftPolicy";
@@ -90,6 +90,8 @@ export function draftEligibility(msgs: readonly DraftMsg[], channel: string, now
   const hasMedia = pending.some((m) => m.media_kind && m.media_kind !== "reaction");
   if (texts.length > 0 && texts.every((t) => STOP_RX.test(t))) return { ok: false, reason: "stop" };
   if (!hasMedia && texts.length > 0 && texts.every((t) => GREETING_RX.test(t))) return { ok: false, reason: "greeting" };
+  // Only thanks, ok or emoji (2026-11-29): no draft, and the chat isn't Needs a person (crmAttentionLoad).
+  if (ackOnly(pending.map((m) => ({ body: m.body, media_kind: m.media_kind ?? null })))) return { ok: false, reason: "greeting" };
   return { ok: true, basedOn: latest, pending };
 }
 

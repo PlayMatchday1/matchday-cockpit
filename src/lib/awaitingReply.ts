@@ -421,12 +421,41 @@ export function nextWaitingSince(
   return alreadyWaiting ? prev.waiting_since : incoming.sentAt;
 }
 
-// OVERDUE (Ryan 2026-11-08): a chat handed to a person with no reply after 2 SUPPORT hours (9am to 9pm
-// Central) is flagged at the top of the queue. Business minutes, so a message at 8:55pm is not overdue
-// at 7am the next morning.
-export const OVERDUE_BUSINESS_MINUTES = 120;
+// OVERDUE (Ryan 2026-11-29, replacing 2026-11-08's 2 support hours). Internal only: the bot never
+// promises a player a reply time. A wait that starts between 9 AM and 9 PM Central is overdue 30 minutes
+// later. One that starts between 9 PM and 9 AM is overdue at the next 10 AM Central.
+// TIME MODEL: true instants, read in America/Chicago (DST-aware), never a fixed offset.
+export const OVERDUE_AFTER_MS = 30 * 60e3;
+export const SUPPORT_OPEN_HOUR = 9;
+export const SUPPORT_CLOSE_HOUR = 21;
+export const NIGHT_OVERDUE_HOUR = 10;
+const CHI = "America/Chicago";
+function chicagoParts(ms: number) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: CHI, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
+    .formatToParts(ms).map((x) => [x.type, x.value]));
+  return { y: Number(p.year), m: Number(p.month), d: Number(p.day), h: Number(p.hour) % 24, min: Number(p.minute) };
+}
+/** The instant that is hh:00 on y-m-d in Chicago. Two passes settle the offset, across DST too. */
+function chicagoInstant(y: number, m: number, d: number, hh: number): number {
+  let t = Date.UTC(y, m - 1, d, hh);
+  for (let i = 0; i < 2; i++) {
+    const p = chicagoParts(t);
+    const shown = Date.UTC(p.y, p.m - 1, p.d, p.h, p.min);
+    t += Date.UTC(y, m - 1, d, hh) - shown;
+  }
+  return t;
+}
+/** When a wait that started at `startMs` goes overdue. */
+export function overdueAtMs(startMs: number): number {
+  const p = chicagoParts(startMs);
+  if (p.h >= SUPPORT_OPEN_HOUR && p.h < SUPPORT_CLOSE_HOUR) return startMs + OVERDUE_AFTER_MS;
+  // Night: before 9 AM it's 10 AM the same Chicago day; from 9 PM it's 10 AM the next.
+  const base = p.h < SUPPORT_OPEN_HOUR ? Date.UTC(p.y, p.m - 1, p.d) : Date.UTC(p.y, p.m - 1, p.d + 1);
+  const b = new Date(base);
+  return chicagoInstant(b.getUTCFullYear(), b.getUTCMonth() + 1, b.getUTCDate(), NIGHT_OVERDUE_HOUR);
+}
 export function isOverdue(waitingSinceIso: string | null | undefined, nowMs: number): boolean {
   const at = waitingSinceIso ? Date.parse(waitingSinceIso) : NaN;
-  return Number.isFinite(at) && businessMinutesBetween(at, nowMs) >= OVERDUE_BUSINESS_MINUTES;
+  return Number.isFinite(at) && nowMs >= overdueAtMs(at);
 }
 

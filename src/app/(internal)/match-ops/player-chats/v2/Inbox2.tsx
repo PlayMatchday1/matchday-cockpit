@@ -17,10 +17,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CircleDollarSign, X as XIcon, XCircle } from "lucide-react";
 import { useAuth, canEditCredits, canViewActivity } from "@/lib/useAuth";
-import { useCrmConversation, markThreadRead, type ThreadListRow } from "@/lib/crmConversation";
+import { useCrmConversation, markThreadRead, type ThreadListRow, type ThreadDetail } from "@/lib/crmConversation";
 import { whatsappWindowExpired, whatsappWindowRemainingMs } from "@/lib/crmWindow";
 import { isAwaitingReply } from "@/lib/awaitingReply";
-import { rowAttention } from "@/lib/crmAttention";
+import { rowAttention, overdueBanner, markDoneWarning } from "@/lib/crmAttention";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { useAppActivity } from "@/components/AppActivityCard";
 import { annotate } from "@/lib/appActivity";
@@ -296,6 +296,7 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
               onAssign={(u) => void actions.onAssign(selectedId, u)} onBack={() => { setDetailsOpen(false); selectThread(null); }}
               threadStatus={threadStatus} canManageStatus={canManageStatus} onSetStatus={(a) => void actions.onSetStatus(selectedId, a)}
               menu={menu} onOpenDetails={openDetails} detailsOpen={detailsOpen} activity={activity} canActivity={canActivity} nowMs={nowMs} />
+            <OverdueBanner attention={detail?.attention ?? null} messages={detail?.messages ?? []} nowMs={nowMs} />
             <Messages selectedId={selectedId} messages={(detail?.messages ?? []) as ConversationMessage[]} loading={detailLoading} error={detailError} onOpenImage={setLightbox} />
             <Composer
               variant="v2"
@@ -310,7 +311,7 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
               onSent={onSent}
               bodyValue={drafts[selectedId] ?? ""}
               onBodyChange={(text) => setDraft(selectedId, text)}
-              draftMessages={(detail?.messages ?? []) as ConversationMessage[]}
+              refundAction={detail?.attention?.refund ?? null}
               quickActions={quickActions}
               aboveBox={creditOpen && prof?.player.id != null ? (
                 <GiveCreditPanel playerId={prof.player.id} playerName={prof.player.name} firstName={firstName}
@@ -384,6 +385,25 @@ function Modal({ title, onClose, wide, children }: { title: string; onClose: () 
 }
 
 // ── MESSAGES: compact, day dividers, a time divider after a 2-hour gap, scroll to the newest. ──
+// THE OVERDUE BANNER (Figma 22233:44, Ryan 2026-11-29). Only while the chat is overdue and no person has
+// replied since the wait began (a reply on screen hides it before the next read).
+function OverdueBanner({ attention, messages, nowMs }: {
+  attention: NonNullable<ThreadDetail["attention"]> | null; messages: ThreadDetail["messages"]; nowMs: number;
+}) {
+  const b = overdueBanner(attention, nowMs);
+  if (!b || !markDoneWarning(attention, messages)) return null;
+  return (
+    <div className="shrink-0 px-4 pt-4 min-[900px]:px-12">
+      <div data-testid="crm-overdue-banner" role="status" className="flex flex-wrap items-center gap-[10px] rounded-[10px] border border-[#f3c2ba] bg-[#fdecea] px-[14px] py-[10px]">
+        <span className="rounded-full bg-[#d64531] px-2 py-[3px] text-[11px] font-bold text-white">OVERDUE</span>
+        <span className="text-[13px] font-semibold text-[#a3301f]">{b.waiting}</span>
+        <span className="flex-1" />
+        <span className="text-[12px] text-[#a3301f]">{b.detail}</span>
+      </div>
+    </div>
+  );
+}
+
 function Messages({ selectedId, messages, loading, error, onOpenImage }: {
   selectedId: string; messages: ConversationMessage[]; loading: boolean; error: string | null; onOpenImage: (src: string) => void;
 }) {

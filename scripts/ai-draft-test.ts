@@ -47,6 +47,9 @@ import { GUEST_WORDS_RX } from "../src/lib/aiDraftRun";
 import { withholdSpots } from "../src/lib/aiDraftClock";
 import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/membershipCancelRule";
 import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
+import { isAckText, ackOnly, staffOnlyLine, overdueBanner, markDoneWarning } from "../src/lib/crmAttention";
+import { overdueAtMs } from "../src/lib/awaitingReply";
+import { withRyan, overdueStep, overduePath, overduePushText, waitedText } from "../src/lib/appPushHumanRules";
 import { phoneDigits10, extractPhoneNumbers, decideLinkSuggestion, linkSuggestionText, phoneShapes, renderTranscript, toNoteBullets, finalStaffNotes, type LinkSuggestion } from "../src/lib/aiDraftModel";
 import { sinceText, buildClock, scheduleWindow, fieldTokens, mentionedFields, selectSchedule, timesIn, unscheduledTimes, lateReplyProblem, staleDraftReason, matchKey, type ScheduleRow } from "../src/lib/aiDraftClock";
 import type { LogStore } from "../src/lib/changeLog";
@@ -300,11 +303,13 @@ console.log("\nSUPPORT AGENT: THE WEEKLY LINE (src/lib/agentScoreboard):");
   eq("POSITIVE CONTROL: with no rows everything is zero and the median is unknown", agentScoreboard([], new Set(), N), { requests: 0, resolvedByAgent: 0, answeredByAgent: 0, drafted: 0, byPerson: 0, open: 0, medianFirstReplyMin: null });
 }
 
-console.log("\nSUPPORT AGENT: OVERDUE (2 support hours, src/lib/awaitingReply):");
+// RULE CHANGED 2026-11-29 (Ryan): 30 minutes from 9 AM to 9 PM Central; a wait from 9 PM to 9 AM goes
+// overdue at 10 AM. The three timing checks below are the old ones rewritten to the new rule.
+console.log("\nSUPPORT AGENT: OVERDUE (30 min by day, 10 AM for the night, src/lib/awaitingReply):");
 {
-  eq("2h10m inside support hours → overdue", isOverdue("2026-11-06T16:00:00Z", Date.parse("2026-11-06T18:10:00Z")), true);
-  eq("POSITIVE CONTROL: 1h50m → not yet", isOverdue("2026-11-06T16:00:00Z", Date.parse("2026-11-06T17:50:00Z")), false);
-  eq("8:55pm Central to 7am next day is 5 support minutes → not overdue", isOverdue("2026-11-07T02:55:00Z", Date.parse("2026-11-07T13:00:00Z")), false);
+  eq("10:00 AM Central + 31 min → overdue", isOverdue("2026-11-06T16:00:00Z", Date.parse("2026-11-06T16:31:00Z")), true);
+  eq("POSITIVE CONTROL: + 29 min → not yet", isOverdue("2026-11-06T16:00:00Z", Date.parse("2026-11-06T16:29:00Z")), false);
+  eq("9:05 PM Central waits until 10 AM: not overdue at 7 AM, overdue at 10 AM", [isOverdue("2026-11-07T03:05:00Z", Date.parse("2026-11-07T13:00:00Z")), isOverdue("2026-11-07T03:05:00Z", Date.parse("2026-11-07T16:00:00Z"))], [false, true]);
   eq("no start → not overdue", isOverdue(null, Date.now()), false);
   const rowsQ = [{ id: "young", last_message_at: "2026-11-06T17:30:00Z", waiting_since: "2026-11-06T17:30:00Z" }, { id: "old", last_message_at: "2026-11-06T15:00:00Z", waiting_since: "2026-11-06T15:00:00Z" }];
   eq("the queue puts the overdue chat first", bucket(rowsQ, "needs", () => "human", Date.parse("2026-11-06T18:00:00Z")).rows.map((r) => r.id), ["old", "young"]);
@@ -922,10 +927,9 @@ console.log("\nDISCARD REASONS AND STALENESS:");
   // Now tickSeesDrafts decides (asserted at runtime in SUPPORT AGENT below); this pins that the tick obeys it
   // and regenerates only past it.
   ok("the tick skips unless tickSeesDrafts says draft, and regenerates only then", /const seen = tickSeesDrafts\(/.test(tick) && /if \(seen !== "draft"\) return seen;/.test(tick) && /regenerate: \(any\.data \?\? \[\]\)\.length > 0/.test(tick) && !/regenerate: true/.test(tick));
-  const card = strip(readFileSync("src/app/(internal)/match-ops/player-chats/components/AiDraftCard.tsx", "utf8"));
-  ok("the card holds its request while the tab is hidden", /visibilityState === "visible"\) \{ void request\(false\)/.test(card));
+  // REMOVED 2026-11-29 (Ryan): the Suggested Reply card is gone, so its two checks (hold while hidden, "+ use
+  // draft") went with it. The refund button that replaced it is checked in the send-path block below.
   ok("the tick's cron is every minute", /"\/api\/crm\/auto-send\/tick",\s*"schedule": "\* \* \* \* \*"/.test(readFileSync("vercel.json", "utf8")));
-  ok("the action button says it doesn't send", /\+ use draft/.test(card) && !/Send \+/.test(card));
 }
 
 // ── auto-send: the decision ──────────────────────────────────────────────────────────────────
@@ -1681,6 +1685,58 @@ console.log("\nMEMBERSHIP POLICY WORDS AND {dates}:");
   ok("NEGATIVE: the chat picker never reads raw", /\/api\/crm\/canned-responses"/.test(picker) && !/raw=1/.test(picker));
 }
 
+// PART 2 (Ryan, 2026-11-29): handoffs that land. Thanks and ok aren't one; overdue by Central time; Ryan's pushes.
+console.log("\nHANDOFFS THAT LAND:");
+{
+  const at = (iso: string) => Date.parse(iso);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  // The overdue time, in America/Chicago.
+  eq("by day: 10:00 AM CST is overdue at 10:30", iso(overdueAtMs(at("2026-11-30T16:00:00Z"))), "2026-11-30T16:30:00.000Z");
+  eq("8:50 PM is still day: overdue 9:20 PM", iso(overdueAtMs(at("2026-12-01T02:50:00Z"))), "2026-12-01T03:20:00.000Z");
+  eq("9:05 PM is night: overdue 10 AM the next day", iso(overdueAtMs(at("2026-12-01T03:05:00Z"))), "2026-12-01T16:00:00.000Z");
+  eq("1 AM is night: overdue 10 AM the same day", iso(overdueAtMs(at("2026-12-01T07:00:00Z"))), "2026-12-01T16:00:00.000Z");
+  eq("8:59 AM is night: overdue 10 AM that day", iso(overdueAtMs(at("2026-12-01T14:59:00Z"))), "2026-12-01T16:00:00.000Z");
+  eq("9:00 AM is day: overdue 9:30", iso(overdueAtMs(at("2026-12-01T15:00:00Z"))), "2026-12-01T15:30:00.000Z");
+  eq("across the March DST change: Sat 10 PM CST → Sun 10 AM CDT (15:00Z)", iso(overdueAtMs(at("2027-03-14T04:00:00Z"))), "2027-03-14T15:00:00.000Z");
+  eq("summer: 10 PM CDT → 10 AM CDT (15:00Z)", iso(overdueAtMs(at("2026-07-02T03:00:00Z"))), "2026-07-02T15:00:00.000Z");
+  // Thanks and ok aren't a handoff. Every positive is a real message from the two weeks to Nov 29.
+  for (const t of ["Okay thanks", "Gotcha thanks", "Oh damn ok", "Thanks", "Ok thanks", "okay, thank you", "Sounds good thanks for your understanding as well", "👌🏼", "👍", "No worries, thanks", "Thank you! I appreciate it", "Liked “MatchDay SC: Welcome! Play unlimited matches”", "Reacted 👍 to your message"])
+    ok(`ACK: "${t.slice(0, 50)}"`, isAckText(t, null));
+  for (const t of ["yes", "no", "512-555-0100", "+15125550100", "ok 8pm", "Is the 8pm still on?", "do you know", "I left my wallet at the field", "thanks, and Sunday?", "can you refund me thanks", "Nooo😭 why"])
+    ok(`NOT AN ACK: "${t}"`, !isAckText(t, null));
+  ok("an image or a voice note is never an ack; a reaction always is", !isAckText("", "image") && !isAckText("", "audio") && isAckText(null, "reaction"));
+  ok("ackOnly: every pending message has to be one", ackOnly([{ body: "ok", media_kind: null }, { body: "thanks", media_kind: null }]) && !ackOnly([{ body: "my wallet?", media_kind: null }, { body: "thanks", media_kind: null }]) && !ackOnly([]));
+  const noneRow = { awaiting: true, last_message_at: "A", attention: { section: "none" as const, reason: "x", hold_until: null, as_of: "A" } };
+  eq("a nothing-owed row is in no section on the client", rowAttention(noneRow), null);
+  eq("  POSITIVE CONTROL: a human row stays human", rowAttention({ ...noneRow, attention: { ...noneRow.attention, section: "human" as const } })?.section, "human");
+  eq("the bot doesn't draft a reply to only thanks", draftEligibility([msg("outbound", "Your match is at 7.", 2 * H), msg("inbound", "Okay thanks", 1 * H)], "whatsapp", NOW), { ok: false, reason: "greeting" });
+  ok("  POSITIVE CONTROL: a real question still gets a draft", draftEligibility([msg("outbound", "Your match is at 7.", 2 * H), msg("inbound", "and Sunday?", 1 * H)], "whatsapp", NOW).ok);
+  // Ryan's pushes.
+  const staff = [{ id: "r", email: "RMancuso@playmatchday.com" }, { id: "n", email: "n@x.com" }, { id: "svc", email: "rmancuso@playmatchday.com", is_service_account: true }];
+  eq("withRyan adds Ryan once, by email, never a service account", withRyan(["n", "r"], staff), ["n", "r"]);
+  eq("  and to an empty list", withRyan([], staff), ["r"]);
+  const due = at("2026-11-30T16:30:00Z");
+  eq("overdueStep: before → null, at → 0, +1h59 → 0, +2h → 1, +6h → 3", [overdueStep(due, due - 1), overdueStep(due, due), overdueStep(due, due + 119 * 60e3), overdueStep(due, due + 2 * H), overdueStep(due, due + 6 * H)], [null, 0, 0, 1, 3]);
+  eq("each step has its own marker", [overduePath("m1", 0), overduePath("m1", 1)], ["/crm/human-push/m1/overdue/0", "/crm/human-push/m1/overdue/1"]);
+  eq("the overdue push reads like the frame", overduePushText({ first_name: "Marco", last_name: "Ruiz", preferable_city_normalized: "Houston" }, "+15125550187", "Lost wallet at ATH Pearland", 42 * 60e3),
+    { title: "Overdue · Marco Ruiz, Houston", body: "Lost wallet at ATH Pearland. Waiting 42 min for a person." });
+  eq("waitedText", [waitedText(42 * 60e3), waitedText(190 * 60e3), waitedText(3 * 86400e3)], ["42 min", "3h 10m", "3 days"]);
+  // What the chat shows.
+  const human = { section: "human" as const, reason: "Escalate", staff_note: "Lost wallet: check with host Leo.", escalated: true };
+  eq("staff line on an escalation", staffOnlyLine(human), "Staff only: Escalated because it needs a person (Lost wallet: check with host Leo). The bot did not promise anything.");
+  eq("staff line carries the useful note", staffOnlyLine({ ...human, escalated: false, staff_note: "No account found for this number." }), "Staff only: No account found for this number.");
+  eq("staff line on a bot question", staffOnlyLine({ ...human, escalated: false, reason: "Bot question: Can a guest use the free first match?" }), "Staff only: Bot question: Can a guest use the free first match? Nothing was sent to the player.");
+  eq("NEGATIVE: no line when nothing is owed", staffOnlyLine({ ...human, section: "none" }), null);
+  const banner = { section: "human" as const, wait_started_at: "2026-11-30T15:12:00Z", overdue_at: "2026-11-30T15:42:00Z", pushes: [{ at: "2026-11-30T15:14:00Z", to_you: true, others: 2 }, { at: "2026-11-30T15:44:00Z", to_you: true, others: 1 }] };
+  eq("the banner at 42 minutes", overdueBanner(banner, at("2026-11-30T15:54:00Z")), { waiting: "Needs a person · waiting 42 min", detail: "Overdue after 30 min · you and 2 others were pushed at 9:14 and 9:44" });
+  eq("POSITIVE CONTROL: no banner before it's overdue", overdueBanner(banner, at("2026-11-30T15:40:00Z")), null);
+  eq("a night wait says when", overdueBanner({ ...banner, wait_started_at: "2026-11-30T07:00:00Z", overdue_at: "2026-11-30T16:00:00Z", pushes: [] }, at("2026-11-30T16:05:00Z"))?.detail, "Overdue at 10:00 AM · nobody was pushed");
+  eq("Mark done warns on a chat still owed", markDoneWarning(banner, []), "This player never got a reply from a person. Mark done anyway?");
+  eq("  not once a person replied on screen", markDoneWarning(banner, [{ direction: "outbound", sent_at: "2026-11-30T15:50:00Z", sent_by_user_id: "u" }]), null);
+  ok("  an auto-send or the escalation line isn't a person's reply", markDoneWarning(banner, [{ direction: "outbound", sent_at: "2026-11-30T15:50:00Z", sent_by_user_id: null }]) !== null);
+  eq("  no warning when nothing is owed", markDoneWarning({ section: "none", wait_started_at: null }, []), null);
+}
+
 console.log("\nIMAGES:");
 {
   const img = (id: string, over: Partial<DraftMsg> = {}): DraftMsg => ({ id, direction: "inbound", body: "", sent_at: iso(1 * H), media_kind: "image", media_url: `t/${id}/a.jpg`, ...over });
@@ -1745,12 +1801,15 @@ console.log("\nSOURCE PAIRINGS:");
 {
   const strip = (s: string) => s.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
   const composer = strip(readFileSync("src/app/(internal)/match-ops/player-chats/components/Composer.tsx", "utf8"));
-  const onUse = composer.slice(composer.indexOf("onUse={"), composer.indexOf("onDiscarded={"));
-  ok("POSITIVE CONTROL: the Composer wires the draft card's onUse", onUse.length > 20 && onUse.includes("setBody(text)"));
-  ok("Use draft fills the box and NEVER sends (no submitText, no fetch in onUse)", !/submitText|fetch\(|send/i.test(onUse.replace("setBody", "")));
+  // CHANGED 2026-11-29 (Ryan): the Suggested Reply card is gone. The one button left, an eligible membership
+  // refund, fills the box through onFilled and never sends. Same three properties, new component.
+  const onFilled = composer.slice(composer.indexOf("onFilled={"), composer.indexOf("/>", composer.indexOf("onFilled={")));
+  ok("POSITIVE CONTROL: the Composer wires the refund button's onFilled", onFilled.length > 20 && onFilled.includes("setBody(text)"));
+  ok("the refund button fills the box and NEVER sends (no submitText, no fetch in onFilled)", !/submitText|fetch\(|send/i.test(onFilled.replace("setBody", "")));
   ok("the Composer sends the draft_id with the text it sends", /draft_id:\s*usedDraftId/.test(composer));
-  const card = strip(readFileSync("src/app/(internal)/match-ops/player-chats/components/AiDraftCard.tsx", "utf8"));
-  ok("the draft card never calls a send route", !/\/api\/crm\/send/.test(card));
+  ok("NEGATIVE: the Composer renders no Suggested Reply card", !/AiDraftCard/.test(composer));
+  const card = strip(readFileSync("src/app/(internal)/match-ops/player-chats/components/RefundAction.tsx", "utf8"));
+  ok("the refund button never calls a send route, only the action route", !/\/api\/crm\/send/.test(card) && /\/ai-draft\/action/.test(card));
   for (const [route, path] of [["send", "/api/crm/send"], ["send-media", "/api/crm/send-media"], ["send-template", "/api/crm/send-template"]] as const) {
     const src = strip(readFileSync(`src/app/api/crm/${route}/route.ts`, "utf8"));
     const calls = [...src.matchAll(/logCrmSend\(\{([^}]*)\}\)/g)].map((m) => m[1]);
@@ -1769,8 +1828,7 @@ console.log("\nSOURCE PAIRINGS:");
   const writesPlayer = /\.update\(\{[^}]*\bplayer_id\b|\.player_id\s*=(?!=)/;
   ok("POSITIVE CONTROL: the pattern finds the webhook's player_id write", writesPlayer.test(strip(readFileSync("src/app/api/whatsapp/webhook/route.ts", "utf8"))));
   ok("the draft path never writes player_id itself", !writesPlayer.test(draftRoute + runSrc));
-  const card2 = strip(readFileSync("src/app/(internal)/match-ops/player-chats/components/AiDraftCard.tsx", "utf8"));
-  ok("the card links only from the Link button's click (one call site, inside onClick)", (card2.match(/confirmLink\(/g) ?? []).length === 1 && /onClick=\{\(\) => void confirmLink\(/.test(card2) && (card2.match(/linkThreadToPlayer\(/g) ?? []).length === 1);
+  // REMOVED 2026-11-29: the card's Link button went with the card (the context pane keeps its own).
   const actionRoute = strip(readFileSync("src/app/api/crm/threads/[id]/ai-draft/action/route.ts", "utf8"));
   ok("POSITIVE CONTROL: the action route posts to the credit and promo routes' own handlers", /creditPOST\(/.test(actionRoute) && /promoPOST/.test(actionRoute));
   ok("the action route never sends a message, and writes through no apiWrite of its own", !/sendWhatsApp|telnyx|\/api\/crm\/send|apiWrite\(|recordWrite\(/i.test(actionRoute));

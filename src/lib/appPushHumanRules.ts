@@ -50,5 +50,38 @@ export function humanPushText(player: { first_name: string | null; last_name: st
   // notification keeps its first 120 characters and the thread note shows it whole.
   const r = reason.replace(/\s+/g, " ").trim();
   const shown = r.length > 120 ? `${r.slice(0, 119).trimEnd()}…` : r;
-  return { title: "Needs a human", body: [name, city, shown].filter(Boolean).join(" · ") };
+  return { title: "Needs a person", body: [name, city, shown].filter(Boolean).join(" · ") };
+}
+
+// ── Ryan's handoff pushes (2026-11-29) ─────────────────────────────────────────────────────────
+// City staff keep the first push. Ryan also gets it directly for every real handoff (thanks and ok aren't
+// one: crmAttentionLoad). When the wait goes overdue (awaitingReply.overdueAtMs) Ryan and the admins are
+// pushed, then Ryan alone every 2 hours until a person replies, for up to OVERDUE_PUSH_FOR_MS.
+export const RYAN_PUSH_EMAIL = "rmancuso@playmatchday.com";
+export const OVERDUE_REPEAT_MS = 2 * 3600e3;
+export const OVERDUE_PUSH_FOR_MS = 72 * 3600e3;
+export function withRyan(ids: readonly string[], staff: readonly { id: string; email?: string | null; is_service_account?: boolean | null }[]): string[] {
+  const ryan = staff.find((u) => (u.email ?? "").toLowerCase() === RYAN_PUSH_EMAIL && u.is_service_account !== true);
+  return [...new Set([...ids, ...(ryan ? [ryan.id] : [])])];
+}
+/** Which overdue push is due: 0 at the overdue time, then 1, 2... every 2 hours. Null before it. */
+export function overdueStep(overdueAtMs: number, now: number): number | null {
+  if (!Number.isFinite(overdueAtMs) || now < overdueAtMs) return null;
+  return Math.floor((now - overdueAtMs) / OVERDUE_REPEAT_MS);
+}
+export const overduePath = (inboundMessageId: string, step: number) => `/crm/human-push/${inboundMessageId}/overdue/${step}`;
+/** "42 min", "3h 10m", "2 days". */
+export function waitedText(ms: number): string {
+  const min = Math.max(0, Math.round(ms / 60e3));
+  if (min < 60) return `${min} min`;
+  if (min < 48 * 60) { const h = Math.floor(min / 60), m = min % 60; return m ? `${h}h ${m}m` : `${h}h`; }
+  return `${Math.floor(min / 1440)} days`;
+}
+/** Frame 22234:339: "Overdue · Marco Ruiz, Houston" / "Lost wallet at ATH Pearland. Waiting 42 min for a person." */
+export function overduePushText(player: { first_name: string | null; last_name: string | null; preferable_city_normalized: string | null } | null, phone: string, reason: string, waitedMs: number): { title: string; body: string } {
+  const name = [player?.first_name?.trim(), player?.last_name?.trim()].filter(Boolean).join(" ") || `Number ending ${phone.replace(/\D/g, "").slice(-4)}`;
+  const city = player?.preferable_city_normalized?.trim();
+  const r = reason.replace(/\s+/g, " ").trim().replace(/[.!]+$/, "");
+  const shown = r.length > 100 ? `${r.slice(0, 99).trimEnd()}…` : r;
+  return { title: `Overdue · ${name}${city ? `, ${city}` : ""}`, body: `${shown}. Waiting ${waitedText(waitedMs)} for a person.` };
 }

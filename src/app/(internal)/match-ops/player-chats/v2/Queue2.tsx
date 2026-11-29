@@ -113,7 +113,7 @@ export default function Queue2(props: {
         )}
         {tab === "needs" && <div className="-mx-[18px]"><AgentScoreLine /></div>}
         <div className="flex gap-1 rounded-[10px] bg-[#f3f3ef] p-1" role="tablist">
-          {([["needs", "Needs reply", needsCount], ["waiting", "Waiting", waitingCount], ["done", "Done", null]] as const).map(([k, label, n]) => {
+          {([["needs", "Needs you", needsCount], ["waiting", "Waiting", waitingCount], ["done", "Done", null]] as const).map(([k, label, n]) => {
             const on = tab === k;
             return (
               <button key={k} role="tab" aria-selected={on} type="button" data-testid={`queue-tab-${k}`} onClick={() => onTab(k)}

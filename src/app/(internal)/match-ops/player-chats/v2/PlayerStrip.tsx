@@ -18,6 +18,7 @@ import { fmtUsd } from "@/lib/creditsModel";
 import { matchLine, shortStamp, ymdIn, type Item, type MatchInfo } from "@/lib/appActivity";
 import { zoneOfCity } from "@/lib/matchTimezone";
 import { activityLine, initials, membershipLevel, nextMatch, wallClockWhen } from "@/lib/inbox2Model";
+import { markDoneWarning, staffOnlyLine } from "@/lib/crmAttention";
 import { monthYear } from "../components/ContextPane";
 import type { ThreadContext } from "./useThreadContext";
 import type { ThreadDetail } from "@/lib/crmConversation";
@@ -57,6 +58,12 @@ export default function PlayerStrip({
   const playerId = prof?.player.id ?? thread?.player_id ?? null;
   const next = prof ? nextMatch(prof.matches) : null;
   const line = activity?.phase === "ok" ? activityLine(activity.items, nowMs) : null;
+
+  // MARK DONE ON A CHAT STILL OWED A REPLY asks first; the grey Staff only line (Ryan, 2026-11-29).
+  const [confirmDone, setConfirmDone] = useState(false);
+  const doneWarning = markDoneWarning(detail?.attention ?? null, detail?.messages ?? []);
+  const staffLine = staffOnlyLine(detail?.attention ?? null);
+  useEffect(() => { setConfirmDone(false); }, [thread?.id]);
 
   return (
     <div data-testid="crm-conv-header" data-thread-id={thread?.id ?? ""}
@@ -106,7 +113,7 @@ export default function PlayerStrip({
           />
         )}
         {canManageStatus && (threadStatus === "open" ? (
-          <button type="button" data-testid="strip-mark-done" onClick={() => onSetStatus("close")}
+          <button type="button" data-testid="strip-mark-done" onClick={() => (doneWarning ? setConfirmDone(true) : onSetStatus("close"))}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-[10px] px-[14px] py-2 text-[13px] font-semibold text-white" style={{ background: DEEP }}>
             <Check aria-hidden className="h-4 w-4" strokeWidth={2.2} /><span className="hidden min-[500px]:inline">Mark done</span>
           </button>
@@ -134,6 +141,15 @@ export default function PlayerStrip({
         </button>
       </div>
 
+      {confirmDone && doneWarning && (
+        <div data-testid="strip-done-warning" role="alert" className="flex flex-wrap items-center gap-[10px] rounded-[8px] border border-[#f3c2ba] bg-[#fdecea] px-3 py-2 text-[12px] font-semibold text-[#a3301f]">
+          <span className="min-w-0 flex-1">{doneWarning}</span>
+          <button type="button" data-testid="strip-done-anyway" onClick={() => { setConfirmDone(false); onSetStatus("close"); }}
+            className="rounded-[8px] bg-[#a3301f] px-3 py-[5px] text-white">Mark done anyway</button>
+          <button type="button" onClick={() => setConfirmDone(false)} className="rounded-[8px] border border-[#f3c2ba] bg-white px-3 py-[5px]">Keep it open</button>
+        </div>
+      )}
+
       {canActivity && playerId != null && (
         <button type="button" data-testid="strip-activity" data-failed={line?.failed ? 1 : 0} onClick={() => onOpenDetails("activity")}
           className="flex w-full min-w-0 items-center gap-[10px] rounded-[8px] px-3 py-2 text-left text-[12px]"
@@ -156,6 +172,7 @@ export default function PlayerStrip({
           <span className="ml-auto shrink-0 font-semibold" style={{ color: DEEP }}>App activity ›</span>
         </button>
       )}
+      {staffLine && <p data-testid="strip-staff-only" className="text-[12px]" style={{ color: "#7a8580" }}>{staffLine}</p>}
     </div>
   );
 }

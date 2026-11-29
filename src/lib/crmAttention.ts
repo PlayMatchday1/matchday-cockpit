@@ -14,7 +14,38 @@ export type AttentionDraft = {
 };
 
 /** error: the reason is a failure (a draft, a send or an action failed). Red is kept for these. */
-export type Attention = { section: "human" | "auto_sending"; reason: string | null; hold_until: string | null; error?: boolean };
+/** section "none" (2026-11-29): the player only said thanks, ok or sent an emoji since our last message.
+ *  Nothing is owed, so it isn't Needs a person, isn't pushed and isn't counted. */
+export type Attention = { section: "human" | "auto_sending" | "none"; reason: string | null; hold_until: string | null; error?: boolean };
+
+// ── thanks, ok, emoji: not a handoff (Ryan, 2026-11-29) ────────────────────────────────────────
+// 13 of 91 handoffs in the two weeks to Nov 29 were only this ("Okay thanks", "Gotcha thanks", "👌🏼",
+// "Sounds good thanks for your understanding as well"). "yes", "no" and "sure" are NOT here: they can
+// answer a question we asked.
+const ACK_WORDS = new Set([
+  "ok", "okay", "okey", "k", "kk", "okk", "thanks", "thank", "you", "u", "thx", "ty", "tysm", "gracias", "thnx", "thanx",
+  "so", "much", "very", "a", "lot", "again", "for", "your", "the", "help", "understanding", "as", "well", "too",
+  "got", "it", "gotcha", "cool", "great", "perfect", "awesome", "nice", "sounds", "good", "will", "do", "alright", "aight", "all", "right",
+  "no", "worries", "problem", "np", "i", "appreciate", "appreciated", "oh", "ah", "ahh", "ohh", "damn", "dang", "bet", "word", "lol", "haha", "sweet", "amazing", "much", "muchas",
+]);
+// "no" is in the word list only for "no worries" / "no problem": a lone "no" is not an ack (see isAckText).
+export function isAckText(body: string | null | undefined, mediaKind?: string | null): boolean {
+  if (mediaKind === "reaction") return true;
+  if (mediaKind) return false; // an image, a voice note: someone has to look
+  const t = (body ?? "").trim();
+  // A question, or anything with a digit in it (a phone number, a time, a match), is never an ack.
+  if (!t || t.includes("?") || /\d/.test(t)) return false;
+  // An SMS reaction ("Liked “…”", "Reacted 👍 to your message") is an ack.
+  if (/^(?:liked|loved|laughed at|emphasized|reacted\b[^\n]{0,12}\bto)\s/i.test(t)) return true;
+  const words = t.toLowerCase().replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}️‍]/gu, " ").replace(/[^\p{L}\s']/gu, " ").replace(/'/g, "").split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true; // emoji or punctuation only
+  if (words.length > 8) return false;
+  if (words.length === 1 && (words[0] === "no" || words[0] === "you" || words[0] === "u")) return false;
+  return words.every((w) => ACK_WORDS.has(w));
+}
+/** Every message the player sent since our last real message is an ack, and there is at least one. */
+export const ackOnly = (pending: readonly { body: string | null; media_kind: string | null }[]) => pending.length > 0 && pending.every((m) => isAckText(m.body, m.media_kind));
+export const ACK_REASON = "Only a thanks or an ok, nothing owed";
 export const NO_DRAFT_YET = "No draft yet";
 const usd = (c: number | null) => `$${((c ?? 0) / 100).toFixed(2)}`;
 const FAILED_ACTION = new Set(["failed", "not_applied", "unknown"]);
@@ -51,9 +82,10 @@ export function attentionFor(a: { awaiting: boolean; draft: AttentionDraft | nul
 
 // The list row carries the section it was given and the message it was worked out for. A newer message
 // makes that out of date until the next load, and a player is waiting, so it reads "No draft yet".
-export type RowAttention = Attention & { as_of: string };
-export function rowAttention(t: { awaiting: boolean; last_message_at: string; attention?: RowAttention | null }): Attention | null {
-  if (t.attention && t.attention.as_of === t.last_message_at) return t.attention;
+export type RowAttention = Attention & { as_of: string; wait_started_at?: string | null; overdue_at?: string | null };
+export type OwedAttention = Attention & { section: "human" | "auto_sending" };
+export function rowAttention(t: { awaiting: boolean; last_message_at: string; attention?: RowAttention | null }): OwedAttention | null {
+  if (t.attention && t.attention.as_of === t.last_message_at) return t.attention.section === "none" ? null : (t.attention as OwedAttention);
   return t.awaiting ? { section: "human", reason: NO_DRAFT_YET, hold_until: null } : null;
 }
 
@@ -63,3 +95,53 @@ export const HUMAN_PUSH_AFTER_MS = 10 * 60e3;
 export const HUMAN_PUSH_WITHIN_MS = 2 * 3600e3;
 export const humanPushDue = (enteredAtMs: number, now: number) => now - enteredAtMs >= HUMAN_PUSH_AFTER_MS && now - enteredAtMs <= HUMAN_PUSH_WITHIN_MS;
 export const humanPushPath = (inboundMessageId: string) => `/crm/human-push/${inboundMessageId}`;
+
+// ── what a chat shows (Figma 22233:44, Ryan 2026-11-29) ────────────────────────────────────────
+export type DetailAttention = {
+  section: "human" | "auto_sending" | "none"; reason: string | null; hold_until: string | null; entered_at: string;
+  wait_started_at: string | null; overdue_at: string | null; staff_note: string | null; escalated: boolean;
+  refund: { draft_id: string; amount_cents: number | null } | null;
+  pushes: { at: string; to_you: boolean; others: number }[];
+};
+
+/** The small grey line under the player chips, or null. Only on a chat that's owed a reply. */
+export function staffOnlyLine(a: Pick<DetailAttention, "section" | "reason" | "staff_note" | "escalated"> | null | undefined): string | null {
+  if (!a || a.section !== "human") return null;
+  const note = a.staff_note?.trim().replace(/[.!]+$/, "") || null;
+  if (a.escalated) return `Staff only: Escalated because it needs a person${note ? ` (${note})` : ""}. The bot did not promise anything.`;
+  if (a.reason?.startsWith("Bot question")) { const r = a.reason.trim().replace(/[.!]+$/, ""); return `Staff only: ${r}${r.endsWith("?") ? "" : "."} Nothing was sent to the player.`; }
+  return note ? `Staff only: ${note}.` : null;
+}
+
+const chiTime = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M$/, "");
+const minutesText = (ms: number) => {
+  const min = Math.max(0, Math.round(ms / 60e3));
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return h < 48 ? (m ? `${h}h ${m}m` : `${h}h`) : `${Math.floor(h / 24)} days`;
+};
+const joinAnd = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+/** The red OVERDUE banner on the chat, or null when it isn't overdue. */
+export function overdueBanner(a: Pick<DetailAttention, "section" | "wait_started_at" | "overdue_at" | "pushes"> | null | undefined, nowMs: number): { waiting: string; detail: string } | null {
+  if (!a || a.section !== "human" || !a.wait_started_at || !a.overdue_at) return null;
+  const start = Date.parse(a.wait_started_at), due = Date.parse(a.overdue_at);
+  if (!Number.isFinite(start) || !Number.isFinite(due) || nowMs < due) return null;
+  const rule = due - start === 30 * 60e3 ? "Overdue after 30 min" : `Overdue at ${new Date(due).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" })}`;
+  const you = a.pushes.some((p) => p.to_you), others = Math.max(0, ...a.pushes.map((p) => p.others));
+  const who = you && others ? `you and ${others} other${others === 1 ? "" : "s"} were` : you ? "you were" : others ? `${others} ${others === 1 ? "person was" : "people were"}` : "";
+  const pushed = who && a.pushes.length ? ` · ${who} pushed at ${joinAnd(a.pushes.slice(-3).map((p) => chiTime(Date.parse(p.at))))}` : " · nobody was pushed";
+  return { waiting: `Needs a person · waiting ${minutesText(nowMs - start)}`, detail: `${rule}${pushed}` };
+}
+
+/** Mark done on a chat still owed a reply asks first (Ryan, 2026-11-29). The messages on screen count too:
+ *  a person who replied a moment ago (the attention was read before it) gets no warning. */
+export function markDoneWarning(
+  a: Pick<DetailAttention, "section" | "wait_started_at"> | null | undefined,
+  messages: readonly { direction: string; sent_at: string; sent_by_user_id?: string | null }[] = [],
+): string | null {
+  if (a?.section !== "human") return null;
+  const since = a.wait_started_at ? Date.parse(a.wait_started_at) : -Infinity;
+  if (messages.some((m) => m.direction === "outbound" && !!m.sent_by_user_id && Date.parse(m.sent_at) >= since)) return null;
+  return "This player never got a reply from a person. Mark done anyway?";
+}

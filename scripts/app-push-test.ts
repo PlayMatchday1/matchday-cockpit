@@ -96,7 +96,8 @@ is("a strike dispute owed a person pushes", settledHuman(att("human", "Strike di
 
 console.log("\nwhat it says");
 is("name, city, reason", humanPushText({ first_name: "Bryan", last_name: "Ortiz", preferable_city_normalized: "ATX" }, "+15125550100", "Category other always goes to a person."),
-  { title: "Needs a human", body: "Bryan O. · ATX · Category other always goes to a person." });
+  // WORDING CHANGED 2026-11-29 (Ryan): the push is titled "Needs a person".
+  { title: "Needs a person", body: "Bryan O. · ATX · Category other always goes to a person." });
 is("no linked player: last four digits, no city", humanPushText(null, "+15125550404", "Draft ready").body, "Number ending 0404 · Draft ready");
 const longReason = humanPushText(null, "+15125550404", "Claude couldn't be reached: " + "x".repeat(400)).body;
 is("a long reason is cut to 120 characters", longReason.length <= "Number ending 0404 · ".length + 120 && longReason.endsWith("…"), true);

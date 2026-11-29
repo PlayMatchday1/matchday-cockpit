@@ -183,7 +183,13 @@ async function getRoute(req: Request, ctx: RouteCtx) {
     }
   }
 
-  let attention: { section: string; reason: string | null; hold_until: string | null; entered_at: string } | null = null;
+  let attention: {
+    section: string; reason: string | null; hold_until: string | null; entered_at: string;
+    wait_started_at: string | null; overdue_at: string | null; staff_note: string | null; escalated: boolean;
+    refund: { draft_id: string; amount_cents: number | null } | null;
+    /** Pushes sent for this wait (2026-11-29): when, and whether the viewer was one of the people pushed. */
+    pushes: { at: string; to_you: boolean; others: number }[];
+  } | null = null;
   try {
     const awaiting = isAwaitingReply({
       status: threadRow.status as "open" | "closed",
@@ -193,7 +199,26 @@ async function getRoute(req: Request, ctx: RouteCtx) {
       no_reply_needed_at: threadRow.no_reply_needed_at as string | null,
     });
     const a = (await loadAttention(supabase, [{ id: threadId, awaiting, last_message_at: (threadRow.last_message_at as string) ?? "" }])).get(threadId);
-    if (a) attention = { section: a.section, reason: a.reason, hold_until: a.hold_until, entered_at: a.entered_at };
+    if (a) {
+      const pushes: { at: string; to_you: boolean; others: number }[] = [];
+      if (a.section === "human" && a.wait_started_at) {
+        const pl = await supabase.from("app_push_log").select("created_at, app_user_id, subject")
+          .like("subject", `${threadId}%`).eq("outcome", "sent").gte("created_at", a.wait_started_at).order("created_at", { ascending: true }).limit(200);
+        if (pl.error) console.error("[crm:threads.detail] push log read error", pl.error.message);
+        const bySubject = new Map<string, { at: string; ids: Set<string> }>();
+        for (const r of pl.data ?? []) {
+          const k = r.subject as string;
+          const g = bySubject.get(k) ?? { at: r.created_at as string, ids: new Set<string>() };
+          if (r.app_user_id) g.ids.add(r.app_user_id as string);
+          bySubject.set(k, g);
+        }
+        for (const g of bySubject.values()) pushes.push({ at: g.at, to_you: !!auth.appUserId && g.ids.has(auth.appUserId), others: [...g.ids].filter((x) => x !== auth.appUserId).length });
+      }
+      attention = {
+        section: a.section, reason: a.reason, hold_until: a.hold_until, entered_at: a.entered_at,
+        wait_started_at: a.wait_started_at, overdue_at: a.overdue_at, staff_note: a.staff_note, escalated: a.escalated, refund: a.refund, pushes,
+      };
+    }
   } catch (e) {
     console.error("[crm:threads.detail] attention lookup error", e);
   }

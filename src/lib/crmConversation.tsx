@@ -1,5 +1,7 @@
 "use client";
 
+import type { DetailAttention } from "@/lib/crmAttention";
+
 // Phase 19 Step 2 B1 — the CRM conversation/inbox DATA LAYER, lifted out of CrmClient (2,364
 // lines) into a provider MOUNTED IN match-ops/layout.tsx, which does not remount between Match
 // Ops routes. This is the prerequisite for the docked chat: the data (threads, the open
@@ -116,6 +118,8 @@ export type ThreadDetail = {
   messages: Message[];
   assignee: Assignee | null;
   latest_inbound_at: string | null;
+  /** Needs a person, its wait, overdue time, staff-only note and refund (GET /api/crm/threads/[id]). */
+  attention?: DetailAttention | null;
 };
 
 // What the CURRENT Match Ops screen is about (a player + a human label). The dock compares it to
