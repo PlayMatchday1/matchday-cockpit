@@ -255,6 +255,9 @@ export function buildDraftContext(c: DraftContextIn) {
       city_unknown: c.cityUnknown === true,
       known_cities: c.knownCities ?? [],
       guest_pass: c.guestPass ? guestPassForModel({ kind: "ask_phone" }) : null,
+      // THE RULE IS NOT AN ACCOUNT FACT (Ryan, 2026-11-29): the membership cancel rule worked out from
+      // today, the same for everyone, so a policy question gets real dates without an account.
+      membership_rule_today: cancelPolicyFor(null, c.nowMs ?? Date.now()),
     };
   }
   const member = c.isMember === true || (c.membership != null && /active|added_from_admin/i.test(c.membership.status ?? "") && !c.membership.canceledAt);
@@ -292,6 +295,7 @@ export function buildDraftContext(c: DraftContextIn) {
       cut_short: m.cutShort ? { reason: m.cutShort.reason, minutes_played: m.cutShort.minutes_played } : null,
     })),
     recorded_fields: c.recordedFields ?? [],
+    membership_rule_today: cancelPolicyFor(null, c.nowMs ?? Date.now()),
     membership_refund: c.membershipRefund
       ? c.membershipRefund.eligible ? { eligible: true as const, amount: usd(c.membershipRefund.amountCents) } : { eligible: false as const, why_not: c.membershipRefund.reason }
       : null,
@@ -336,6 +340,7 @@ How to write the reply:
 - OPEN SPOTS: SCHEDULE gives open_spots only for matches more than 3 hours away. For a match closer than that, open_spots is null: never state a spot count, tell the player the app shows live spots.
 - SAVED ANSWERS, when present, are Ryan's own answers to questions the bot asked him. They're policy: use them like the playbook.
 - EXAMPLES OF HOW THE TEAM WRITES, when present, show length and voice only. Copy how they sound. Never take a fact, amount, date, match or name from them.
+- POLICY QUESTIONS ARE ANSWERED FOR EVERYONE (Ryan, 2026-11-29). How membership billing and cancelling works, how booking, credits, guests, spot swaps and cancels work, how refunds and payments work: these rules are the same for every player, so answer them even when account_confirmed is false. For membership, membership_rule_today gives today's real dates (if they cancel today: charged_again, charge_date, last_day_to_play; and cancel_by, skips_charge_on). Use category "policy" for a question about how something works that no other category fits, and set request_kind to "question". Only a request to DO something to a specific account (a refund, a credit, changing or cancelling a membership for them, a dispute, a charge to look into) is request_kind "action": that one escalates, or asks for the phone number on the account first if it isn't confirmed.
 - Answer what you can before you ask. If PLAYER CONTEXT says account_confirmed is false, we don't know which account is writing: state no account facts at all (no credits, bookings, membership, strikes or matches, and nothing about what happened to their booking). The rules themselves are not account facts, so still explain the rule that applies to what they asked (for example, a cancel more than 24 hours before kickoff goes back to their account automatically as credit), then ask for the phone number on their MatchDay account (it's in their profile in the app; never ask for an email). Don't make them wait a round trip just to learn the policy. When a player sends the phone number on their account and it matches exactly one account, the system links it before you write, so PLAYER CONTEXT already has their account: answer their real question in this reply. If account_confirmed is still false after they sent a number, escalate: a person links the account.
 - Time matters. CLOCK says what time it is now and when the player wrote. Read "today", "tonight" and "tomorrow" from when the PLAYER wrote, not from now. If what they asked about has already happened, say so kindly and point to the next real option.
 - Never work out how long ago a match was, or say a video should be up by now, unless the context gives that match's date and time. If it doesn't, ask the player which match.
@@ -350,13 +355,14 @@ How to write the reply:
 
 Output fields:
 - next_step: "answer", "ask_player", "bot_question" or "escalate" (see NEXT STEP above).
+- request_kind: "question" when they're asking how something works, "action" when they want something done to their account (see POLICY QUESTIONS above).
 - bot_question: only when next_step is "bot_question": question (what you need answered, in plain words, with no player name, phone or email), best_guess (what you think the answer is), checked (what you looked at). Otherwise all three are "".
 - reply: the message text for the player, or "" if no reply should be sent (always "" for bot_question and escalate). When you propose an action, write this as if the action is done ("We've credited $8.00 to your account, it'll apply to your next booking").
 - reply_without_action: when you propose an action, the same answer without claiming the action happened, for staff who won't press the button. "" when action.kind is "none".
 - action: one proposed action, only for these categories: needs_credit, player_cancel, match_cancelled, membership_billing, guest_pass, promo_code. kind is "credit" (amount_cents is the match price in cents), "issue_guest_code" (amount_cents is null; the server builds the code, so never write one: put the literal placeholder {code} in reply and say it's live in a few minutes), or "none" (amount_cents is null, reason is ""). reason is one line for the audit log, with no name, phone or email in it.
 - staff_notes: at most 3 short bullets for staff only, never shown to the player, most important first, plain words. Never repeat a line, and never restate that the account is unconfirmed or unlinked: when it is, the system adds that line itself as the first bullet and it counts as one of the 3. Name any action needed (with amounts) and anything you could not verify. Use the exact phrases the playbook requires ("Hold requested: tell Ryan", "Strike dispute: check with the match manager", "Guest passes: confirm the membership, then issue the code", "Under 16"). No recap of the conversation unless it changes what staff should do.
 - match_ids: the match_id of every SCHEDULE match the reply mentions. Empty if none.
-- category: one short label for the request type, like "membership_billing", "match_cancelled", "player_cancel", "needs_credit", "veo", "promo_code", "guest_pass", "strike", "booking", "logistics", "field_rental" (a private field rental or event), "refund", "payment", "account", "age", "complaint", "other".
+- category: one short label for the request type, like "membership_billing", "match_cancelled", "player_cancel", "needs_credit", "veo", "promo_code", "guest_pass", "strike", "booking", "logistics", "field_rental" (a private field rental or event), "refund", "payment", "account", "age", "complaint", "policy" (a question about how something works that no other category fits), "other".
 - flags: any of "escalate", "urgent", "hold_requested", "strike_dispute", "guest_pass", "under_16", "refund_pushback", "needs_credit", "team_follow_up" (a person has to follow up, like a field rental once every detail is in; escalate). Empty if none.
 - offers_courtesy_credit: true only if the reply offers a courtesy credit for a late cancel.
 - image_unreadable: true only if an image is attached and you couldn't read it.
@@ -378,6 +384,7 @@ export const DRAFT_OUTPUT_SCHEMA = {
     reply_without_action: { type: "string" },
     city_guess: { type: "string" },
     next_step: { type: "string", enum: ["answer", "ask_player", "bot_question", "escalate"] },
+    request_kind: { type: "string", enum: ["question", "action"] },
     bot_question: {
       type: "object",
       properties: { question: { type: "string" }, best_guess: { type: "string" }, checked: { type: "string" } },
@@ -395,7 +402,7 @@ export const DRAFT_OUTPUT_SCHEMA = {
       additionalProperties: false,
     },
   },
-  required: ["reply", "staff_notes", "category", "flags", "offers_courtesy_credit", "match_ids", "image_unreadable", "reply_without_action", "city_guess", "next_step", "bot_question", "action"],
+  required: ["reply", "staff_notes", "category", "flags", "offers_courtesy_credit", "match_ids", "image_unreadable", "reply_without_action", "city_guess", "next_step", "request_kind", "bot_question", "action"],
   additionalProperties: false,
 } as const;
 
@@ -515,6 +522,8 @@ export type DraftOutput = {
   /** What the model chose to do (2026-11-29). Absent on a draft parsed from before it existed: "answer". */
   next_step?: NextStep;
   bot_question?: BotQuestionOut | null;
+  /** A question about how something works, or a request to do something to their account (2026-11-29). Absent: "action", the safe reading. */
+  request_kind?: "question" | "action";
 };
 export type NextStep = "answer" | "ask_player" | "bot_question" | "escalate";
 export type BotQuestionOut = { question: string; best_guess: string; checked: string };
@@ -576,6 +585,7 @@ export function parseDraftOutput(text: string): DraftOutput | null {
     action, image_unreadable: r.image_unreadable === true,
     city_guess: typeof r.city_guess === "string" ? r.city_guess.trim().toUpperCase().slice(0, 8) : "",
     next_step: NEXT_STEPS.includes(r.next_step as NextStep) ? (r.next_step as NextStep) : "answer",
+    request_kind: r.request_kind === "question" ? "question" : "action",
     bot_question: parseBotQuestion(r.bot_question),
   };
 }
@@ -926,7 +936,7 @@ export function categoryMode(c: Pick<AutoSendConfig, "auto_categories" | "off_ca
 }
 export type AutoDecision = "auto_send" | "auto_send_with_action" | "human";
 export type DecisionResult = { decision: AutoDecision; reason: string };
-export type DecisionDraft = Pick<DraftOutput, "reply" | "category" | "flags" | "action" | "image_unreadable" | "next_step" | "bot_question"> & { guardError?: string | null };
+export type DecisionDraft = Pick<DraftOutput, "reply" | "category" | "flags" | "action" | "image_unreadable" | "next_step" | "bot_question" | "request_kind"> & { guardError?: string | null };
 
 // ── escalation (Ryan, 2026-11-29) ──────────────────────────────────────────────────────────────
 // A LAST RESORT. When a person has to take an action the bot can't, the player gets exactly this line,
@@ -980,12 +990,15 @@ const escalateWith = (draft: Pick<DecisionDraft, "category">, why: string): Hand
 export function handoffPlan(draft: DecisionDraft, decision: DecisionResult, ctx: { windowClosed: boolean; humanRepliedRecently: boolean; agentOff: boolean }): HandoffPlan | null {
   if (decision.decision !== "human") return null;
   const why = decision.reason;
-  if (ctx.agentOff || ctx.windowClosed || ctx.humanRepliedRecently || draft.guardError || why === ALREADY_ESCALATED) return { kind: "silent", why };
+  // SILENT ONLY WHEN SOMEONE ELSE HAS IT OR NOTHING CAN BE SENT (Ryan, 2026-11-29: no player is ever left
+  // with nothing): a person replied in the last 2 hours, the WhatsApp window is closed, or it's escalated.
+  if (ctx.windowClosed || ctx.humanRepliedRecently || why === ALREADY_ESCALATED) return { kind: "silent", why };
   if (draft.next_step === "bot_question") return { kind: "bot_question", why };
   const flagged = draft.flags.some((f) => ESCALATE_FLAGS.includes(f));
   if (draft.next_step === "escalate" || flagged) return escalateWith(draft, why);
   if (why.startsWith(STALL_REASON_LEAD)) return ESCALATION_CATEGORIES.includes(draft.category) ? escalateWith(draft, why) : { kind: "bot_question", why: `${BOT_QUESTION_LEAD}: the bot didn't know and wanted to check (${why.slice(STALL_REASON_LEAD.length).trim()})` };
-  return { kind: "silent", why };
+  // Anything else the bot can't send (a failed check, a human-only request, the agent off): the escalation line.
+  return escalateWith(draft, why);
 }
 export type DecisionContext = {
   context: DraftContext;
@@ -1047,7 +1060,7 @@ export function strikeReplyProblem(reply: string, disputing: boolean): string | 
 }
 // strike and membership_billing can send and can never act (there's no membership action): it isn't in the action list, and the guard refuses an action on it.
 // What an admin can turn on. A category the model invents isn't here, so it can't go out on its own.
-export const AUTO_CATEGORIES = ["veo", "logistics", "booking", "age", "strike", "membership_billing", "player_cancel", "match_cancelled", "needs_credit", "guest_pass", "promo_code", "field_rental"];
+export const AUTO_CATEGORIES = ["veo", "logistics", "booking", "age", "strike", "membership_billing", "player_cancel", "match_cancelled", "needs_credit", "guest_pass", "promo_code", "field_rental", "policy"];
 /** Every category the dial lists. The always-a-person ones can be draft only or off, never auto-send. */
 export const DIAL_CATEGORIES = [...AUTO_CATEGORIES, "refund", "complaint", "payment", "account", "other"];
 // GUEST CODES (Ryan 2026-11-08, replacing 2026-11-07's "only a person pressing the button"): the agent may
@@ -1076,8 +1089,22 @@ export function decisionConfig(c: AutoSendConfig): AutoSendConfig {
   };
 }
 
-const ACCOUNT_FACT_RX = /\$\s?\d|\byour (?:credits?|balance|bookings?|membership|strikes?|spots?|cancel(?:lation)?)\b|\byou (?:have|had|paid|cancell?ed|booked|played|signed up)\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d{1,2}\b/i;
-export const statesAccountFact = (reply: string) => ACCOUNT_FACT_RX.test(reply);
+// AN ACCOUNT FACT, for a reply to an account we can't confirm. "your membership" left the list on 2026-11-29:
+// Ryan's policy words say "Your membership renews on the 1st". A date counts unless it is one of the rule's
+// own dates for today (ruleDates), which are the same for everyone.
+const ACCOUNT_FACT_RX = /\$\s?\d|\byour (?:credits?|balance|bookings?|strikes?|spots?)\b|\byou (?:have|had|paid|cancell?ed|booked|played|signed up)\b/i;
+const DATE_RX = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? (\d{1,2})\b/gi;
+export function statesAccountFact(reply: string, allowedDates: readonly string[] = [], anyDate = false): boolean {
+  if (ACCOUNT_FACT_RX.test(reply)) return true;
+  if (anyDate) return false;
+  const ok = new Set(allowedDates.map((d) => d.replace(",", "").split(" ").slice(0, 2).join(" ").toLowerCase()));
+  return [...reply.matchAll(DATE_RX)].some((m) => !ok.has(`${m[1].slice(0, 3).toLowerCase()} ${Number(m[2])}`));
+}
+/** The membership rule's dates for today, which any player may be told. */
+export function ruleDates(c: Pick<DraftContext, "membership_rule_today">): string[] {
+  const p = c.membership_rule_today;
+  return p ? [p.charge_date, p.last_day_to_play, p.cancel_by, p.skips_charge_on].filter((x): x is string => !!x) : [];
+}
 
 const human = (reason: string): DecisionResult => ({ decision: "human", reason });
 // What the player has sent since our last real message.
@@ -1109,7 +1136,10 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
     if (problem) return human(`Strike question: ${problem}`);
     if (draft.action) return human("A strike reply can't carry an action.");
   }
-  if (AUTO_HUMAN_CATEGORIES.includes(draft.category)) return human(`Category ${draft.category} always goes to a person.`);
+  // A QUESTION ABOUT payment, refunds or an account is answered from the playbook (Ryan, 2026-11-29): only a
+  // request to DO something in these categories goes to a person. A question here is decided as "policy".
+  if (AUTO_HUMAN_CATEGORIES.includes(draft.category) && draft.request_kind !== "question") return human(`Category ${draft.category} always goes to a person.`);
+  if (draft.category === "policy" && draft.request_kind !== "question") return human("A request to do something to an account goes to a person.");
   if (!draft.reply.trim()) return human("The draft has no reply.");
   if (wordCount(draft.reply) > (explainsPolicy(draft) ? POLICY_WORD_LIMIT : REPLY_WORD_LIMIT)) return human("Reply too long");
   // NO STALLING, no exceptions since 2026-11-29. An auto-send never promises a step nobody will take.
@@ -1119,7 +1149,9 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   // A CUT-SHORT COMPLAINT about a match nobody marked: the city manager knows, the draft doesn't.
   if (ctx.msgs && complainsCutShort(pendingText(ctx.msgs)) && !ctx.context.recent_matches.some((m) => m.cut_short)) return human(NOT_MARKED_CUT_SHORT);
   if (draft.category === "membership_billing") {
-    if (!ctx.context.account_confirmed) return human("The account is unconfirmed.");
+    // THE RULE IS THE SAME FOR EVERYONE (2026-11-29): an unconfirmed account gets the policy answer, never an
+    // action, and never an account fact (checked below with the rule's own dates allowed).
+    if (!ctx.context.account_confirmed && (draft.action || draft.request_kind !== "question")) return human("The account is unconfirmed.");
     // A REFUND IS NEVER AUTO (Ryan's rule): an eligible one waits for a person with EDIT MEMBERSHIPS.
     const refund = ctx.context.membership_refund;
     if (refund?.eligible) return human(`Membership refund eligible: ${refund.amount}`);
@@ -1137,10 +1169,15 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   } else if (draft.action?.kind === "issue_guest_code") return human(GUEST_CODE_PERSON_ONLY);
   if (ctx.windowClosed) return human("The WhatsApp window is closed.");
   if (ctx.humanRepliedRecently) return human("A person replied in this thread in the last 2 hours.");
-  if (!ctx.context.account_confirmed && statesAccountFact(draft.reply)) return human("The account is unconfirmed and the reply states an account fact.");
+  // A membership POLICY answer to an unknown account may name any date: there are no account dates to state
+  // (the context carries none), so a date there is the rule worked out, like "cancel on Nov 30" for "the 30".
+  const policyAnswer = draft.category === "membership_billing" && draft.request_kind === "question" && !draft.action;
+  if (!ctx.context.account_confirmed && statesAccountFact(draft.reply, ruleDates(ctx.context), policyAnswer)) return human("The account is unconfirmed and the reply states an account fact.");
   // DRAFT ONLY (the dial's middle setting): a person sends it. The rest is still worked out, so the review
   // can show what the agent would have done with the category on (Ryan 2026-11-08: one day on draft only).
-  const draftOnly = !config.auto_categories.includes(draft.category);
+  // A question in a human-only category is a policy question for the dial: "policy" decides whether it sends.
+  const dialCategory = AUTO_HUMAN_CATEGORIES.includes(draft.category) && draft.request_kind === "question" ? "policy" : draft.category;
+  const draftOnly = !config.auto_categories.includes(dialCategory);
   const r = decideCategoryOn(draft, ctx, config);
   if (!draftOnly) return r;
   const lead = `Category ${draft.category} isn't turned on.`;

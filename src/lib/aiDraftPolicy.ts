@@ -23,7 +23,7 @@ import type { DraftMsg } from "@/lib/aiDraftModel";
 //
 // WIDENED 2026-11-29 (Ryan): the bot never promises to check, confirm, ask or send something later. The
 // lines that got through the old list, all auto-sent in the two weeks to Nov 29: "the team will confirm
-// with the city manager", "the team will ask Leo", "we'll send you the Veo link here", "look for the Veo
+// with the city manager", "the team will ask the host", "we'll send you the Veo link here", "look for the Veo
 // link by tonight", "a teammate will send you yours", "I'm passing this to the team".
 const DOER = String.raw`(?:the |our |city |a |your )?(?:team|teammate|staff|city manager|match manager|someone|somebody|a person)`;
 const LATER = String.raw`(?:check|look|find|review|investigat|get back|follow|confirm|ask|send|reach|contact|text|message|update|link|sort|handle|take care|let you know|be in touch|be reaching|get in touch)`;

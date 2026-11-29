@@ -269,7 +269,7 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     if (autoLinked) reason = AUTO_LINKED_NOTE;
   } else {
     const accountCount = flags.linked ? await deps.countAccounts() : 0;
-    ctxIn = { ...flags, accountCount, firstName: null, city: null, isMember: null, membership: null, creditsCents: null, matchesPlayed: null, strikes: null, matches: [] };
+    ctxIn = { ...flags, accountCount, firstName: null, city: null, isMember: null, membership: null, creditsCents: null, matchesPlayed: null, strikes: null, matches: [], nowMs: deps.now() };
     keys = ["account"];
     reason = unconfirmedReason(ctxIn);
   }

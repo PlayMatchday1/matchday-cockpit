@@ -18,7 +18,7 @@ import { draftDataDeps } from "@/lib/aiDraftDeps";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import {
   badAutoSendReplies, decideAutoSend, decisionConfig, draftEligibility, isAutoSendLive, isStaffReply, HUMAN_OWNS_THREAD_MS, KILL_MAX_BAD,
-  handoffPlan, withFlag, isHandoffLine, ESCALATED_FLAG, ESCALATION_LINE,
+  handoffPlan, withFlag, isHandoffLine, alreadyEscalated, ESCALATED_FLAG, ESCALATION_LINE,
   type AutoSendConfig, type DraftMsg, type DecisionResult,
 } from "@/lib/aiDraftModel";
 import { whatsappWindowExpired } from "@/lib/crmWindow";
@@ -85,7 +85,9 @@ async function escalateDraft(sb: SupabaseClient, id: string, why: string, line: 
   const r = await sb.from("crm_ai_drafts").update({
     draft_text: line, action: null, reply_without_action: null,
     decision: "auto_send", decision_reason: `Escalated: ${why}`, staff_notes: withFlag(notes, ESCALATED_FLAG),
-  }).eq("id", id).eq("outcome", "pending").select("id");
+    // A failed draft becomes a pending one carrying the line (the send route only sends a pending draft).
+    outcome: "pending", error: null,
+  }).eq("id", id).in("outcome", ["pending", "failed"]).select("id");
   return !r.error && (r.data ?? []).length === 1;
 }
 
@@ -367,7 +369,18 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
     },
   });
   if (result.status === "failed" && result.draft_id && !decided) {
-    await store(result.draft_id, { decision: "human", reason: `The draft failed a check: ${result.message}` });
+    const reason = `The draft failed a check: ${result.message}`;
+    await store(result.draft_id, { decision: "human", reason });
+    // NEVER NOTHING (Ryan, 2026-11-29): a draft that failed outright still sends the escalation line, unless a
+    // person has the chat (replied in the last 2 hours) or the WhatsApp window is closed.
+    const lastIn = [...msgs].reverse().find((m) => m.direction === "inbound");
+    const owned = msgs.some((m) => isStaffReply(m) && now - Date.parse(m.sent_at) < HUMAN_OWNS_THREAD_MS);
+    if (live && !owned && !whatsappWindowExpired(channel, lastIn?.sent_at ?? null, now) && !alreadyEscalated(msgs)) {
+      if (await escalateDraft(sb, result.draft_id, reason, ESCALATION_LINE)) {
+        const hold = await sb.from("crm_ai_drafts").update({ hold_status: "holding", hold_until: new Date(now + config.hold_minutes * 60e3).toISOString() }).eq("id", result.draft_id);
+        if (hold.error) await routeToHuman(sb, result.draft_id, "Another auto-send is already waiting on this chat.");
+      }
+    }
   }
   return result.status;
 }

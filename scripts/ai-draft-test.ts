@@ -42,6 +42,7 @@ import { draftOutcomePatch, discardPatch } from "../src/lib/aiDraftOutcome";
 import { playbookForModel } from "../src/lib/aiDraftPlaybook";
 import { crmSendLogBody, logCrmSend } from "../src/lib/crmSendLog";
 import { linkThread, type LinkIO } from "../src/lib/crmThreadLink";
+import { statesAccountFact, ruleDates } from "../src/lib/aiDraftModel";
 import { handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
 import { GUEST_WORDS_RX } from "../src/lib/aiDraftRun";
 import { withholdSpots } from "../src/lib/aiDraftClock";
@@ -954,7 +955,10 @@ console.log("\nAUTO-SEND DECISION:");
   }
   const unconfirmed = buildDraftContext({ ...lateCancel(0), ambiguous: true, confirmed: false });
   ok("HUMAN: unconfirmed account and the reply states a fact", /unconfirmed/.test(d({ ...plain, reply: "You have $16.24 in credit." }, ctx({}, unconfirmed), on).reason));
-  ok("  also: \"your membership\"", d({ ...plain, reply: "Your membership renews soon." }, ctx({}, unconfirmed), on).decision === "human");
+  // RULE CHANGED 2026-11-29 (Ryan): "your membership" is not an account fact (his policy words say "Your
+  // membership renews on the 1st"). "your credits" still is.
+  ok("  also: \"your credits\"", d({ ...plain, reply: "Your credits are on your profile." }, ctx({}, unconfirmed), on).decision === "human");
+  ok("  but not \"your membership\" in the policy words", d({ ...plain, reply: "Your membership renews on the 1st of each month." }, ctx({}, unconfirmed), on).decision === "auto_send");
   ok("  also: a date", d({ ...plain, reply: "That was on Oct 21." }, ctx({}, unconfirmed), on).decision === "human");
   eq("POSITIVE CONTROL: unconfirmed, asking for the number, states no fact → auto_send", d({ ...plain, reply: "What's the phone number on your MatchDay account? It's in your profile in the app." }, ctx({}, unconfirmed), on).decision, "auto_send");
   ok("HUMAN: the guard failed", /failed a check/.test(d({ ...plain, guardError: "a dash" }, ctx(), on).reason) && d({ ...plain, guardError: "a dash" }, ctx(), on).decision === "human");
@@ -1558,8 +1562,8 @@ console.log("\nESCALATION AND BOT QUESTIONS:");
   const free = { windowClosed: false, humanRepliedRecently: false, agentOff: false };
   const d = (reply: string, category: string, over: Record<string, unknown> = {}) => ({ reply, category, flags: [] as string[], action: null, ...over });
   for (const line of [
-    "Thanks Andres. Tonight's Lou Fusz match still shows as on in our records, so the team will confirm with the city manager what happened.",
-    "Hey Ezra, the team will ask Leo and the ATH Pearland staff about your wallet from Tuesday night's match.",
+    "Thanks Sam. Tonight's Lou Fusz match still shows as on in our records, so the team will confirm with the city manager what happened.",
+    "Hey Alex, the team will ask the host and the field staff about your wallet from Tuesday night's match.",
     "Since it's not on your account, we'll send you the Veo link here.",
     "Thursday's match is still inside the 24 to 48 hour window, so look for the Veo link in the match chat by tonight.",
     "Guest passes work as a code your friends enter. A teammate will send you yours.",
@@ -1597,14 +1601,17 @@ console.log("\nESCALATION AND BOT QUESTIONS:");
   eq("a stall about a cancelled match escalates", handoffPlan(refundStall, decideAutoSend(refundStall, ctx, on), free)?.kind, "escalate");
   const factStall = d("The team will confirm tonight's 9:15 runs that way.", "logistics");
   eq("a stall about a fact becomes a bot question", handoffPlan(factStall, decideAutoSend(factStall, ctx, on), free)?.kind, "bot_question");
-  const wallet = d("The team will ask Leo about your wallet.", "logistics", { flags: ["team_follow_up"] });
+  const wallet = d("The team will ask the host about your wallet.", "logistics", { flags: ["team_follow_up"] });
   eq("a lost item flagged for follow-up escalates", handoffPlan(wallet, decideAutoSend(wallet, ctx, on), free)?.kind, "escalate");
   // Silent: nothing goes to the player.
   eq("silent when a person replied in the last 2 hours", handoffPlan(esc, decideAutoSend(esc, ctx, on), { ...free, humanRepliedRecently: true })?.kind, "silent");
   eq("silent when the WhatsApp window is closed", handoffPlan(esc, decideAutoSend(esc, ctx, on), { ...free, windowClosed: true })?.kind, "silent");
-  eq("silent when the agent is off for the category", handoffPlan(esc, decideAutoSend(esc, ctx, on), { ...free, agentOff: true })?.kind, "silent");
-  eq("silent when the draft failed a check", handoffPlan({ ...esc, guardError: "x" }, decideAutoSend({ ...esc, guardError: "x" }, ctx, on), free)?.kind, "silent");
-  eq("under 16 is a person's call, silent", handoffPlan(d("x", "age", { flags: ["under_16"] }), decideAutoSend(d("x", "age", { flags: ["under_16"] }), ctx, on), free)?.kind, "silent");
+  // RULE CHANGED 2026-11-29 (Ryan: no player is ever left with nothing): these three were silent, now the
+  // escalation line goes out. Silent stays only for a person owning the chat, a closed window, or already escalated.
+  eq("the agent off for the category: the escalation line, not silence", handoffPlan(esc, decideAutoSend(esc, ctx, on), { ...free, agentOff: true })?.kind, "escalate");
+  eq("the draft failed a check: the escalation line", handoffPlan({ ...esc, guardError: "x" }, decideAutoSend({ ...esc, guardError: "x" }, ctx, on), free)?.kind, "escalate");
+  eq("under 16: the escalation line", handoffPlan(d("x", "age", { flags: ["under_16"] }), decideAutoSend(d("x", "age", { flags: ["under_16"] }), ctx, on), free)?.kind, "escalate");
+  eq("a plain human reason with no flag (the Nov 29 case): the escalation line", handoffPlan(d("x", "other"), decideAutoSend(d("x", "other"), ctx, on), free)?.kind, "escalate");
   // One escalation per wait.
   const escalated = [msg("inbound", "my wallet", 3 * H), msg("outbound", ESCALATION_LINE, 2 * H, { auto_sent_draft_id: "x" } as Partial<DraftMsg>), msg("inbound", "any news??", 1 * H)];
   ok("alreadyEscalated: our last message was the line", alreadyEscalated(escalated));
@@ -1620,7 +1627,7 @@ console.log("\nESCALATION AND BOT QUESTIONS:");
   eq("  until a person replies", attentionFor({ awaiting: false, draft: sentEsc, humanRepliedSinceDraft: true }), null);
 
   // No staff moves.
-  ok("BLOCKED: the real spot swap reply", guardDraft({ ...baseOut(), reply: "Hey Kingston, no need to cancel, we can switch you! Which match and time do you want to move to?", category: "booking" }, { courtesy_credit_eligible: false }).ok === false);
+  ok("BLOCKED: the real spot swap reply", guardDraft({ ...baseOut(), reply: "Hey Jordan, no need to cancel, we can switch you! Which match and time do you want to move to?", category: "booking" }, { courtesy_credit_eligible: false }).ok === false);
   for (const line of ["Yes, we can move you if the new match has an open spot!", "I'll move you over to the orange team.", "Next time, message us first and we can move you over."]) ok(`BLOCKED: "${line}"`, movePromise(line) != null);
   ok("POSITIVE CONTROL: the self-serve answer passes", movePromise("You can switch yourself: open the match, tap View Teams, tap your spot and pick another one.") == null && guardDraft({ ...baseOut(), reply: "You can switch yourself: open the match, tap View Teams, tap your spot and pick another one.", category: "booking" }, { courtesy_credit_eligible: false }).ok);
 
@@ -1723,8 +1730,8 @@ console.log("\nHANDOFFS THAT LAND:");
     { title: "Overdue · Marco Ruiz, Houston", body: "Lost wallet at ATH Pearland. Waiting 42 min for a person." });
   eq("waitedText", [waitedText(42 * 60e3), waitedText(190 * 60e3), waitedText(3 * 86400e3)], ["42 min", "3h 10m", "3 days"]);
   // What the chat shows.
-  const human = { section: "human" as const, reason: "Escalate", staff_note: "Lost wallet: check with host Leo.", escalated: true };
-  eq("staff line on an escalation", staffOnlyLine(human), "Staff only: Escalated because it needs a person (Lost wallet: check with host Leo). The bot did not promise anything.");
+  const human = { section: "human" as const, reason: "Escalate", staff_note: "Lost wallet: check with the host.", escalated: true };
+  eq("staff line on an escalation", staffOnlyLine(human), "Staff only: Escalated because it needs a person (Lost wallet: check with the host). The bot did not promise anything.");
   eq("staff line carries the useful note", staffOnlyLine({ ...human, escalated: false, staff_note: "No account found for this number." }), "Staff only: No account found for this number.");
   eq("staff line on a bot question", staffOnlyLine({ ...human, escalated: false, reason: "Bot question: Can a guest use the free first match?" }), "Staff only: Bot question: Can a guest use the free first match? Nothing was sent to the player.");
   eq("NEGATIVE: no line when nothing is owed", staffOnlyLine({ ...human, section: "none" }), null);
@@ -1782,6 +1789,44 @@ console.log("\nBOT QUESTIONS:");
   ok("an escalated question sends the plain escalation line through the hold", /escalateDraft\(sb, d\.data\.id as string, `Bot question not answered in time: \$\{q\.question\}`, ESCALATION_LINE\)/.test(tick));
   const inbox = strip(readFileSync("src/app/(internal)/match-ops/player-chats/v2/Inbox2.tsx", "utf8"));
   ok("the tick box shows only with a question and the right", /beforeSend=\{detail\?\.bot_question && detail\.can_teach_bot \?/.test(inbox));
+}
+
+// POLICY QUESTIONS FOR EVERYONE (Ryan, 2026-11-29). The real case: an SMS chat with no account, Nov 29
+// 1:30 PM: "Do I have to pay if I cancel on the 30?" The bot wrote a good answer and it went nowhere.
+console.log("\nPOLICY QUESTIONS WITHOUT AN ACCOUNT:");
+{
+  const on: AutoSendConfig = { auto_categories: ["membership_billing", "policy"], action_categories: [], credit_cap_cents: 1500, hold_minutes: 3, enabled: true, shadow: false };
+  const nov29 = Date.parse("2026-11-29T19:30:26Z");
+  const unconf = buildDraftContext({ linked: false, ambiguous: false, firstName: null, city: null, isMember: null, membership: null, creditsCents: null, matchesPlayed: null, strikes: null, matches: [], nowMs: nov29 });
+  eq("an unconfirmed context carries today's membership rule", [unconf.account_confirmed, unconf.membership_rule_today?.charge_date, unconf.membership_rule_today?.cancel_by, unconf.membership_rule_today?.last_day_to_play], [false, "Dec 1, 2026", "Dec 5, 2026", "Dec 31, 2026"]);
+  const m = [msg("inbound", "Do I have to pay if I cancel on the 30? ", 1 * H)];
+  const c: DecisionContext = { context: unconf, windowClosed: false, humanRepliedRecently: false, guestPass: null, msgs: m };
+  const reply = `${MEMBERSHIP_POLICY_WORDS.join(" ")} For you right now: you'll be charged on Dec 1, 2026 either way. Cancel by Dec 5, 2026 and that's your last charge, and you can keep playing through Dec 31, 2026.`;
+  const q = { reply, category: "membership_billing", flags: [] as string[], action: null, request_kind: "question" as const, next_step: "answer" as const };
+  eq("THE NOV 29 MESSAGE: the policy answer goes out with no account", decideAutoSend(q, c, on).decision, "auto_send");
+  ok("  the rule's own dates aren't account facts", !statesAccountFact(reply, ruleDates(unconf)));
+  ok("  POSITIVE CONTROL: another date still is", statesAccountFact("Your last match was Nov 12.", ruleDates(unconf)));
+  const real = "Yes, if you cancel on Nov 30 there's one last charge on Dec 1, 2026, and you can keep playing through Dec 31, 2026. Which city do you play in?";
+  eq("THE DRY-RUN REPLY (Nov 30 from \"the 30\") goes out as a policy answer", decideAutoSend({ ...q, reply: real }, c, on).decision, "auto_send");
+  eq("  POSITIVE CONTROL: a money amount still stops it", decideAutoSend({ ...q, reply: "You paid $71.99 on Nov 1." }, c, on).reason, "The account is unconfirmed and the reply states an account fact.");
+  ok("  and outside a membership policy answer a stray date still counts", statesAccountFact("See you Nov 30.", ruleDates(unconf), false));
+  eq("  a request to cancel it for them still goes to a person", decideAutoSend({ ...q, request_kind: "action" }, c, on).reason, "The account is unconfirmed.");
+  eq("  and so does an action of any kind", decideAutoSend({ ...q, action: { kind: "credit", amount_cents: 800, reason: "x" } }, c, on).reason, "The account is unconfirmed.");
+  // Human-only categories split into a question and a request.
+  const payQ = { reply: "Cancels more than 24 hours out go back to your MatchDay account as credit.", category: "payment", flags: [] as string[], action: null, request_kind: "question" as const };
+  eq("a question ABOUT payments is answered, decided as policy", decideAutoSend(payQ, c, on).decision, "auto_send");
+  eq("  a request to DO something there goes to a person", decideAutoSend({ ...payQ, request_kind: "action" }, c, on).reason, "Category payment always goes to a person.");
+  eq("  with policy not turned on, the question waits for the dial", decideAutoSend(payQ, c, { ...on, auto_categories: ["membership_billing"] }).decision, "human");
+  eq("  a draft with no request_kind is read as an action (the safe reading)", parseDraftOutput(JSON.stringify(baseOut()))?.request_kind, "action");
+  ok("policy can be turned on by the dial", AUTO_CATEGORIES.includes("policy") && DIAL_CATEGORIES.includes("policy"));
+  ok("the schema requires request_kind, and the instructions explain it", (DRAFT_OUTPUT_SCHEMA.required as readonly string[]).includes("request_kind") && /POLICY QUESTIONS ARE ANSWERED FOR EVERYONE/.test(DRAFT_INSTRUCTIONS));
+  // Never nothing: what got this chat nothing now sends the escalation line.
+  const free = { windowClosed: false, humanRepliedRecently: false, agentOff: false };
+  const blocked = decideAutoSend({ ...q, request_kind: "action" }, c, on);
+  eq("the old outcome (unconfirmed, human) now hands off with the escalation line", handoffPlan({ ...q, request_kind: "action" }, blocked, free)?.kind, "escalate");
+  eq("  POSITIVE CONTROL: a person who replied in the last 2 hours still keeps it silent", handoffPlan({ ...q, request_kind: "action" }, blocked, { ...free, humanRepliedRecently: true })?.kind, "silent");
+  const tick = readFileSync("src/lib/aiDraftAutoRun.ts", "utf8").replace(/\/\/[^\n]*/g, "");
+  ok("a draft that failed outright escalates too (once, not when a person owns it or the window is closed)", /if \(live && !owned && !whatsappWindowExpired\(channel, lastIn\?\.sent_at \?\? null, now\) && !alreadyEscalated\(msgs\)\) \{\s*if \(await escalateDraft\(sb, result\.draft_id, reason, ESCALATION_LINE\)\)/.test(tick));
 }
 
 console.log("\nIMAGES:");

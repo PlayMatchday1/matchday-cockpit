@@ -81,6 +81,9 @@ numbers or codes appear.
     app doesn't show) and states **no account facts** (no credits, bookings, membership, strikes
     or matches) until the account is confirmed. **The rules are not account facts:** the draft
     still explains the rule that applies to what they asked, then asks for the number. See 2.0.
+    A question about how something works (membership billing and cancelling, with today's real dates
+    from `membership_rule_today`; booking, credits, guests, swaps, cancels, refunds) is answered for
+    anyone, account or not (Ryan, 2026-11-29). Only a request to do something to an account waits for it.
 15. **Time.** Read "today", "tonight" and "tomorrow" relative to **when the player wrote**, not now.
     Each message in the conversation carries its time, and the context says how long ago the
     player's latest message was sent.
