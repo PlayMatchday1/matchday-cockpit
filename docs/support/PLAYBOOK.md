@@ -159,6 +159,13 @@ numbers or codes appear.
     cancel policy (rules 4 and 5). Never say staff will move or switch them.
 29. **No spot counts near kickoff (Ryan, 2026-11-29).** Our copy of the roster lags the app. Within 3
     hours of kickoff, never state how many spots are open: tell the player the app shows live spots.
+30. **A member who never played (Ryan, 2026-11-29).** When a member hasn't played a single match since
+    joining and didn't understand what they signed up for, Ryan may end the membership, refund it and
+    remove them from the matches they booked as a member. He decides each one himself. The bot never
+    does any of it and never promises it: no "we'll refund you", no "you'll get your money back", no
+    "we can cancel it for you". When a player asks this about their own membership, escalate (rule 27).
+    When someone asks in general ("can I get my money back if I never played?"), say plainly that the
+    team looks at those case by case, promise nothing, and escalate if it's about their membership.
 
 ### What a draft must never do
 
@@ -278,7 +285,8 @@ left on it. Notes: "Cancel requested: confirm in Player Lookup or walk them thro
 > Cancel by {cancel by} to skip the {skips charge on} charge. In the app: Profile tab, Membership Details, scroll down, Cancel Membership.
 
 If the player still disputes it, escalate (rules 7 and 27). Never offer a refund, a $1 month
-or a hold.
+or a hold. A member who hasn't played since joining and didn't understand what they signed up for is
+rule 30: escalate, and promise nothing.
 
 **Data the draft needs:** membership status, signup date, intro or full price, cancel date if
 any, next charge date and amount, matches played this cycle. If the account is deleted, or the

@@ -1549,6 +1549,7 @@ console.log("\nSTRIKE DISPUTES ESCALATE:");
   // RULE CHANGED 2026-11-29: the strike answer is "escalate", not the holding line. Same positive control, new text.
   ok("POSITIVE CONTROL: the playbook has the strike answer", /\*\*What to do:\*\* escalate \(rules 10 and 27\)/.test(pb));
   ok("the playbook no longer carries the strike holding line", !/check with the match manager on that/.test(pb));
+  ok("the playbook has the never-played rule: always escalate, never promise the refund", /30\. \*\*A member who never played/.test(pb) && /The bot never\s+does any of it and never promises it/.test(pb) && /escalate \(rule 27\)/.test(pb));
   ok("the playbook has no 25-day wording, the swap rule and both fixed lines", !/25[- ]day/i.test(pb) && /tap View Teams, tap their spot and pick another one/.test(pb) && pb.includes(ESCALATION_LINE) && pb.includes(RENTAL_LINE));
   ok("the playbook's strike answer no longer states a count", !/I see \{n\} strike/.test(pb));
 }
