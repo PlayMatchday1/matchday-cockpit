@@ -55,7 +55,13 @@ type SyncResponseErr = {
   ok: false;
   error: string;
 };
-type SyncResponse = SyncResponseOk | SyncResponseErr;
+/** A run started in the background (Sync now on Members, 2026-12-01): the card follows its log row. */
+type SyncResponseBg = { ok: true; background: true; logId: string | null; expectedCalls: number | null; durationMs: number; triggeredBy: "manual" };
+type SyncResponse = SyncResponseOk | SyncResponseErr | SyncResponseBg;
+type Progress = { startedAt: number; calls: number | null; expected: number | null };
+const POLL_MS = 4000;
+const GIVE_UP_MS = 6 * 60_000;
+const mmss = (ms: number) => { const t = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
 
 type Props = {
   title: string;
@@ -98,6 +104,38 @@ export default function SyncCard({
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SyncResponseOk | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [, setTick] = useState(0);
+  useEffect(() => { if (!progress) return; const t = setInterval(() => setTick((n) => n + 1), 1000); return () => clearInterval(t); }, [progress]);
+
+  /* FOLLOW A BACKGROUND RUN on its log row until it completes, fails or is plainly cut off. */
+  async function follow(logId: string | null, expected: number | null) {
+    const t0 = Date.now();
+    setProgress({ startedAt: t0, calls: 0, expected });
+    for (;;) {
+      await new Promise((r) => setTimeout(r, POLL_MS));
+      const q = logId
+        ? supabase.from("fin_sync_log").select("id, started_at, completed_at, api_calls, rows_imported, error_message").eq("id", logId).maybeSingle()
+        : supabase.from("fin_sync_log").select("id, started_at, completed_at, api_calls, rows_imported, error_message").eq("source", source)
+            .order("started_at", { ascending: false }).limit(1).maybeSingle();
+      const { data, error: e } = await q;
+      if (e) { setProgress(null); throw new Error(`Could not read the sync's progress: ${e.message}`); }
+      const row = data as { id: string; started_at: string; completed_at: string | null; api_calls: number | null; rows_imported: number | null; error_message: string | null } | null;
+      if (row && !logId) logId = row.id;
+      const startedAt = row ? Date.parse(row.started_at) : t0;
+      if (row?.completed_at) {
+        setProgress(null);
+        if (row.error_message && !isSyncAdvisory(row.error_message)) throw new Error(row.error_message);
+        setResult({ ok: true, triggeredBy: "manual", durationMs: Date.parse(row.completed_at) - startedAt, result: { upserted: row.rows_imported ?? undefined } });
+        return;
+      }
+      if (Date.now() - startedAt > GIVE_UP_MS) {
+        setProgress(null);
+        throw new Error("The sync started and never finished: it ran past its time limit and was stopped. Nothing after the cut-off was saved.");
+      }
+      setProgress({ startedAt, calls: row?.api_calls ?? 0, expected });
+    }
+  }
 
   // Fetch the most recent COMPLETED log row for this source. Skips
   // rows that are still running (completed_at IS NULL) so the
@@ -155,13 +193,19 @@ export default function SyncCard({
           : `Sync failed (HTTP ${res.status}): ${text.replace(/\s+/g, " ").trim().slice(0, 200) || "empty response"}`;
         throw new Error(what);
       }
+      if (json.ok && "background" in json && json.background) {
+        await follow(json.logId, json.expectedCalls);
+        await refreshLastSync();
+        window.dispatchEvent(new CustomEvent("fin-sync-log:refresh"));
+        return;
+      }
       if (!res.ok || !json.ok) {
         const msg =
           (!json.ok && "error" in json && json.error) ||
           `Sync failed (HTTP ${res.status})`;
         throw new Error(msg);
       }
-      setResult(json);
+      setResult(json as SyncResponseOk);
       await refreshLastSync();
       // The global RecentSyncsCard (in StripeUploader) listens for
       // this event so it can re-pull fin_sync_log without a hard
@@ -207,6 +251,14 @@ export default function SyncCard({
           {syncing ? "Syncing…" : "Sync now"}
         </button>
       </div>
+
+      {progress && (
+        <div className="mt-3 rounded-md border border-cream-line bg-cream-soft/40 px-3 py-2 text-xs text-deep-green" data-testid="sync-progress">
+          <b>Running</b> · {mmss(Date.now() - progress.startedAt)}
+          {progress.calls != null ? ` · ${progress.calls}${progress.expected ? ` of about ${progress.expected}` : ""} requests` : ""}
+          <span className="text-deep-green/55"> · you can leave this page; the sync keeps going</span>
+        </div>
+      )}
 
       {disabledReason && (
         <p className="mt-2 text-[11px] text-deep-green/55">{disabledReason}</p>

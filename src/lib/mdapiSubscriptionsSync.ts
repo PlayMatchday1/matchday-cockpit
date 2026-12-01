@@ -205,7 +205,7 @@ export const CURRENT_PACE_MS = 2000;
 
 export async function syncMdapiSubscriptions(
   supabase: SupabaseClient,
-  opts: { mode?: "full" | "current" } = {},
+  opts: { mode?: "full" | "current"; onProgress?: (apiCalls: number) => Promise<void> } = {},
 ): Promise<MdapiSubscriptionsSyncResult> {
   const startedAt = Date.now();
   const current = opts.mode === "current";
@@ -299,6 +299,8 @@ export async function syncMdapiSubscriptions(
           break walk;
         }
         const rows = Array.isArray(res?.data) ? res.data : [];
+        // Progress for a background Sync now (every 5 requests); a failed progress write never stops the walk.
+        if (opts.onProgress && client.calls % 5 === 0) await opts.onProgress(client.calls).catch(() => {});
         if (current && rows.some((r) => r.status !== status)) {
           stoppedBy = `${loopKey}: the ${status} filter returned other statuses; the current-members pass stops rather than walk the full list`;
           break walk;

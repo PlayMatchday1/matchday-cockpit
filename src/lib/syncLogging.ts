@@ -114,6 +114,8 @@ export async function runWithLog<T>(
   supabase: SupabaseClient,
   fn: (sb: SupabaseClient) => Promise<T>,
   toLogPatch: (result: T) => LogPatch,
+  /** Called with the log row's id once it exists (a background run reports progress on it). */
+  onLogRow?: (logId: string) => void,
 ): Promise<RunResult<T>> {
   if (!syncLogWritable()) {
     try {
@@ -144,6 +146,7 @@ export async function runWithLog<T>(
     };
   }
   const logId = logInsert.id as string;
+  onLogRow?.(logId);
 
   // THE COMPLETION STAMP IS IN A `finally`. Previously it lived on both the happy path and the
   // catch, which is the same thing only while every exit goes through one of those two — a future
