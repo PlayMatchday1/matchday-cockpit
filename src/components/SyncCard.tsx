@@ -31,6 +31,7 @@ type Source =
 
 type LastSyncRow = {
   completed_at: string;
+  started_at?: string;
   rows_imported: number | null;
   error_message: string | null;
 };
@@ -88,6 +89,12 @@ export default function SyncCard({
 }: Props) {
   const [lastSync, setLastSync] = useState<LastSyncRow | null>(null);
   const [lastSyncLoading, setLastSyncLoading] = useState(true);
+  /* A NEWER RUN THAT NEVER FINISHED (2026-12-01). Sync now on Members was killed at Vercel's 120-second
+   * limit: its log row has no completed_at, so the line above kept showing the 10:40 run's message as
+   * if it were the latest. The newest row by start time is read too; when it is newer than the last
+   * completed one and unfinished, the line says it is running or was cut off, and the older result is
+   * labelled as the run before it. */
+  const [newer, setNewer] = useState<{ started_at: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SyncResponseOk | null>(null);
@@ -100,13 +107,17 @@ export default function SyncCard({
     setLastSyncLoading(true);
     const { data } = await supabase
       .from("fin_sync_log")
-      .select("completed_at, rows_imported, error_message")
+      .select("completed_at, started_at, rows_imported, error_message")
       .eq("source", source)
       .not("completed_at", "is", null)
       .order("completed_at", { ascending: false })
       .limit(1)
       .maybeSingle<LastSyncRow>();
     setLastSync(data ?? null);
+    const top = await supabase.from("fin_sync_log").select("started_at, completed_at, error_message").eq("source", source)
+      .order("started_at", { ascending: false }).limit(1).maybeSingle<{ started_at: string; completed_at: string | null; error_message: string | null }>();
+    const t = top.data;
+    setNewer(t && !t.completed_at && !t.error_message && (!data || t.started_at > (data.started_at ?? data.completed_at)) ? { started_at: t.started_at } : null);
     setLastSyncLoading(false);
   }
 
@@ -132,7 +143,18 @@ export default function SyncCard({
         },
         body: JSON.stringify({}),
       });
-      const json = (await res.json()) as SyncResponse;
+      /* READ THE BODY AS TEXT FIRST. A function the platform kills (timeout, crash) answers with Vercel's
+       * own plain-text page, "An error occurred...", and res.json() turned that into "Unexpected token 'A'"
+       * (2026-12-01). Say what actually happened instead. */
+      const text = await res.text();
+      let json: SyncResponse | null = null;
+      try { json = JSON.parse(text) as SyncResponse; } catch { json = null; }
+      if (!json) {
+        const what = res.status === 504
+          ? "Sync now ran past its time limit and was stopped by Vercel (HTTP 504). Nothing after the cut-off was saved."
+          : `Sync failed (HTTP ${res.status}): ${text.replace(/\s+/g, " ").trim().slice(0, 200) || "empty response"}`;
+        throw new Error(what);
+      }
       if (!res.ok || !json.ok) {
         const msg =
           (!json.ok && "error" in json && json.error) ||
@@ -147,6 +169,7 @@ export default function SyncCard({
       window.dispatchEvent(new CustomEvent("fin-sync-log:refresh"));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      await refreshLastSync();
     } finally {
       setSyncing(false);
     }
@@ -159,6 +182,14 @@ export default function SyncCard({
           <h3 className="text-base font-bold text-deep-green">{title}</h3>
           <p className="mt-1 text-xs text-deep-green/65">{description}</p>
           <p className="mt-1 text-[11px] text-deep-green/50">
+            {newer && !lastSyncLoading ? (
+              <span className="block text-coral">
+                {Date.now() - Date.parse(newer.started_at) < 6 * 60_000
+                  ? <>Sync running · started {timeAgo(newer.started_at)}</>
+                  : <>Last sync CUT OFF · started {timeAgo(newer.started_at)} and never finished (it ran past its time limit)</>}
+              </span>
+            ) : null}
+            {newer && !lastSyncLoading ? <span className="text-deep-green/45">Run before that: </span> : null}
             <FreshnessLine
               loading={lastSyncLoading}
               row={lastSync}

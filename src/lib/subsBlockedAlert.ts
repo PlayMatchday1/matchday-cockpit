@@ -38,6 +38,34 @@ export function subsBlockState(rows: SubsLogRow[], source: SubsSource): BlockSta
   return { source, since: done[k].started_at, latest: done[0].started_at, reason: blockReason(String(done[0].error_message)), runs: k + 1 };
 }
 
+/* WHAT THE PAGE SAYS (2026-12-01, after a Sync now was killed at Vercel's 120-second limit and the page kept
+ * showing the 10:40 block above it). The NEWEST run of a source decides, finished or not: an unfinished run
+ * older than CUT_OFF_AFTER_MS was cut off by the platform (the watchdog only stamps cron rows, so a manual one
+ * stays open forever). A newer run of any outcome replaces the old line; only a blocked newest run is a block. */
+export const CUT_OFF_AFTER_MS = 6 * 60_000; // past the longest route limit (300s)
+export type SyncProblem =
+  | ({ kind: "blocked" } & BlockState)
+  | { kind: "failed"; source: SubsSource; at: string; reason: string }
+  | { kind: "cut_off"; source: SubsSource; at: string; reason: string };
+
+export function subsSyncProblem(rows: SubsLogRow[], source: SubsSource, nowMs = Date.now()): SyncProblem | null {
+  const mine = rows.filter((r) => r.source === source).sort((a, b) => b.started_at.localeCompare(a.started_at));
+  const settled = mine.filter((r) => r.completed_at || r.error_message || nowMs - Date.parse(r.started_at) > CUT_OFF_AFTER_MS);
+  const top = settled[0];
+  if (!top) return null;
+  if (!top.completed_at && !top.error_message) {
+    return { kind: "cut_off", source, at: top.started_at, reason: "it started and never finished; the platform stopped it at its time limit. Nothing was written." };
+  }
+  if (isBlockedMessage(top.error_message)) {
+    const b = subsBlockState(settled.filter((r) => r.completed_at || r.error_message), source);
+    return b ? { kind: "blocked", ...b } : null;
+  }
+  if (top.error_message && !top.error_message.startsWith("ADVISORY")) {
+    return { kind: "failed", source, at: top.started_at, reason: top.error_message.replace(/^Error:\s*/, "").slice(0, 240) };
+  }
+  return null;
+}
+
 const LABEL: Record<SubsSource, string> = { "mdapi-subscriptions": "Nightly membership sync", "mdapi-subscriptions-current": "15-minute membership sync" };
 const ALERT_EMAIL = "rmancuso@playmatchday.com";
 const central = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });

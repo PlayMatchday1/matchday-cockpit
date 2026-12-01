@@ -34,7 +34,7 @@ import {
   buildMembersByCity, membersByCityCsv, dollars, mixLabel, prettyDate, prettyDateShort, reportDatesFor,
   type ByCityRow, type SubscriptionRow, type PastDueLite,
 } from "@/lib/membersByCity";
-import { SUBS_SOURCES, subsBlockState, type BlockState, type SubsLogRow } from "@/lib/subsBlockedAlert";
+import { SUBS_SOURCES, subsSyncProblem, type SyncProblem, type SubsLogRow } from "@/lib/subsBlockedAlert";
 
 const COLS = "membership_id, user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at";
 
@@ -68,7 +68,7 @@ export default function MembersByCityView() {
   /* SYNC BLOCKED (2026-12-01). While the safety check refuses the subscriptions sync, the table is
    * frozen at the As of stamp and the page says so: "Sync blocked since [time]: [reason]". A failed
    * read of the log says that too, rather than nothing. */
-  const [blocked, setBlocked] = useState<BlockState[] | null>(null);
+  const [blocked, setBlocked] = useState<SyncProblem[] | null>(null);
   const [blockedErr, setBlockedErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -96,7 +96,7 @@ export default function MembersByCityView() {
       if (log.error) { setBlockedErr(log.error.message); setBlocked(null); }
       else {
         setBlockedErr(null);
-        setBlocked(SUBS_SOURCES.map((s) => subsBlockState((log.data ?? []) as SubsLogRow[], s)).filter((b): b is BlockState => b != null));
+        setBlocked(SUBS_SOURCES.map((s) => subsSyncProblem((log.data ?? []) as SubsLogRow[], s)).filter((b): b is SyncProblem => b != null));
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -198,8 +198,8 @@ export default function MembersByCityView() {
         <div className="mbc-card">
           {(blocked ?? []).map((b) => (
             <div key={b.source} className="mbc-blocked" role="alert" data-testid="mbc-blocked" data-source={b.source}>
-              <b>Sync blocked since {prettyStamp(b.since)}:</b> {b.reason}
-              <span className="mbc-blocked-src">{b.source === "mdapi-subscriptions" ? "Nightly sync" : "15-minute sync"}, {b.runs} run{b.runs === 1 ? "" : "s"} refused</span>
+              {b.kind === "blocked" ? <b>Sync blocked since {prettyStamp(b.since)}:</b> : b.kind === "cut_off" ? <b>Sync cut off at {prettyStamp(b.at)}:</b> : <b>Sync failed at {prettyStamp(b.at)}:</b>} {b.reason}
+              <span className="mbc-blocked-src">{b.source === "mdapi-subscriptions" ? "Full sync (nightly or Sync now)" : "15-minute sync"}{b.kind === "blocked" ? `, ${b.runs} run${b.runs === 1 ? "" : "s"} refused` : ""}</span>
             </div>
           ))}
           {blockedErr ? <div className="mbc-blocked" role="alert" data-testid="mbc-blocked-unknown"><b>Sync status unknown:</b> {blockedErr}</div> : null}
