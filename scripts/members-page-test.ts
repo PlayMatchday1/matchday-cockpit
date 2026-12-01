@@ -67,7 +67,16 @@ is("a comped member is findable (nothing hides ADDED_FROM_ADMIN)", searchMembers
 
 console.log("\n— tabs: Cancelling, Past due and Suspended are views inside Current —");
 const atx = ROWS.filter((r) => r.city === "ATX");
-is("counts for Austin (rows 1, 2, 5, 6, 7, 8)", tabCounts(atx, NOW), { current: 6, cancelling: 1, pastdue: 1, suspended: 1, past: 0 });
+is("counts for Austin (rows 1, 2, 5, 6, 7, 8)", tabCounts(atx, NOW), { current: 6, cancelling: 1, pastdue: 1, retriesended: 0, suspended: 1, past: 0 });
+// PAST DUE SPLIT (2026-12-01): retrying stays in Past due; Stripe giving up moves the row to Retries ended only.
+{
+  const pd = (state: "retrying" | "retries_ended", stripeStatus: string) => ({ state, stripeStatus, attempts: 1, nextRetryAt: null, failedAt: "2026-12-01T05:00:00Z", amountCents: 7199, failureCode: "insufficient_funds" });
+  const retrying = M({ status: "PAST_DUE", pastDue: pd("retrying", "past_due") });
+  const ended = M({ status: "PAST_DUE", pastDue: pd("retries_ended", "past_due") });
+  yes("a member Stripe is retrying is in Past due", inTab(retrying, "pastdue", NOW) && !inTab(retrying, "retriesended", NOW));
+  yes("a member Stripe stopped retrying is in Retries ended and not in Past due", inTab(ended, "retriesended", NOW) && !inTab(ended, "pastdue", NOW));
+  yes("CONTROL: a mirror PAST_DUE with no Stripe facts stays in Past due", inTab(ROWS[5], "pastdue", NOW));
+}
 yes("a cancelling member is also Current (frame 1 lists Hudson there)", inTab(ROWS[4], "current", NOW) && inTab(ROWS[4], "cancelling", NOW));
 yes("CONTROL: a member without a cancel date is not Cancelling", !inTab(ROWS[0], "cancelling", NOW));
 yes("a suspension in the past is not Suspended", !inTab(M({ suspendedTo: "2026-11-01T00:00:00Z" }), "suspended", NOW));

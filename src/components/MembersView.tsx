@@ -28,9 +28,11 @@ import {
   TABS, dayCT, dateCT, usd, trimPct, strikesLabel, scheduledEnd, endConfirmCopy, pageList, rangeLabel,
   membersStrikeControl, commentRefusal, planPriceRefusal, strikeFineRefusal, strikeFineTaxLine,
   factsFromVerdict, twoFacts, strikeRemoveFacts, finalCharge, finalChargeLine, STRIKE_BACKEND_FIX_LIVE, STRIKE_REMOVE_OFF_REASON, SEARCH_MIN, COMMENT_MAX,
-  ALL_CITIES, CANCEL_COL_TABS, type CityPill,
+  ALL_CITIES, CANCEL_COL_TABS, LOW_PLAN_MAX_DOLLARS, type CityPill,
   type Tab, type Chip, type NextCell, type Fact, type Sort, type SortKey, type PersonTag,
 } from "@/lib/membersPageModel";
+
+const usd0 = (cents: number) => `$${Math.round(cents / 100).toLocaleString("en-US")}`;
 
 const ENV = FULL_EDITOR_ENV;
 const CITY_KEY = "members.city";
@@ -58,6 +60,7 @@ type Settings = {
 };
 type ListRes = {
   mode: "list"; city: string; cityName: string; tab: Tab; counts: Record<Tab, number>; confinedTo: string | null;
+  atRisk?: { members: number; planCents: number; dueCents: number; lowPlan: number; staffLeftOut: number } | null;
   pills: { all: number; cities: CityPill[] }; payingCount: number; settings: Settings | null; syncedAt: string | null;
   source: string; page: number; pages: number; total: number; rows: ViewRow[]; sort: Sort;
 };
@@ -240,10 +243,16 @@ export default function MembersView() {
           </div>
         ) : (
           <div className="mbr-card" data-testid="members-table">
+            {list && list.tab === "pastdue" && list.atRisk && (
+              <div className="mbr-qline" data-testid="past-due-at-risk">
+                <b>At risk: {usd0(list.atRisk.planCents)}/mo in plans</b> · {usd0(list.atRisk.dueCents)} due incl. tax · {list.atRisk.members.toLocaleString()} member{list.atRisk.members === 1 ? "" : "s"}, {list.atRisk.lowPlan.toLocaleString()} on a $1 plan
+                {list.atRisk.staffLeftOut ? ` · ${list.atRisk.staffLeftOut} staff left out` : ""}
+              </div>
+            )}
             {list && list.rows.length === 0 && <div className="mbr-empty" data-testid="members-empty">No members on this tab in {isAll ? "any city" : cityName}.</div>}
             {list && list.rows.length > 0 && (
               <MembersTable rows={list.rows} sort={list.sort} sel={sel} onSel={setSel} rowTestId="member-row"
-                cityCol={list.city === ALL_CITIES} cancelCols={CANCEL_COL_TABS.includes(list.tab)}
+                cityCol={list.city === ALL_CITIES} cancelCols={CANCEL_COL_TABS.includes(list.tab)} lowPlanTag={list.tab === "pastdue" || list.tab === "retriesended"}
                 onSort={(k) => { setSort(nextSort(list.sort, k)); setPage(1); }}
                 page={list.page} pages={list.pages} total={list.total} onPage={setPage} />
             )}
@@ -295,10 +304,10 @@ function columnsFor(cityCol: boolean, cancelCols: boolean): Col[] {
 
 /* ═══ THE TABLE — every tab and the search results alike ════════════════════════════════════════
  * Sorting and paging happen on the server over the whole tab or search; this draws one page. */
-function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPage, showCity, pickedCity, rowTestId, cityCol = false, cancelCols = false }: {
+function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPage, showCity, pickedCity, rowTestId, cityCol = false, cancelCols = false, lowPlanTag = false }: {
   rows: ViewRow[]; sort: Sort | null; sel: ViewRow | null; onSel: (r: ViewRow) => void; onSort: (k: SortKey) => void;
   page: number; pages: number; total: number; onPage: (p: number) => void; showCity?: boolean; pickedCity?: string; rowTestId: string;
-  cityCol?: boolean; cancelCols?: boolean;
+  cityCol?: boolean; cancelCols?: boolean; lowPlanTag?: boolean;
 }) {
   const cols = columnsFor(cityCol, cancelCols);
   const grid = { gridTemplateColumns: cols.map((c) => c.w).join(" ") };
@@ -309,6 +318,7 @@ function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPa
           <span className="mbr-nm"><b>{r.name}</b>
             {r.tag && <span className={`mbr-chip ${r.tag === "Staff" ? "staff" : "test"}`} data-testid="person-tag">{r.tag}</span>}
             {r.chip && <ChipView c={r.chip} />}
+            {lowPlanTag && r.priceDollars != null && r.priceDollars <= LOW_PLAN_MAX_DOLLARS && <span className="mbr-chip info" data-testid="low-plan">$1 plan</span>}
             {r.custom && r.chip?.label !== "Custom price" && <span className="mbr-chip info">Custom price</span>}
             {showCity && <span className={`mbr-chip ${r.city === pickedCity ? "city" : "info"}`} data-testid="search-city">{r.cityName}</span>}
             {r.hasComment && !cancelCols && <span title="Has a comment">💬</span>}

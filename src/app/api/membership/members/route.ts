@@ -30,7 +30,7 @@ import { countActiveMembers } from "@/lib/membershipStats";
 import { cityFromAbbr } from "@/lib/cityMap";
 import { loadMemberRows, loadAllRowStripe, loadPaidSinceStart, readCitySettings } from "@/lib/membersPageData";
 import {
-  ALL_CITIES, cityPills, memberCityName, TABS, tabCounts, tabRows, pageOf, searchMembers, searchSummary, membersCsv, rowView, sortRows, defaultSort, isSortKey,
+  ALL_CITIES, cityPills, memberCityName, TABS, tabCounts, tabRows, pageOf, searchMembers, searchSummary, membersCsv, rowView, sortRows, defaultSort, isSortKey, atRiskOf,
   type Tab, type MemberRow, type RowStripe, type Sort,
 } from "@/lib/membersPageModel";
 
@@ -117,13 +117,15 @@ export async function GET(req: Request) {
     const cityRows = isAll ? (confined ? all.filter((r) => r.city === confined) : mdRows) : all.filter((r) => r.city === city);
     const counts = tabCounts(cityRows, now);
     const sort = askedSort ?? defaultSort(tab);
-    const ordered = sortRows(view(tabRows(isAll ? mdRows : all, city, tab, now), stripe, () => planCents), sort);
+    const inTabRows = tabRows(isAll ? mdRows : all, city, tab, now);
+    const ordered = sortRows(view(inTabRows, stripe, () => planCents), sort);
+    const atRisk = tab === "pastdue" ? atRiskOf(inTabRows) : null;
 
     if (url.searchParams.get("format") === "csv") return csvOut(ordered, `members-${isAll ? "all-cities" : city}-${tab}`);
 
     const pg = pageOf(ordered, Number(url.searchParams.get("page") ?? 1));
     return Response.json({
-      mode: "list", env, source, syncedAt, city, tab, counts, confinedTo: confined, sort,
+      mode: "list", env, source, syncedAt, city, tab, counts, atRisk, confinedTo: confined, sort,
       cityName: isAll ? "All cities" : nameOf(city),
       pills: cityPills(confined ? all.filter((r) => r.city === confined) : mdRows, now, nameOf),
       payingCount: countActiveMembers(cityMirrorShape(cityRows), new Date(now)),

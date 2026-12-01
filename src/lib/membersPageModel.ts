@@ -95,11 +95,15 @@ export const fullName = (r: Pick<MemberRow, "firstName" | "lastName">): string =
  * Any other status MatchDay might return (INCOMPLETE, UNPAID, …) is not hidden: it lands in Current
  * with its raw status as the chip, because a row nobody can see is how a member gets billed by
  * mistake. The mirror holds none today. */
-export type Tab = "current" | "cancelling" | "pastdue" | "suspended" | "past";
+/* PAST DUE IS SPLIT (Ryan, 2026-12-01): Past due is a failed renewal Stripe is still retrying; Retries ended
+ * is one Stripe gave up on, with its own tab and out of the Past due count. A mirror PAST_DUE with no
+ * Stripe facts stays in Past due rather than vanish. */
+export type Tab = "current" | "cancelling" | "pastdue" | "retriesended" | "suspended" | "past";
 export const TABS: { tab: Tab; label: string }[] = [
   { tab: "current", label: "Current" },
   { tab: "cancelling", label: "Cancelling" },
   { tab: "pastdue", label: "Past due" },
+  { tab: "retriesended", label: "Retries ended" },
   { tab: "suspended", label: "Suspended" },
   { tab: "past", label: "Past" },
 ];
@@ -124,14 +128,15 @@ export function inTab(r: MemberRow, tab: Tab, now: number): boolean {
   switch (tab) {
     case "current": return isCurrent(r);
     case "cancelling": return isCancelling(r);
-    case "pastdue": return isPastDue(r) || isRetriesEnded(r);
+    case "pastdue": return isPastDue(r) && !isRetriesEnded(r);
+    case "retriesended": return isRetriesEnded(r);
     case "suspended": return isSuspended(r, now);
     case "past": return isPast(r);
   }
 }
 
 export function tabCounts(rows: readonly MemberRow[], now: number): Record<Tab, number> {
-  const c: Record<Tab, number> = { current: 0, cancelling: 0, pastdue: 0, suspended: 0, past: 0 };
+  const c: Record<Tab, number> = { current: 0, cancelling: 0, pastdue: 0, retriesended: 0, suspended: 0, past: 0 };
   for (const r of rows) for (const t of TABS) if (inTab(r, t.tab, now)) c[t.tab]++;
   return c;
 }
@@ -309,6 +314,24 @@ export function paidByMembership(p: PaidParts): Map<number, number> {
 }
 
 /* ═══ ONE ROW AS THE TABLE SHOWS IT ═════════════════════════════════════════════════════════════ */
+/* AT RISK ON THE PAST DUE TAB (Ryan, 2026-12-01): what the tab's failed renewals are worth, at plan price
+ * and as Stripe's amount due (tax included). Staff (@playmatchday.com) are left out, as they are of paying.
+ * Plans of $5 or less are the $1 plans: tagged on the row and counted here. */
+export const LOW_PLAN_MAX_DOLLARS = 5;
+export const isLowPlan = (r: Pick<MemberRow, "priceDollars">) => r.priceDollars != null && r.priceDollars <= LOW_PLAN_MAX_DOLLARS;
+export type AtRisk = { members: number; planCents: number; dueCents: number; lowPlan: number; staffLeftOut: number };
+export function atRiskOf(rows: readonly MemberRow[]): AtRisk {
+  const out: AtRisk = { members: 0, planCents: 0, dueCents: 0, lowPlan: 0, staffLeftOut: 0 };
+  for (const r of rows) {
+    if (personTag(r.email) === "Staff") { out.staffLeftOut++; continue; }
+    out.members++;
+    out.planCents += Math.round((r.priceDollars ?? 0) * 100);
+    out.dueCents += r.pastDue?.amountCents ?? 0;
+    if (isLowPlan(r)) out.lowPlan++;
+  }
+  return out;
+}
+
 export type RowView = {
   name: string; tag: PersonTag; chip: Chip; next: NextCell; days: number | null; duration: string;
   listPrice: string | null; paidCents: number | null; hasComment: boolean;
