@@ -23,6 +23,7 @@ import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { envBadge } from "@/lib/matchEnvBadge";
 import { centsFromDollars, dollarsFromCents, priceRefusal, endRefusal } from "@/lib/membershipAdminModel";
 import { strikeControl, strikeReasonLabel, removalEffect, STRIKE_LIMIT } from "@/lib/playerLookupModel";
+import { attemptsLabel, failureReason, stripeLine as stripePastDueLine, type PastDue } from "@/lib/pastDue";
 import {
   TABS, dayCT, dateCT, usd, trimPct, strikesLabel, scheduledEnd, endConfirmCopy, pageList, rangeLabel,
   membersStrikeControl, commentRefusal, planPriceRefusal, strikeFineRefusal, strikeFineTaxLine,
@@ -48,6 +49,8 @@ type ViewRow = {
   strikePoints: number; absentOwed: number; chip: Chip; next: NextCell; days: number | null;
   duration: string; listPrice: string | null; paidCents: number | null; hasComment: boolean;
   tag: PersonTag; custom: boolean;
+  /** MatchDay's own status (the mirror's), before the Stripe correction; the write checks use it. */
+  mirrorStatus?: string; pastDue?: PastDue | null;
 };
 type Settings = {
   city: string; planCents: number | null; taxRatePct: number | null; fineCents: number | null;
@@ -449,7 +452,19 @@ function MemberPanel({ row, canMember, canManage, onClose, onResult }: { row: Vi
             </span>
           </div>
         )}
-        {pastDue && (
+        {row.pastDue ? (
+          /* STRIPE'S FACTS (lib/pastDue): reason, attempts, the next retry or that retries have ended. */
+          <div className="mbr-call bad" data-testid="past-due-callout">
+            <b>{row.pastDue.state === "retrying" ? "Payment failed" : "Payment failed, retries ended"} {dayCT(row.pastDue.failedAt)}{row.canceledAt ? " · was cancelling" : ""}</b>
+            <span>
+              {failureReason(row.pastDue.failureCode)}{row.pastDue.failureCode ? ` (${row.pastDue.failureCode})` : ""}
+              {" · "}{attemptsLabel(row.pastDue.attempts)}
+              {row.pastDue.amountCents != null ? ` · ${usd(row.pastDue.amountCents)} due` : ""}
+              {" · "}{row.pastDue.nextRetryAt ? `Stripe retries ${dayCT(row.pastDue.nextRetryAt)}` : stripePastDueLine(row.pastDue)}
+              {row.phone ? <>{" · "}<a className="mbr-link" href={`tel:${row.phone}`}>{row.phone}</a></> : null}
+            </span>
+          </div>
+        ) : pastDue && (
           <div className="mbr-call bad">
             <b>Payment failed{extras?.stored?.failedAt ? ` ${dayCT(extras.stored.failedAt)}` : ""}</b>
             <span>{extras?.stored?.failedAmountCents != null ? `${usd(extras.stored.failedAmountCents)} due` : "Amount not synced"}{extras?.stored?.nextRetryAt ? ` · Stripe retries ${dayCT(extras.stored.nextRetryAt)}` : " · no retry scheduled"}</span>
@@ -618,7 +633,7 @@ function PriceDialog({ row, current, onClose, onResult }: { row: ViewRow; curren
   const [v, setV] = useState(current != null ? dollarsFromCents(current) : "");
   const [busy, setBusy] = useState(false);
   const cents = centsFromDollars(v);
-  const why = cents == null ? "Enter dollars and cents, like 59.00." : priceRefusal({ id: row.membershipId, statusRaw: row.status, stripeSubscriptionId: null, canceledAt: row.canceledAt, price: current }, cents);
+  const why = cents == null ? "Enter dollars and cents, like 59.00." : priceRefusal({ id: row.membershipId, statusRaw: row.mirrorStatus ?? row.status, stripeSubscriptionId: null, canceledAt: row.canceledAt, price: current }, cents);
   const go = async () => {
     if (why || cents == null) return;
     setBusy(true);
@@ -645,7 +660,7 @@ const END_REASONS = ["Requested by player", "Moving", "Duplicate membership", "P
 function EndDialog({ row, cancelling, end, onClose, onResult }: { row: ViewRow; cancelling: boolean; end: string | null; onClose: () => void; onResult: (r: Result) => void }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const why = endRefusal({ id: row.membershipId, statusRaw: row.status, stripeSubscriptionId: null, canceledAt: row.canceledAt, price: null }, reason);
+  const why = endRefusal({ id: row.membershipId, statusRaw: row.mirrorStatus ?? row.status, stripeSubscriptionId: null, canceledAt: row.canceledAt, price: null }, reason);
   const go = async () => {
     if (why) return;
     setBusy(true);

@@ -181,6 +181,8 @@ function unpaidRow(inv: Stripe.Invoice, at: string, failure: Failure | null): Re
     invoice_id: inv.id,
     customer_id: idOf(inv.customer as string | { id: string } | null),
     subscription_id: idOf(sd.subscription as string | { id: string }),
+    // Expanded by the list and the read-back (0278); a bare id (not expanded) leaves it null.
+    subscription_status: typeof sd.subscription === "object" && sd.subscription ? sd.subscription.status : null,
     md_user_id: intOf(sd.metadata?.userId),
     md_membership_id: intOf(sd.metadata?.userSubscriptionId),
     payment_intent_id: idOf(pay?.payment?.payment_intent as string | { id: string } | null | undefined),
@@ -202,7 +204,8 @@ export async function syncUnpaidInvoices(sb: SupabaseClient, stripe: Stripe, w: 
   const deadline = Date.now() + (opts.budgetMs ?? 200_000);
   const openW: Window = { since: opts.openSince ?? w.since, until: w.until };
   const list = (status: "open" | "uncollectible" | "void", win: Window) => listAll<Stripe.Invoice>((after) => stripe.invoices.list({
-    status, limit: 100, expand: ["data.payments"], created: created(win),
+    // The subscription rides on the same call (0278): Stripe's own past_due / unpaid / canceled, no extra reads.
+    status, limit: 100, expand: ["data.payments", "data.parent.subscription_details.subscription"], created: created(win),
     ...(after ? { starting_after: after } : {}),
   }));
   const open = await list("open", openW);
@@ -257,7 +260,7 @@ export async function syncUnpaidInvoices(sb: SupabaseClient, stripe: Stripe, w: 
     if (Date.now() > deadline) break;
     if (reads > 0) await pause(PI_GAP_MS);
     reads++;
-    const inv = await readWithBackoff(() => stripe.invoices.retrieve(String(r.invoice_id), { expand: ["payments"] }));
+    const inv = await readWithBackoff(() => stripe.invoices.retrieve(String(r.invoice_id), { expand: ["payments", "parent.subscription_details.subscription"] }));
     if (inv.status === "paid") {
       const paid = memberInvoiceRow(inv, at);
       if (paid) await upsert(sb, "stripe_member_invoices", "invoice_id", [paid]);

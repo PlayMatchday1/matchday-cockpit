@@ -46,7 +46,7 @@
     },
     {
       "path": "/api/sync/stripe-people/unpaid",
-      "schedule": "55 * * * *"
+      "schedule": "10,25,40,55 * * * *"
     },
     {
       "path": "/api/sync/stripe-people/sub-ends",

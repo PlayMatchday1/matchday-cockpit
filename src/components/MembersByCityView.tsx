@@ -32,13 +32,26 @@ import { selectAll } from "@/lib/supabasePagination";
 import { PAID_MEMBER_EXCLUDES, PAID_MEMBER_RULE_LABEL, countActiveMembers } from "@/lib/membershipStats";
 import {
   buildMembersByCity, membersByCityCsv, dollars, mixLabel, prettyDate, prettyDateShort, reportDatesFor,
-  type ByCityRow, type SubscriptionRow,
+  type ByCityRow, type SubscriptionRow, type PastDueLite,
 } from "@/lib/membersByCity";
 import { SUBS_SOURCES, subsBlockState, type BlockState, type SubsLogRow } from "@/lib/subsBlockedAlert";
 
-const COLS = "user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at";
+const COLS = "membership_id, user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at";
 
-type Loaded = { rows: (SubscriptionRow & { synced_at?: string | null })[]; pulled: number; expected: number | null };
+type Loaded = { rows: (SubscriptionRow & { synced_at?: string | null })[]; pulled: number; expected: number | null; pastDue: Map<number, PastDueLite> };
+
+/* STRIPE'S FAILED RENEWALS (lib/pastDue, Ryan 2026-12-01), from the server: the browser cannot read the
+ * unpaid-invoice table. A failed read is an ERROR like a failed mirror read, never an empty map, because
+ * an empty map would put every past-due member back into Billing without a word. */
+async function loadPastDueLite(): Promise<Map<number, PastDueLite>> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  const r = await fetch("/api/membership/past-due", { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: "no-store" });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !Array.isArray(j.items)) throw new Error(`past-due read failed: ${j.error ?? `HTTP ${r.status}`}`);
+  return new Map((j.items as { membershipId: number; state: PastDueLite["state"]; stripeStatus: string | null }[])
+    .map((i) => [Number(i.membershipId), { state: i.state, stripeStatus: i.stripeStatus }]));
+}
 
 /** "Aug 31, 2026 · 11:00 UTC" — the sync instant, stated in UTC because that is what it is. */
 const prettyStamp = (iso: string): string => {
@@ -68,13 +81,16 @@ export default function MembersByCityView() {
        * quietly render a smaller Austin. */
       const head = await supabase.from("mdapi_subscriptions").select("user_id", { count: "exact", head: true });
       if (head.error) throw new Error(`count failed: ${head.error.message}`);
-      const rows = await selectAll<SubscriptionRow & { synced_at?: string | null }>(() =>
-        supabase.from("mdapi_subscriptions").select(COLS).order("membership_id"),
-      );
+      const [rows, pastDue] = await Promise.all([
+        selectAll<SubscriptionRow & { synced_at?: string | null }>(() =>
+          supabase.from("mdapi_subscriptions").select(COLS).order("membership_id"),
+        ),
+        loadPastDueLite(),
+      ]);
       if (head.count != null && rows.length !== head.count) {
         throw new Error(`incomplete pull — got ${rows.length} of ${head.count} rows`);
       }
-      setLoaded({ rows, pulled: rows.length, expected: head.count });
+      setLoaded({ rows, pulled: rows.length, expected: head.count, pastDue });
       const log = await supabase.from("fin_sync_log").select("source, started_at, completed_at, error_message")
         .in("source", [...SUBS_SOURCES]).order("started_at", { ascending: false }).limit(400);
       if (log.error) { setBlockedErr(log.error.message); setBlocked(null); }
@@ -104,7 +120,7 @@ export default function MembersByCityView() {
     const stamps = loaded.rows.map((r) => String(r.synced_at ?? "")).filter(Boolean).sort();
     return {
       dates,
-      table: buildMembersByCity(loaded.rows, dates),
+      table: buildMembersByCity(loaded.rows, dates, loaded.pastDue),
       // Home's number, from Home's function, over the same rows at the same instant.
       homeActive: countActiveMembers(loaded.rows, asOf),
       asOfLabel: stamps.length ? prettyStamp(stamps[stamps.length - 1]) : prettyStamp(asOf.toISOString()),
@@ -146,6 +162,15 @@ export default function MembersByCityView() {
       </td>
       {/* SET OFF BY A RULE, as in the mock: it is the one column that is not about this charge. */}
       <td className="mbc-grp" data-col="after">{num(r.cancelledAfter)}</td>
+      {/* STRIPE'S FAILED RENEWALS, set off like the leaver column: not in Total active, not in Billing. */}
+      <td className="mbc-grp mbc-bad" data-col="pastdue">{num(r.pastDue)}</td>
+      <td className="mbc-bad" data-col="atrisk">
+        <span className="mbc-money">
+          {dollars(r.atRiskRenewingCents + r.atRiskCancellingCents)}
+          <small>{dollars(r.atRiskRenewingCents)} renewing · {dollars(r.atRiskCancellingCents)} cancelling</small>
+        </span>
+      </td>
+      <td data-col="ended">{num(r.retriesEnded)}</td>
     </>
   );
 
@@ -205,6 +230,9 @@ export default function MembersByCityView() {
                   <th className="mbc-hl" data-col="paying">Paying members<small>total minus cancelled before</small></th>
                   <th className="mbc-hl" data-col="billing">Billing {prettyDateShort(view.dates.billingYmd)}<small>sum of each member&apos;s price</small></th>
                   <th className="mbc-grp" data-col="after">Cancelled {prettyDateShort(view.dates.cutoffYmd)}+<small>pay {prettyDateShort(view.dates.billingYmd)}, not {prettyDateShort(view.dates.runRateYmd)}</small></th>
+                  <th className="mbc-grp" data-col="pastdue">Past due<small>card failed, Stripe retrying</small></th>
+                  <th data-col="atrisk">At risk<small>their plans, not in billing</small></th>
+                  <th data-col="ended">Retries ended<small>last 45 days, not billed</small></th>
                 </tr>
               </thead>
               <tbody data-testid="mbc-rows">{view.table.rows.map(bodyRow)}</tbody>
@@ -272,6 +300,8 @@ const CSS = `
 .mbc .mbc-grp { border-left: 1px solid #e3e7e1; }
 .mbc-n { font-weight: 700; }
 .mbc-zero { color: #c3cbc6; font-weight: 600; }
+.mbc td.mbc-bad .mbc-n, .mbc td.mbc-bad .mbc-money { color: #b42318; }
+.mbc td.mbc-bad .mbc-zero { color: #c3cbc6; }
 .mbc-money { font-weight: 800; }
 /* THE MIX IS THE ONLY WRAPPING TEXT IN THE TABLE. Bounded and right-aligned so it stacks under its
    own figure rather than widening the column. */

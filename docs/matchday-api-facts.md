@@ -9712,3 +9712,36 @@ backend at `heroku-prod/master` 0e45c51 (local ref, fetched 2026-11-19), and the
   never Stripe. Why those rows weren't flipped to PAST_DUE by the `invoice.payment_failed` webhook: UNKNOWN.
 - **Card changes are only in our `app_request_log`** (`PATCH /subscriptions/:id/payment-methods`, from 2026-11-06 21:21 UTC). No card or
   payment method is stored on any invoice we hold.
+## Past due from Stripe: the Dec 1 2026 renewals (2026-12-01)
+
+**Evidence: read-only reads of `stripe_member_unpaid_invoices` (synced 13:55 UTC), `mdapi_subscriptions`,
+`mdapi_subscription_stripe_end` and `fin_sync_log`; backend `origin/master` 2215fdf7 (production v429) read
+at `apps/api/src/core/stripe/stripe.service.ts`; six `GET /admin/players/{id}` on production, 2.5 s apart.**
+
+- **The backend maps Stripe's status straight through.** `handleInvoiceEvent` (`/stripe/webhook/invoices`) and
+  `handleSubscriptionUpdate` (`/stripe/webhook/subscription/update`) both write
+  `subscription.status.toUpperCase()` (trialing → ACTIVE), so `past_due` → `PAST_DUE` and `unpaid` → `UNPAID`.
+  `handleSubscriptionUpdate` skips a subscription whose metadata has `ignoreStateUpdate: "true"` unless it is
+  cancelled. **Which events Stripe actually sends those endpoints: UNKNOWN** (the local `STRIPE_SECRET_KEY` is
+  empty; read `GET /v1/webhook_endpoints` from a deployed function to settle it).
+- **Clubhouse has no Stripe webhook.** `mdapi_subscriptions.status` is only ever MatchDay's status, read by
+  `lib/mdapiSubscriptionsSync`.
+- **Dec 1 2026: 104 open `subscription_cycle` invoices, 102 with a `next_payment_attempt`** (all attempt 1;
+  retries Dec 1 and Dec 2 Central). Plans total $6,228/mo. Last failure codes: insufficient_funds 64,
+  transaction_not_allowed 11, do_not_honor 11, generic_decline 5, invalid_account 2, try_again_later 2, five
+  others 1 each, 6 none. The mirror held all of them ACTIVE: every subscriptions run since 06:02 UTC aborted on
+  the collapse breaker (another session owns that fix).
+- **The backend no longer had them ACTIVE**, as far as one read can show: `GET /admin/players/{id}` returned
+  `userSubscriptions: []` for 6 of 6 sampled (that read keeps ACTIVE rows only, `users.repository.ts:110-113`).
+  The aborted full walk counted ACTIVE + PAST_DUE 361 and the ACTIVE-only pass 259: 361 − 259 = 102, matching
+  Stripe, but those rows were not written, so **PAST_DUE in the backend is INFERRED, not read.**
+- **`GET /admin/subscriptions?status=PAST_DUE&cityIdentifier=…&email=…&limit=10&page=1` → HTTP 500** (one
+  request, 2026-12-01 ~14:29 UTC; no retry; the next Clubhouse syncs read cleanly). The request sent no
+  `sortColumn`, which the raw query puts in ORDER BY (`subscriptions.repository.ts` `"${sortColumn}"`); that
+  this caused the 500 is UNKNOWN. Do not send `email` anyway: it is pasted into raw SQL.
+- **Clubhouse now takes Past due from Stripe** (`lib/pastDue.ts`): the newest open or uncollectible, attempted,
+  non-signup invoice of the last 45 days, with Stripe's subscription status (0278,
+  `stripe_member_unpaid_invoices.subscription_status`, read on the same `invoices.list` call). The unpaid sync
+  runs every 15 minutes (was hourly). The Members page and Members by City use it; nothing writes the mirror.
+- **Members by City counted 92 of the 102** on 2026-12-01: 3 are $1 plans (under the paying floor) and 7 are
+  `@playmatchday.com` staff memberships.

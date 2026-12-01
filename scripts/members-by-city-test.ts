@@ -351,9 +351,9 @@ console.log("\nTHE PAGE SAYS NOTHING BEYOND THE TABLE, and renders the dates it 
   /* SIX COLUMNS, IN THE MOCK'S ORDER, NAMED NOT COUNTED. A seventh inserted later would shift what
    * every positional assertion reads, so the names and their order are the contract. */
   const cols = [...noComments.matchAll(/<th[^>]*data-col="(\w+)"/g)].map((m) => m[1]);
-  is("the header has the mock's six columns in order", cols, ["total", "before", "paying", "billing", "after"]);
+  is("the header has the mock's six columns in order", cols, ["total", "before", "paying", "billing", "after", "pastdue", "atrisk", "ended"]);
   is("  and the body cells carry the same names in the same order",
-     [...noComments.matchAll(/<td[^>]*data-col="(\w+)"/g)].map((m) => m[1]), ["total", "before", "paying", "billing", "after"]);
+     [...noComments.matchAll(/<td[^>]*data-col="(\w+)"/g)].map((m) => m[1]), ["total", "before", "paying", "billing", "after", "pastdue", "atrisk", "ended"]);
   is("Paying and Billing are the highlighted pair",
      /className="mbc-hl" data-col="paying"/.test(noComments) && /className="mbc-hl" data-col="billing"/.test(noComments), true);
   is("  CONTROL: and nothing else is highlighted",

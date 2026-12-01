@@ -15,6 +15,7 @@
  * match wall clock. They are printed in America/Chicago, never with a fixed offset. */
 
 import { STRIKE_LIMIT } from "./playerLookupModel";
+import { attemptsLabel, failureReason, type PastDue } from "./pastDue";
 
 /* ═══ THE ONE SWITCH ════════════════════════════════════════════════════════════════════════════
  * Two things ship with the same backend deploy (Ryan, 2026-11-13), so they share one constant:
@@ -49,7 +50,11 @@ export type MemberRow = {
   lastName: string | null;
   email: string | null;
   phone: string | null;
-  status: string;             // raw: ACTIVE | ADDED_FROM_ADMIN | CANCELED | PAST_DUE | …
+  status: string;             // ACTIVE | ADDED_FROM_ADMIN | CANCELED | PAST_DUE | … — Stripe-corrected on production (lib/pastDue)
+  /** mdapi_subscriptions.status as synced, before the Stripe correction. Absent on staging. */
+  mirrorStatus?: string;
+  /** Stripe's view of a failed renewal (lib/pastDue), when there is one. */
+  pastDue?: PastDue | null;
   priceDollars: number | null;
   activationDate: string | null;
   canceledAt: string | null;
@@ -105,11 +110,17 @@ export const isComped = (r: Pick<MemberRow, "status">) => up(r.status) === "ADDE
 export const isSuspended = (r: Pick<MemberRow, "status" | "suspendedTo">, now: number) =>
   isCurrent(r) && !!r.suspendedTo && Date.parse(r.suspendedTo) > now;
 
+/** Stripe stopped retrying a renewal (lib/pastDue). Listed on Past due even when Stripe has cancelled
+ *  the membership (then it is in Past too), so a failed payment is never dropped silently (Ryan, 2026-12-01). */
+export const isRetriesEnded = (r: Pick<MemberRow, "pastDue">) => r.pastDue?.state === "retries_ended";
+/** A past-due member who had already cancelled: the failed charge was meant to be their last. */
+export const isPastDueCancelling = (r: Pick<MemberRow, "status" | "canceledAt">) => isPastDue(r) && !!r.canceledAt;
+
 export function inTab(r: MemberRow, tab: Tab, now: number): boolean {
   switch (tab) {
     case "current": return isCurrent(r);
     case "cancelling": return isCancelling(r);
-    case "pastdue": return isPastDue(r);
+    case "pastdue": return isPastDue(r) || isRetriesEnded(r);
     case "suspended": return isSuspended(r, now);
     case "past": return isPast(r);
   }
@@ -124,8 +135,11 @@ export function tabCounts(rows: readonly MemberRow[], now: number): Record<Tab, 
 /** The chip beside a name. One chip, the most urgent state first. */
 export type Chip = { label: string; tone: "warn" | "bad" | "info" | "muted" } | null;
 export function statusChip(r: MemberRow, now: number, planDollars: number | null): Chip {
-  if (isPast(r)) return { label: "Past", tone: "muted" };
-  if (isPastDue(r)) return { label: "Past due", tone: "bad" };
+  if (isPast(r)) return isRetriesEnded(r) ? { label: "Past · retries ended", tone: "bad" } : { label: "Past", tone: "muted" };
+  if (isPastDue(r)) {
+    const base = isRetriesEnded(r) ? "Retries ended" : "Past due";
+    return { label: r.canceledAt ? `${base} · cancelling` : base, tone: "bad" };
+  }
   if (isSuspended(r, now)) return { label: "Suspended", tone: "bad" };
   if (isCancelling(r)) return { label: "Cancelling", tone: "warn" };
   if (isComped(r)) return { label: "Comped", tone: "info" };
@@ -209,9 +223,19 @@ export function nextFirstIso(now: number): string {
  * `at` is the instant the cell names, for sorting; null when it names none. */
 export type NextCell = { main: string; sub: string | null; tone: "plain" | "warn" | "bad" | "muted"; at: string | null };
 export function nextCell(r: MemberRow, s: RowStripe | undefined, now: number, _planCents?: number | null): NextCell {
+  const pd = r.pastDue;
+  // Stripe's own facts first (lib/pastDue): the reason and the attempt count go under the date.
+  const why = pd ? `${attemptsLabel(pd.attempts)} · ${failureReason(pd.failureCode)}${pd.amountCents != null ? ` · ${usd(pd.amountCents)}` : ""}` : null;
   if (isPast(r)) {
     const at = s?.endedAt ?? r.canceledAt;
-    return { main: at ? `Ended ${dayOrDateCT(at, now)}` : "Ended", sub: null, tone: "muted", at: at ?? null };
+    const main = at ? `Ended ${dayOrDateCT(at, now)}` : "Ended";
+    return pd ? { main, sub: `Payment failed, retries ended · ${why}`, tone: "bad", at: at ?? null }
+      : { main, sub: null, tone: "muted", at: at ?? null };
+  }
+  if (pd && isPastDue(r)) {
+    return pd.state === "retrying" && pd.nextRetryAt
+      ? { main: `Retries ${dayCT(pd.nextRetryAt)}`, sub: why, tone: "bad", at: pd.nextRetryAt }
+      : { main: "Payment failed, retries ended", sub: why, tone: "bad", at: null };
   }
   if (isPastDue(r)) {
     const failed = s?.failedAt ? `Failed ${dayCT(s.failedAt)}${s.failedAmountCents != null ? ` · ${usd(s.failedAmountCents)}` : ""}` : "failed charge not synced";
@@ -471,7 +495,11 @@ export const rangeLabel = (page: number, total: number, size = PAGE_SIZE): strin
  *  Cancel date is when the member cancelled (canceledAt), blank if they have not. */
 export const CSV_HEADERS = [
   "Member ID", "Name", "Email", "Tag", "Status", "City", "Phone", "Since", "Duration", "Price",
-  "Next payment", "Paid since start", "Strikes", "Cancel date", "Cancel reason", "Comment",
+  "Next payment", "Paid since start", "Strikes",
+  // Stripe's failed renewal, when there is one (lib/pastDue, Ryan 2026-12-01): so a team can work the list.
+  // Before the cancel columns, which stay last.
+  "Failure reason", "Failure code", "Attempts", "Next retry",
+  "Cancel date", "Cancel reason", "Comment",
 ];
 const cell = (v: unknown): string => {
   const s = v == null ? "" : String(v);
@@ -487,6 +515,8 @@ export function membersCsv(rows: readonly (MemberRow & RowView & { cityName?: st
       r.slug, r.name, r.email, r.tag ?? "", r.chip?.label ?? "", r.cityName ?? r.city, r.phone, dateCT(r.activationDate),
       r.duration, r.listPrice ?? "", [r.next.main, r.next.sub].filter(Boolean).join(" · "),
       r.paidCents != null ? usd(r.paidCents) : "", r.strikePoints,
+      r.pastDue ? failureReason(r.pastDue.failureCode) : "", r.pastDue?.failureCode ?? "", r.pastDue?.attempts ?? "",
+      r.pastDue ? (r.pastDue.nextRetryAt ? dateCT(r.pastDue.nextRetryAt) : "Retries ended") : "",
       r.canceledAt ? dateCT(r.canceledAt) : "", r.cancelReason, r.comment,
     ].map(cell).join(","));
   }

@@ -50,6 +50,7 @@
 import { cityFromAbbr } from "./cityMap";
 import { PAID_MEMBER_EXCLUDES, isPaidExternalMember, memberLikeFromSubscription, parseMemberDate } from "./membershipStats";
 import { BUSINESS_TZ } from "./businessHours";
+import { effectiveStatus, type PastDue } from "./pastDue";
 
 /* THE BILLING DAY. The 6th, as isChurning in membershipStats has always had it — but NOT imported
  * from there, deliberately. That file's `6` is one end of a rolling CHURN window anchored on the
@@ -78,6 +79,7 @@ export const MIX_TIERS_CENTS = [6600, 4900, 3000] as const;
 const CITY_PROBE = "ATX";
 
 export type SubscriptionRow = {
+  membership_id?: number | string | null;
   user_id?: number | string | null;
   status?: string | null;
   price?: number | null;
@@ -124,7 +126,20 @@ export type ByCityRow = {
   cancelledAfter: number;
   /** Always four entries, in MIX_TIERS_CENTS order then "other". Heads sum to `paying`. */
   mix: MixEntry[];
+  /** PAST DUE FROM STRIPE (lib/pastDue, Ryan 2026-12-01): a failed renewal Stripe is still retrying.
+   *  NOT in totalActive and NOT in billingCents until they pay. Paying, external, activated, one per user. */
+  pastDue: number;
+  /** Their plan dollars, split: members who had not cancelled, and members who had (the failed charge
+   *  was meant to be their last). Sum = what is at risk on the retries. */
+  atRiskRenewingCents: number;
+  atRiskCancellingCents: number;
+  /** Stripe stopped retrying (subscription unpaid or cancelled) a renewal in the last 45 days. A count:
+   *  shown so the failure is not dropped silently; none of it is billed. */
+  retriesEnded: number;
 };
+
+/** The Stripe facts this page needs per membership id (lib/pastDue PastDue, or the route's slice of it). */
+export type PastDueLite = Pick<PastDue, "state" | "stripeStatus">;
 
 export type MembersByCityTable = {
   /** The cities, ordered by Billing, high to low. No empty Unassigned row. */
@@ -212,10 +227,10 @@ type Person = { userId: string; code: string; mapped: boolean; priceCents: numbe
  * 2026-09-30, all 395 active rows resolve to 395 distinct users, so the highest-price tie-break
  * never fires today — it is here because "never fires today" is not a guarantee, and a silent
  * second row would land in billing as a second charge. */
-function collapseToPeople(rows: readonly SubscriptionRow[]): Person[] {
+function collapseToPeople(rows: readonly SubscriptionRow[], keep: (r: SubscriptionRow) => boolean = (r) => String(r.status ?? "") === "ACTIVE"): Person[] {
   const byUser = new Map<string, Person>();
   for (const r of rows) {
-    if (String(r.status ?? "") !== "ACTIVE") continue;
+    if (!keep(r)) continue;
     const code = String(r.city_identifier ?? "").trim();
     const mapped = cityFromAbbr(code) != null;
     const m =
@@ -251,10 +266,17 @@ function buildMix(people: readonly Person[]): { mix: MixEntry[]; billingCents: n
   return { mix: all, billingCents: all.reduce((s, e) => s + e.cents, 0) };
 }
 
-function makeRow(code: string, people: readonly Person[], cutoffYmd: string): ByCityRow {
+type Failed = { pastDue: readonly Person[]; ended: readonly Person[] };
+const NO_FAILED: Failed = { pastDue: [], ended: [] };
+function makeRow(code: string, people: readonly Person[], cutoffYmd: string, failed: Failed = NO_FAILED): ByCityRow {
   const paying = people.filter((p) => !isCancelledBefore(p.canceledAt, cutoffYmd));
   const { mix, billingCents } = buildMix(paying);
+  const sum = (ps: readonly Person[]) => ps.reduce((s, p) => s + p.priceCents, 0);
   return {
+    pastDue: failed.pastDue.length,
+    atRiskRenewingCents: sum(failed.pastDue.filter((p) => !p.canceledAt)),
+    atRiskCancellingCents: sum(failed.pastDue.filter((p) => !!p.canceledAt)),
+    retriesEnded: failed.ended.length,
     code,
     city: code === "TOTAL" ? null : cityFromAbbr(code),
     totalActive: people.length,
@@ -266,19 +288,39 @@ function makeRow(code: string, people: readonly Person[], cutoffYmd: string): By
   };
 }
 
+/* STRIPE CORRECTS THE STATUS FIRST (lib/pastDue, Ryan 2026-12-01). A membership Stripe has past_due is
+ * not ACTIVE here, whatever the mirror says, so it leaves Total active and Billing and is counted in Past
+ * due; one Stripe stopped retrying is counted in Retries ended. Without `pastDue` (or for an id it does
+ * not carry) the mirror's status stands, exactly as before. A person is in at most one of the three. */
 export function buildMembersByCity(
   rows: readonly SubscriptionRow[],
   dates: ReportDates,
+  pastDue: ReadonlyMap<number, PastDueLite> = new Map(),
 ): MembersByCityTable {
-  const people = collapseToPeople(rows);
+  const pdOf = (r: SubscriptionRow) => (r.membership_id == null ? undefined : pastDue.get(Number(r.membership_id)));
+  const corrected = rows.map((r) => {
+    const pd = pdOf(r);
+    return pd ? { ...r, status: effectiveStatus(r.status, pd as PastDue) } : r;
+  });
+  const people = collapseToPeople(corrected);
+  const activeUsers = new Set(people.map((p) => p.userId));
+  const failedPeople = (state: PastDueLite["state"]) => collapseToPeople(rows, (r) => pdOf(r)?.state === state)
+    .filter((p) => p.mapped && !activeUsers.has(p.userId));
+  const pastDuePeople = failedPeople("retrying");
+  const pastDueUsers = new Set(pastDuePeople.map((p) => p.userId));
+  const endedPeople = failedPeople("retries_ended").filter((p) => !pastDueUsers.has(p.userId));
   const cities = people.filter((p) => p.mapped);
   const unmapped = people.filter((p) => !p.mapped);
 
   const byCode = new Map<string, Person[]>();
   for (const p of cities) byCode.set(p.code, [...(byCode.get(p.code) ?? []), p]);
+  for (const p of [...pastDuePeople, ...endedPeople]) if (!byCode.has(p.code)) byCode.set(p.code, []);
+  const failedIn = (code: string): Failed => ({
+    pastDue: pastDuePeople.filter((p) => p.code === code), ended: endedPeople.filter((p) => p.code === code),
+  });
 
   const out = [...byCode.entries()]
-    .map(([code, ps]) => makeRow(code, ps, dates.cutoffYmd))
+    .map(([code, ps]) => makeRow(code, ps, dates.cutoffYmd, failedIn(code)))
     // BY BILLING, HIGH TO LOW — the column the report is for. Code breaks a tie, so the order is
     // total rather than dependent on Map insertion.
     .sort((a, b) => b.billingCents - a.billingCents || a.code.localeCompare(b.code));
@@ -290,7 +332,7 @@ export function buildMembersByCity(
 
   return {
     rows: out,
-    total: { ...makeRow("TOTAL", cities, dates.cutoffYmd), city: null },
+    total: { ...makeRow("TOTAL", cities, dates.cutoffYmd, { pastDue: pastDuePeople, ended: endedPeople }), city: null },
     unassigned: {
       members: unassignedPaying.length,
       cents: unassignedPaying.reduce((s, p) => s + p.priceCents, 0),
@@ -350,6 +392,7 @@ export function membersByCityCsv(
     `Cancelled ${dates.cutoffYmd}+`,
     ...MIX_TIERS_CENTS.map((c) => `Heads ${tierLabel(c)}`),
     "Heads other", "Other dollars",
+    "Past due", "At risk renewing", "At risk cancelling", "Retries ended",
   ];
   const cell = (s: string | number) => {
     const v = String(s);
@@ -362,6 +405,7 @@ export function membersByCityCsv(
     ...MIX_TIERS_CENTS.map((c) => r.mix.find((e) => e.tier === c)?.heads ?? 0),
     r.mix.find((e) => e.tier === "other")?.heads ?? 0,
     ((r.mix.find((e) => e.tier === "other")?.cents ?? 0) / 100).toFixed(2),
+    r.pastDue, (r.atRiskRenewingCents / 100).toFixed(2), (r.atRiskCancellingCents / 100).toFixed(2), r.retriesEnded,
   ].map(cell).join(",");
 
   return [
