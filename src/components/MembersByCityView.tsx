@@ -29,7 +29,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { selectAll } from "@/lib/supabasePagination";
-import { PAID_MEMBER_EXCLUDES, PAID_MEMBER_RULE_LABEL, countActiveMembers } from "@/lib/membershipStats";
+import { PAID_MEMBER_EXCLUDES, PAID_MEMBER_RULE_LABEL, countActiveMembers, isPaidMemberSubscription } from "@/lib/membershipStats";
 import {
   buildMembersByCity, membersByCityCsv, dollars, mixLabel, prettyDate, prettyDateShort, reportDatesFor,
   type ByCityRow, type SubscriptionRow, type PastDueLite,
@@ -38,11 +38,22 @@ import { SUBS_SOURCES, subsSyncProblem, type SyncProblem, type SubsLogRow } from
 
 const COLS = "membership_id, user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at";
 
-type Loaded = { rows: (SubscriptionRow & { synced_at?: string | null })[]; pulled: number; expected: number | null; pastDue: Map<number, PastDueLite> };
+type Loaded = { rows: (SubscriptionRow & { synced_at?: string | null })[]; pulled: number; expected: number | null; pastDue: Map<number, PastDueLite>; endedPending: number };
 
 /* STRIPE'S FAILED RENEWALS (lib/pastDue, Ryan 2026-12-01), from the server: the browser cannot read the
  * unpaid-invoice table. A failed read is an ERROR like a failed mirror read, never an empty map, because
  * an empty map would put every past-due member back into Billing without a word. */
+/* THE PAST-END-DATE GUARD (lib/endedGuard, Ryan 2026-12-01): a membership whose Stripe end date has passed is
+ * not active here, whatever the mirror says. Read from the server like past due; a failed read is an ERROR. */
+async function loadEndedLite(): Promise<Map<number, string>> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  const r = await fetch("/api/membership/ended", { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: "no-store" });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !Array.isArray(j.items)) throw new Error(`end-date read failed: ${j.error ?? `HTTP ${r.status}`}`);
+  return new Map((j.items as { membershipId: number; endedAt: string }[]).map((i) => [Number(i.membershipId), i.endedAt]));
+}
+
 async function loadPastDueLite(): Promise<Map<number, PastDueLite>> {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
@@ -81,16 +92,25 @@ export default function MembersByCityView() {
        * quietly render a smaller Austin. */
       const head = await supabase.from("mdapi_subscriptions").select("user_id", { count: "exact", head: true });
       if (head.error) throw new Error(`count failed: ${head.error.message}`);
-      const [rows, pastDue] = await Promise.all([
+      const [mirrorRows, pastDue, ended] = await Promise.all([
         selectAll<SubscriptionRow & { synced_at?: string | null }>(() =>
           supabase.from("mdapi_subscriptions").select(COLS).order("membership_id"),
         ),
         loadPastDueLite(),
+        loadEndedLite(),
       ]);
-      if (head.count != null && rows.length !== head.count) {
+      // Ended at Stripe: CANCELED for every count on this page; endedPending counts the rows the mirror still holds as not ended.
+      let endedPending = 0;
+      const rows = mirrorRows.map((r) => {
+        const end = r.membership_id == null ? undefined : ended.get(Number(r.membership_id));
+        if (!end) return r;
+        if ((r.status ?? "").toUpperCase() !== "CANCELED" && isPaidMemberSubscription(r)) endedPending++;
+        return { ...r, status: "CANCELED" };
+      });
+      if (head.count != null && mirrorRows.length !== head.count) {
         throw new Error(`incomplete pull — got ${rows.length} of ${head.count} rows`);
       }
-      setLoaded({ rows, pulled: rows.length, expected: head.count, pastDue });
+      setLoaded({ rows, pulled: rows.length, expected: head.count, pastDue, endedPending });
       const log = await supabase.from("fin_sync_log").select("source, started_at, completed_at, error_message")
         .in("source", [...SUBS_SOURCES]).order("started_at", { ascending: false }).limit(400);
       if (log.error) { setBlockedErr(log.error.message); setBlocked(null); }
@@ -202,6 +222,11 @@ export default function MembersByCityView() {
               <span className="mbc-blocked-src">{b.source === "mdapi-subscriptions" ? "Full sync (nightly or Sync now)" : "15-minute sync"}{b.kind === "blocked" ? `, ${b.runs} run${b.runs === 1 ? "" : "s"} refused` : ""}</span>
             </div>
           ))}
+          {loaded && loaded.endedPending > 0 ? (
+            <div className="mbc-pending" data-testid="mbc-ended-pending">
+              <b>{loaded.endedPending.toLocaleString("en-US")} paying members ended, sync pending:</b> Stripe&apos;s end date has passed, so they are out of every count here; the membership copy still says active.
+            </div>
+          ) : null}
           {blockedErr ? <div className="mbc-blocked" role="alert" data-testid="mbc-blocked-unknown"><b>Sync status unknown:</b> {blockedErr}</div> : null}
           {/* NO WINDOW PILL AND NO PICKER. Both were removed deliberately: every column's base is
               status ACTIVE TODAY, which is not an as-of quantity, so an earlier cutoff cannot be
@@ -313,6 +338,7 @@ const CSS = `
 .mbc-foot b { color: #44564c; }
 .mbc-state { color: #6e8076; padding: 24px 0; }
 .mbc-blocked { background: #fdece8; border-bottom: 1px solid #f3c4b8; color: #8c2c14; padding: 10px 15px; font-size: 13px; }
+.mbc-pending { background: #f6f4ec; border-bottom: 1px solid #e3e7e1; color: #5d6b63; padding: 8px 15px; font-size: 13px; }
 .mbc-blocked-src { display: block; margin-top: 2px; font-size: 12px; color: #a65a45; }
 .mbc-err { background: #fdece8; border: 1px solid #f3c4b8; color: #8c2c14; border-radius: 9px; padding: 12px 15px; font-size: 13px; }
 @media (max-width: 900px) {

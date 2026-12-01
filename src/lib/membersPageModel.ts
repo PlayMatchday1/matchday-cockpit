@@ -55,6 +55,10 @@ export type MemberRow = {
   mirrorStatus?: string;
   /** Stripe's view of a failed renewal (lib/pastDue), when there is one. */
   pastDue?: PastDue | null;
+  /** The past-end-date guard (lib/endedGuard): Stripe's end has passed, so the row is CANCELED here
+   *  while the mirror still says otherwise. `endedAt` is that end. */
+  endedPending?: boolean;
+  endedAt?: string | null;
   priceDollars: number | null;
   activationDate: string | null;
   canceledAt: string | null;
@@ -135,7 +139,8 @@ export function tabCounts(rows: readonly MemberRow[], now: number): Record<Tab, 
 /** The chip beside a name. One chip, the most urgent state first. */
 export type Chip = { label: string; tone: "warn" | "bad" | "info" | "muted" } | null;
 export function statusChip(r: MemberRow, now: number, planDollars: number | null): Chip {
-  if (isPast(r)) return isRetriesEnded(r) ? { label: "Past · retries ended", tone: "bad" } : { label: "Past", tone: "muted" };
+  if (isPast(r)) return isRetriesEnded(r) ? { label: "Past · retries ended", tone: "bad" }
+    : r.endedPending ? { label: "Ended, sync pending", tone: "muted" } : { label: "Past", tone: "muted" };
   if (isPastDue(r)) {
     const base = isRetriesEnded(r) ? "Retries ended" : "Past due";
     return { label: r.canceledAt ? `${base} · cancelling` : base, tone: "bad" };
@@ -227,7 +232,7 @@ export function nextCell(r: MemberRow, s: RowStripe | undefined, now: number, _p
   // Stripe's own facts first (lib/pastDue): the reason and the attempt count go under the date.
   const why = pd ? `${attemptsLabel(pd.attempts)} · ${failureReason(pd.failureCode)}${pd.amountCents != null ? ` · ${usd(pd.amountCents)}` : ""}` : null;
   if (isPast(r)) {
-    const at = s?.endedAt ?? r.canceledAt;
+    const at = s?.endedAt ?? r.endedAt ?? r.canceledAt;
     const main = at ? `Ended ${dayOrDateCT(at, now)}` : "Ended";
     return pd ? { main, sub: `Payment failed, retries ended · ${why}`, tone: "bad", at: at ?? null }
       : { main, sub: null, tone: "muted", at: at ?? null };
@@ -261,7 +266,7 @@ export function nextCell(r: MemberRow, s: RowStripe | undefined, now: number, _p
 export function durationDays(r: MemberRow, s: RowStripe | undefined, now: number): number | null {
   const start = r.activationDate ? Date.parse(r.activationDate) : NaN;
   if (Number.isNaN(start)) return null;
-  const endIso = isPast(r) ? (s?.endedAt ?? r.canceledAt) : null;
+  const endIso = isPast(r) ? (s?.endedAt ?? r.endedAt ?? r.canceledAt) : null;
   const end = endIso && !Number.isNaN(Date.parse(endIso)) ? Date.parse(endIso) : now;
   return Math.max(0, Math.floor((end - start) / 86_400_000));
 }

@@ -21,6 +21,7 @@ import { getStripe } from "./stripePayments";
 import { paidByMembership, type MemberRow, type RowStripe } from "./membersPageModel";
 import { effectiveStatus } from "./pastDue";
 import { loadPastDue } from "./pastDueData";
+import { endGuardedStatus, loadPastEnds } from "./endedGuard";
 
 const num = (v: unknown): number | null => { const n = Number(v); return v != null && v !== "" && Number.isFinite(n) ? n : null; };
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
@@ -68,15 +69,21 @@ export async function loadMemberRows(env: MatchdayEnv, sb: SupabaseClient, fresh
   if (!fresh && hit && Date.now() - hit.at < CACHE_MS) return { rows: hit.rows, syncedAt: hit.syncedAt, source: env === "production" ? "mirror" : "staging-api" };
   let rows: MemberRow[]; let syncedAt: string | null = null;
   if (env === "production") {
-    const [raw, pd] = await Promise.all([
+    const [raw, pd, ends] = await Promise.all([
       selectAll<MirrorRow>(() => sb.from("mdapi_subscriptions").select(MIRROR_COLS).order("membership_id")),
       loadPastDue(sb, fresh),
+      loadPastEnds(sb),
     ]);
     // STRIPE CORRECTS THE STATUS (lib/pastDue, Ryan 2026-12-01): a failed renewal is Past due within the
     // unpaid sync's 15 minutes, whatever the mirror last read from MatchDay. The mirror's own value is kept.
     rows = raw.map(rowFromMirror).map((r) => {
       const p = pd.map.get(r.membershipId) ?? null;
-      return p ? { ...r, mirrorStatus: r.status, status: effectiveStatus(r.status, p), pastDue: p } : { ...r, mirrorStatus: r.status };
+      const corrected = p ? { ...r, mirrorStatus: r.status, status: effectiveStatus(r.status, p), pastDue: p } : { ...r, mirrorStatus: r.status };
+      // THE PAST-END-DATE GUARD (lib/endedGuard, Ryan 2026-12-01): an end date that has passed is Past, out of
+      // Cancelling and out of "paying this month", whatever the mirror says; tagged when the mirror disagrees.
+      const end = ends.get(r.membershipId) ?? null;
+      const g = endGuardedStatus(corrected.status, end);
+      return end ? { ...corrected, status: g.status, endedPending: g.endedPending, endedAt: end } : corrected;
     });
     for (const r of raw) if (r.synced_at && (!syncedAt || r.synced_at > syncedAt)) syncedAt = r.synced_at;
   } else {
