@@ -168,10 +168,11 @@ export async function syncMemberInvoices(sb: SupabaseClient, stripe: Stripe, w: 
 const PI_GAP_MS = 250;
 const PI_BUDGET = 150;
 const RECONCILE_BUDGET = 100;
+const SUB_BUDGET = 150;
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type Failure = { code: string | null; message: string | null };
 
-function unpaidRow(inv: Stripe.Invoice, at: string, failure: Failure | null): Record<string, unknown> | null {
+function unpaidRow(inv: Stripe.Invoice, at: string, failure: Failure | null, subStatus?: string | null): Record<string, unknown> | null {
   const sd = inv.parent?.subscription_details;
   if (!sd) return null;
   if (inv.status !== "open" && inv.status !== "uncollectible" && inv.status !== "void") return null;
@@ -181,8 +182,9 @@ function unpaidRow(inv: Stripe.Invoice, at: string, failure: Failure | null): Re
     invoice_id: inv.id,
     customer_id: idOf(inv.customer as string | { id: string } | null),
     subscription_id: idOf(sd.subscription as string | { id: string }),
-    // Expanded by the list and the read-back (0278); a bare id (not expanded) leaves it null.
-    subscription_status: typeof sd.subscription === "object" && sd.subscription ? sd.subscription.status : null,
+    // Stripe's subscription status (0278): passed in by the sync, or read off an expanded single invoice.
+    subscription_status: subStatus !== undefined ? subStatus
+      : typeof sd.subscription === "object" && sd.subscription ? sd.subscription.status : null,
     md_user_id: intOf(sd.metadata?.userId),
     md_membership_id: intOf(sd.metadata?.userSubscriptionId),
     payment_intent_id: idOf(pay?.payment?.payment_intent as string | { id: string } | null | undefined),
@@ -204,8 +206,9 @@ export async function syncUnpaidInvoices(sb: SupabaseClient, stripe: Stripe, w: 
   const deadline = Date.now() + (opts.budgetMs ?? 200_000);
   const openW: Window = { since: opts.openSince ?? w.since, until: w.until };
   const list = (status: "open" | "uncollectible" | "void", win: Window) => listAll<Stripe.Invoice>((after) => stripe.invoices.list({
-    // The subscription rides on the same call (0278): Stripe's own past_due / unpaid / canceled, no extra reads.
-    status, limit: 100, expand: ["data.payments", "data.parent.subscription_details.subscription"], created: created(win),
+    // NOT the subscription: Stripe refuses data.parent.subscription_details.subscription on a LIST (2026-12-01 15:10
+    // UTC run failed on it). Statuses are read below instead.
+    status, limit: 100, expand: ["data.payments"], created: created(win),
     ...(after ? { starting_after: after } : {}),
   }));
   const open = await list("open", openW);
@@ -213,10 +216,10 @@ export async function syncUnpaidInvoices(sb: SupabaseClient, stripe: Stripe, w: 
     .filter((inv) => inv.parent?.subscription_details);
   const ids = listed.map((i) => i.id);
 
-  // What we hold already: failure fields to keep, and attempt counts to compare.
-  const held = new Map<string, { attempt_count: number | null; last_failure_code: string | null; last_failure_message: string | null }>();
+  // What we hold already: failure fields to keep, attempt counts to compare, the subscription status we last read.
+  const held = new Map<string, { attempt_count: number | null; last_failure_code: string | null; last_failure_message: string | null; subscription_status: string | null }>();
   for (let i = 0; i < ids.length; i += 200) {
-    const { data, error } = await sb.from("stripe_member_unpaid_invoices").select("invoice_id,attempt_count,last_failure_code,last_failure_message").in("invoice_id", ids.slice(i, i + 200));
+    const { data, error } = await sb.from("stripe_member_unpaid_invoices").select("invoice_id,attempt_count,last_failure_code,last_failure_message,subscription_status").in("invoice_id", ids.slice(i, i + 200));
     if (error) throw new Error(`stripe_member_unpaid_invoices read failed: ${error.message}`);
     for (const r of data ?? []) held.set(String(r.invoice_id), r as never);
   }
@@ -226,8 +229,42 @@ export async function syncUnpaidInvoices(sb: SupabaseClient, stripe: Stripe, w: 
     const b = held.get(inv.id);
     return b ? { code: b.last_failure_code, message: b.last_failure_message } : null;
   };
-  const rows = listed.map((inv) => unpaidRow(inv, at, keep(inv))).filter((r): r is Record<string, unknown> => r != null);
+  /* STRIPE'S SUBSCRIPTION STATUS (0278, lib/pastDue). Two lists name every past_due and every unpaid subscription
+   * (a few pages). A subscription on a listed invoice that is in neither is read on its own, paced, budgeted and
+   * deadlined like the payment-intent reads, unless we already hold it as canceled (final). One not read this run
+   * keeps the status we held. */
+  const subOf = (inv: Stripe.Invoice) => idOf(inv.parent?.subscription_details?.subscription as string | { id: string } | null | undefined);
+  const subStatus = new Map<string, string>();
+  // A failed status read must not stop the rows landing: they are written with what we held, then the run fails.
+  let statusError: string | null = null;
+  try {
+    for (const st of ["past_due", "unpaid"] as const) {
+      for (const sub of await listAll<Stripe.Subscription>((after) => stripe.subscriptions.list({ status: st, limit: 100, ...(after ? { starting_after: after } : {}) }))) subStatus.set(sub.id, sub.status);
+    }
+    let subReads = 0;
+    for (const inv of listed) {
+      const sid = subOf(inv);
+      if (!sid || subStatus.has(sid)) continue;
+      const before = held.get(inv.id)?.subscription_status ?? null;
+      if (before === "canceled") { subStatus.set(sid, before); continue; }
+      if (subReads >= SUB_BUDGET || Date.now() > deadline) continue;
+      if (subReads > 0) await pause(PI_GAP_MS);
+      subReads++;
+      const sub = await readWithBackoff(() => stripe.subscriptions.retrieve(sid));
+      subStatus.set(sid, sub.status);
+    }
+  } catch (e) {
+    subStatus.clear();
+    statusError = e instanceof Error ? e.message : String(e);
+  }
+  const statusFor = (inv: Stripe.Invoice): string | null => {
+    const sid = subOf(inv);
+    return (sid ? subStatus.get(sid) : undefined) ?? held.get(inv.id)?.subscription_status ?? null;
+  };
+
+  const rows = listed.map((inv) => unpaidRow(inv, at, keep(inv), statusFor(inv))).filter((r): r is Record<string, unknown> => r != null);
   await upsert(sb, "stripe_member_unpaid_invoices", "invoice_id", rows);
+  if (statusError) throw new Error(`unpaid invoices: ${rows.length} rows written with the statuses held; reading Stripe subscription statuses failed: ${statusError}`);
 
   // 2. The last failure for attempted invoices whose attempt count moved, paced, budgeted, deadlined.
   let piReads = 0;
@@ -243,7 +280,7 @@ export async function syncUnpaidInvoices(sb: SupabaseClient, stripe: Stripe, w: 
     const intent = await readWithBackoff(() => stripe.paymentIntents.retrieve(pi));
     const e = intent.last_payment_error;
     if (!e) continue;
-    const row = unpaidRow(inv, at, { code: (e.decline_code ?? e.code ?? null) as string | null, message: e.message ? e.message.slice(0, 200) : null });
+    const row = unpaidRow(inv, at, { code: (e.decline_code ?? e.code ?? null) as string | null, message: e.message ? e.message.slice(0, 200) : null }, statusFor(inv));
     if (row) updated.push(row);
     if (updated.length >= 25) await upsert(sb, "stripe_member_unpaid_invoices", "invoice_id", updated.splice(0));
   }
