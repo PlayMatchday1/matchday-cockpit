@@ -12,6 +12,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendAppPush } from "./appPush";
 import { syncLogWritable, type SourceName } from "./syncLogging";
+import { alertIfSubsBlocked, SUBS_SOURCES } from "./subsBlockedAlert";
 
 /** Every scheduled source. Not watched: stripe-txn-backfill (a one-off walk) and
  *  mdapi-users-lens-snapshot (its nightly rebuild was removed on purpose). */
@@ -90,5 +91,8 @@ export async function runSyncWatchdog(sb: SupabaseClient, now = new Date()) {
       }
     }
   }
-  return { markedCutOff, stale, alert };
+  // BLOCKED SUBSCRIPTIONS SYNCS (2026-12-01): the backstop to the job routes' own alert; deduped per day.
+  const blocked: Record<string, unknown> = {};
+  for (const src of SUBS_SOURCES) blocked[src] = await alertIfSubsBlocked(sb, src, now);
+  return { markedCutOff, stale, alert, blocked };
 }

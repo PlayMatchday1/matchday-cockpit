@@ -34,6 +34,7 @@ import {
   buildMembersByCity, membersByCityCsv, dollars, mixLabel, prettyDate, prettyDateShort, reportDatesFor,
   type ByCityRow, type SubscriptionRow,
 } from "@/lib/membersByCity";
+import { SUBS_SOURCES, subsBlockState, type BlockState, type SubsLogRow } from "@/lib/subsBlockedAlert";
 
 const COLS = "user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at";
 
@@ -51,6 +52,11 @@ export default function MembersByCityView() {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /* SYNC BLOCKED (2026-12-01). While the safety check refuses the subscriptions sync, the table is
+   * frozen at the As of stamp and the page says so: "Sync blocked since [time]: [reason]". A failed
+   * read of the log says that too, rather than nothing. */
+  const [blocked, setBlocked] = useState<BlockState[] | null>(null);
+  const [blockedErr, setBlockedErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
@@ -69,6 +75,13 @@ export default function MembersByCityView() {
         throw new Error(`incomplete pull — got ${rows.length} of ${head.count} rows`);
       }
       setLoaded({ rows, pulled: rows.length, expected: head.count });
+      const log = await supabase.from("fin_sync_log").select("source, started_at, completed_at, error_message")
+        .in("source", [...SUBS_SOURCES]).order("started_at", { ascending: false }).limit(400);
+      if (log.error) { setBlockedErr(log.error.message); setBlocked(null); }
+      else {
+        setBlockedErr(null);
+        setBlocked(SUBS_SOURCES.map((s) => subsBlockState((log.data ?? []) as SubsLogRow[], s)).filter((b): b is BlockState => b != null));
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
       setLoaded(null);
@@ -158,6 +171,13 @@ export default function MembersByCityView() {
         <div className="mbc-state">Loading…</div>
       ) : view ? (
         <div className="mbc-card">
+          {(blocked ?? []).map((b) => (
+            <div key={b.source} className="mbc-blocked" role="alert" data-testid="mbc-blocked" data-source={b.source}>
+              <b>Sync blocked since {prettyStamp(b.since)}:</b> {b.reason}
+              <span className="mbc-blocked-src">{b.source === "mdapi-subscriptions" ? "Nightly sync" : "15-minute sync"}, {b.runs} run{b.runs === 1 ? "" : "s"} refused</span>
+            </div>
+          ))}
+          {blockedErr ? <div className="mbc-blocked" role="alert" data-testid="mbc-blocked-unknown"><b>Sync status unknown:</b> {blockedErr}</div> : null}
           {/* NO WINDOW PILL AND NO PICKER. Both were removed deliberately: every column's base is
               status ACTIVE TODAY, which is not an as-of quantity, so an earlier cutoff cannot be
               reproduced from this data and a control offering one would render a confident,
@@ -262,6 +282,8 @@ const CSS = `
 .mbc-foot { display: flex; gap: 24px; flex-wrap: wrap; padding: 12px 20px 16px; border-top: 1px solid #e3e7e1; color: #7a8a81; font-size: 13px; }
 .mbc-foot b { color: #44564c; }
 .mbc-state { color: #6e8076; padding: 24px 0; }
+.mbc-blocked { background: #fdece8; border-bottom: 1px solid #f3c4b8; color: #8c2c14; padding: 10px 15px; font-size: 13px; }
+.mbc-blocked-src { display: block; margin-top: 2px; font-size: 12px; color: #a65a45; }
 .mbc-err { background: #fdece8; border: 1px solid #f3c4b8; color: #8c2c14; border-radius: 9px; padding: 12px 15px; font-size: 13px; }
 @media (max-width: 900px) {
   .mbc { padding: 16px 12px 60px; }

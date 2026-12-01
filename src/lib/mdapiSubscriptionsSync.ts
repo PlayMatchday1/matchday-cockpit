@@ -71,11 +71,12 @@
 //      are recorded in `activeIds`; later non-ACTIVE loops may not
 //      overwrite them. Real cancellations are never returned by the
 //      strict ACTIVE filter, so they're unaffected.
-//   2. Collapse circuit breaker: before any write, abort if this run
-//      would drop the live ACTIVE count >20% vs the table's current
-//      value. Turns a silent mass-flip into a loud, non-2xx cron
-//      failure that preserves the prior good data. Does not block
-//      recovery (heal runs move the count UP).
+//   2. The safety check (lib/subsBreaker.ts, reworked 2026-12-01): before
+//      any write, refuse a run whose member count falls more than 20%
+//      below what is expected once Stripe's known ends (and, for the
+//      15-minute pass, known payment failures) are taken out. Turns a
+//      silent mass-flip into a loud, non-2xx cron failure that preserves
+//      the prior good data. Does not block recovery (heal runs go UP).
 //
 // === Other endpoint quirks (from probe, May 2026) ===
 //   - totalItems is broken (returns 0 even with 100 rows). Termination
@@ -92,6 +93,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getPacedClient, MatchdayApiError } from "./matchdayApi";
 import { withLogPatch } from "./syncLogging";
+import { breakerVerdict, loadBreakerInput } from "./subsBreaker";
 
 const PAGE_LIMIT = 100;
 const UPSERT_BATCH = 500;
@@ -399,39 +401,17 @@ export async function syncMdapiSubscriptions(
 
   const dbRows = [...dedupedById.values()];
 
-  // --- 3b. Collapse circuit breaker ---
-  // Mechanism-agnostic backstop that runs BEFORE any write. Basis is
-  // ACTIVE + PAST_DUE (the live member base), NOT ACTIVE alone: the
-  // 1st-of-month billing batch legitimately flips many ACTIVE → PAST_DUE
-  // (cards declining on recharge), which preserves the sum, so it must
-  // NOT trip the breaker. Only a real loss — members leaving to CANCELED
-  // or the sync corrupting — drops the sum. If this run would cut the
-  // member base >20% versus what's already in the table, abort so the
-  // cron records a non-2xx failure and the prior good data + downstream
-  // snapshot are preserved rather than silently overwritten. Does NOT
-  // block recovery: a heal run goes UP, which trips nothing.
-  const COLLAPSE_FLOOR = 0.8;
-  const isMemberBase = (s: string | null) => s === "ACTIVE" || s === "PAST_DUE";
-  const newMemberCount = dbRows.filter((r) => isMemberBase(r.status)).length;
-  const { count: prevMemberRaw, error: countErr } = await supabase
-    .from("mdapi_subscriptions")
-    .select("membership_id", { count: "exact", head: true })
-    .in("status", ["ACTIVE", "PAST_DUE"]);
-  if (countErr) {
-    throw new Error(
-      `mdapi_subscriptions: member-count preflight failed, refusing to upsert blind: ${countErr.message}`,
-    );
-  }
-  const prevMember = prevMemberRaw ?? 0;
-  if (prevMember > 0 && newMemberCount < prevMember * COLLAPSE_FLOOR) {
-    const pctDrop = (((prevMember - newMemberCount) / prevMember) * 100).toFixed(
-      0,
-    );
-    throw new Error(
-      `mdapi_subscriptions: ABORTED upsert — member base (ACTIVE+PAST_DUE) would collapse ${prevMember} → ${newMemberCount} ` +
-        `(${pctDrop}% drop, >20% circuit breaker). Upstream is likely mis-tagging members; refusing to overwrite good data. ` +
-        `Re-run to acknowledge if this is a real drop. (blockedActiveOverwrites this run=${blockedActiveOverwrites})`,
-    );
+  // --- 3b. The safety check (lib/subsBreaker.ts) ---
+  // Runs BEFORE any write. Like with like: the full walk compares its member base (ACTIVE + PAST_DUE)
+  // with the table's, the 15-minute pass (ACTIVE only) compares ACTIVE with ACTIVE. Members Stripe has
+  // already ended, and for the 15-minute pass members Stripe shows as failing, come off the expected
+  // count first; only a drop nothing explains, over 20%, refuses the run (2026-12-01: the old check
+  // refused a real end-of-period drop and stayed stuck, since it compared against a table it never let
+  // change). A refused run writes nothing and its message starts with SYNC_BLOCKED_PREFIX.
+  const inBasis = (s: string | null) => (current ? s === "ACTIVE" : s === "ACTIVE" || s === "PAST_DUE");
+  const breaker = breakerVerdict(await loadBreakerInput(supabase, current ? "current" : "full", dbRows.filter((r) => inBasis(r.status)).length));
+  if (breaker.blocked) {
+    throw withLogPatch(new Error(`${breaker.message} (blockedActiveOverwrites this run=${blockedActiveOverwrites})`), { api_calls: client.calls });
   }
 
   // --- 4. Upsert in batches ---

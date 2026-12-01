@@ -9694,3 +9694,21 @@ backend at `heroku-prod/master` 0e45c51 (local ref, fetched 2026-11-19), and the
   STAR 2 / 2 / $16 / 2; One Touch 0. Total 124 / 55 / $859 / 3.
 - **Shown on Match Ops > Offers since 65b42f1**: each row "N spots used by N players" and "$X given away · N went on to
   pay"; the results card adds Players who used it (`playersUsed`, `src/lib/offersModel.ts`).
+
+## Membership sync blocked on Dec 1, and failed renewals that stayed ACTIVE (2026-12-01)
+
+- **The old 20% safety check refused every subscriptions run from 2026-12-01 06:02 UTC to the fix.** `fin_sync_log`: the full walk at
+  10:40 saw 455 to 361, and the 15-minute pass saw 455 to 259 (it reads ACTIVE only and compared against ACTIVE plus PAST_DUE). The drop was real:
+  93 base rows cancelled before Nov 6, every one with `mdapi_subscription_stripe_end.stripe_ended_at` on Dec 1 (04:59:59 or 05:59:59 UTC,
+  fetched 09:15 UTC). It compared against a table it never let change, so a re-run could never clear it. Reworked in `src/lib/subsBreaker.ts`:
+  like with like, and Stripe's known ends (plus, for the 15-minute pass, open or uncollectible invoices and Stripe past_due or unpaid) come off first.
+  Dry run on that day's table: full 362 expected against 361, current 258 against 259, both pass; 200 and 150 still block.
+- **The MatchDay API's ACTIVE list drops a membership at Stripe's period end.** The 85 paid rows' `synced_at` stopped between 04:47 and
+  05:47 UTC, just before each one's Stripe end. That is an inference from the 15-minute pass's falling count, not a per-row API read.
+- **November's renewals that never paid stayed ACTIVE in the backend for the month.** 50 members across the seven cities (Nov 1 to 7
+  `stripe_member_unpaid_invoices`, subscription_cycle, 47 with 9 attempts, Stripe then stopped). `members_monthly_snapshots` showed past due at 0 for
+  Oct and 1 for Nov. 12 of them booked 101 free member spots after the failure ($1,145 at list price; `mdapi_match_players`). Booking checks the
+  backend's own row (status ACTIVE and `currentPeriodEnd >= now`, `user-subscriptions.repository.ts:76-87` on heroku-prod/master 0e45c51c),
+  never Stripe. Why those rows weren't flipped to PAST_DUE by the `invoice.payment_failed` webhook: UNKNOWN.
+- **Card changes are only in our `app_request_log`** (`PATCH /subscriptions/:id/payment-methods`, from 2026-11-06 21:21 UTC). No card or
+  payment method is stored on any invoice we hold.

@@ -8,6 +8,7 @@
 import { cronClient, syncJob } from "@/lib/syncJob";
 import { syncMdapiSubscriptions } from "@/lib/mdapiSubscriptionsSync";
 import { inNightPassHour, NIGHT_PASS_SKIP } from "@/lib/nightPass";
+import { alertIfSubsBlocked } from "@/lib/subsBlockedAlert";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,7 +23,9 @@ export async function POST(req: Request) {
   const job = syncJob(c.supabase, "cron", maxDuration * 1000);
   const subs = await job.step("mdapi-subscriptions-current", (sb) => syncMdapiSubscriptions(sb, { mode: "current" }),
     (r) => ({ rows_imported: r.upserted, api_calls: r.apiCalls, run_mode: "current" }));
-  return Response.json({ ok: subs.ok, ms: job.elapsedMs(), results: { subs } }, { status: subs.ok ? 200 : 500 });
+  // A run the safety check refused pushes Ryan (first refusal, then once a day); never throws.
+  const blockedAlert = subs.ok ? null : await alertIfSubsBlocked(c.supabase, "mdapi-subscriptions-current");
+  return Response.json({ ok: subs.ok, ms: job.elapsedMs(), results: { subs }, blockedAlert }, { status: subs.ok ? 200 : 500 });
 }
 
 // Vercel cron issues a GET; POST is the entry point, GET its alias (scripts/cron-verb-test.ts).
