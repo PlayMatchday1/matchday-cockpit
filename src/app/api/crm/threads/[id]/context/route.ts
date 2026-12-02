@@ -398,6 +398,7 @@ async function loadRecentMatches(
     .from("mdapi_match_players")
     .select("match_api_id, is_cancelled, is_absent, created_at")
     .eq("user_id", playerId)
+    .is("deleted_at", null) // a booking the backend deleted is not a match they had (2026-12-02)
     .order("created_at", { ascending: false })
     .limit(REG_WINDOW);
   if (regs.error || !regs.data?.length) return [];
@@ -526,6 +527,7 @@ async function loadUpcomingMatches(
     .from("mdapi_match_players")
     .select("match_api_id, team, player_number, is_cancelled")
     .eq("user_id", playerId)
+    .is("deleted_at", null) // removed upstream: not a spot they hold (2026-12-02)
     .in("match_api_id", matchIds);
   if (regs.error || !regs.data?.length) return [];
 
@@ -581,6 +583,7 @@ async function loadLifetimeCounts(
     .select("match_api_id, is_absent")
     .eq("user_id", playerId)
     .eq("user_is_fake_player", false)
+    .is("deleted_at", null)
     .not("is_cancelled", "is", true);
   if (regs.error) return { played: null, noShow: null };
   const rows = (regs.data ?? []) as { match_api_id: number | null; is_absent: boolean | null }[];

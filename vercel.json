@@ -117,6 +117,10 @@
       "schedule": "32 8 * * *"
     },
     {
+      "path": "/api/sync/matches/hourly",
+      "schedule": "40 0-7,9-10,12-23 * * *"
+    },
+    {
       "path": "/api/sync/reviews/full/1",
       "schedule": "47 8 * * *"
     },

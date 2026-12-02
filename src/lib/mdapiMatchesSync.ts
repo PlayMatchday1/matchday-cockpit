@@ -356,6 +356,22 @@ export function defaultIncrementalWindow(now: Date = new Date()): {
   };
 }
 
+/* THE HOURLY ROSTER PASS (Ryan, 2026-12-02). Every roster from yesterday through a week ahead, read
+ * every hour by /api/sync/matches/hourly (vercel.json). WHY: the "hourly" GitHub Actions run of
+ * /api/sync/matches was being fired 13 to 15 times a day in August, 4 to 6 in September and October,
+ * 3 in late November and once a day on Dec 1 and 2 (GitHub's scheduler, not our code), so a booking
+ * removed at 9 AM was still on Lapsed Spots that night. This window is where staff act on spots, and
+ * at about 8 matches a day it is ~75 roster reads, about 90 s at the paced client's one a second.
+ * Dates are compared as calendar days on the API's wall-clock start_date; a day of slack each side. */
+export const HOURLY_BACK_DAYS = 1;
+export const HOURLY_AHEAD_DAYS = 7;
+export function hourlyRosterWindow(now: Date = new Date()): { fromDate: string; toDate: string } {
+  return {
+    fromDate: ymdUtc(new Date(now.getTime() - HOURLY_BACK_DAYS * 86_400_000)),
+    toDate: ymdUtc(new Date(now.getTime() + HOURLY_AHEAD_DAYS * 86_400_000)),
+  };
+}
+
 export type MdapiMatchesSyncResult = {
   matchesFetched: number; // pre-upsert; matches the API list response
   matchesUpserted: number;
@@ -370,9 +386,8 @@ export type MdapiMatchesSyncResult = {
   // affected match's player roster stays stale (or empty on first
   // backfill) until a re-run.
   perMatchErrors: Record<string, string>;
-  // Rows tombstoned (deleted_at set) this run because they went unseen
-  // upstream for >=2 consecutive runs. 0 unless a bounded incremental
-  // window ran and the sanity guards passed.
+  // Rows tombstoned (deleted_at set) this run: match rows unseen for >=2 runs of a bounded window, plus
+  // player rows of every roster this run read that the API no longer returned (removePlayersGone).
   rowsSoftDeleted: number;
   durationMs: number;
   // Dry-run diagnostics (only meaningful when opts.dryRun) — nothing written.
@@ -548,6 +563,9 @@ export async function syncMdapiMatches(
   // The matches whose roster THIS run read and got an array back for. The player tombstone may only
   // judge these: a roster nobody asked for is not an empty roster.
   const readRosterIds = new Set<number>();
+  // Every user-match id each of those rosters returned, written or not (a row without a numeric userId
+  // is not written, but it is not gone either).
+  const returnedIds = new Map<number, number[]>();
   let stopped: Error | null = null;
 
   for (let i = 0; opts.matchesOnly ? false : i < matches.length; i++) {
@@ -575,6 +593,7 @@ export async function syncMdapiMatches(
     rostersRead++;
     if (!Array.isArray(players)) continue;
     readRosterIds.add(match.id);
+    returnedIds.set(match.id, players.map((p) => p.id).filter((id): id is number => typeof id === "number"));
     playersFetched += players.length;
     const mrow = rowById.get(match.id);
     if (mrow) for (const p of players) { const rv = reviewFromRoster(p, mrow, syncedAt); if (rv) reviewRows.push(rv); }
@@ -634,8 +653,17 @@ export async function syncMdapiMatches(
     }
   }
 
-  // A STOPPED RUN writes what it read (above) and then fails: no tombstones, because a roster this
-  // run never asked for must not read as one that came back empty.
+  // === 4c. Bookings gone upstream leave our copy now, roster by roster (removePlayersGone) ===
+  // Runs on a stopped run too, over the rosters it read in full before the stop: each of those is a
+  // complete answer. A roster this run never asked for is not judged.
+  let playersRemoved = 0;
+  if (!opts.dryRun && readRosterIds.size > 0) {
+    const listed = new Map(matchRows.map((r) => [r.api_id, Number(r.player_count ?? 0)]));
+    playersRemoved = await removePlayersGone(supabase, returnedIds, listed, syncedAt).catch((e) => { throw failed(e); });
+  }
+
+  // A STOPPED RUN writes what it read (above) and then fails: no match tombstones, because a match
+  // list this run did not finish must not read as matches that are gone.
   if (stopped) {
     throw failed(new Error(`mdapi_matches stopped after ${rostersRead} rosters, no retry: ${stopped.message}`));
   }
@@ -645,33 +673,13 @@ export async function syncMdapiMatches(
   // (fromDate only) spans an unbounded forward range; tombstoning there
   // could wrongly delete future matches the run didn't page deep enough
   // to reach.
-  let rowsSoftDeleted = 0;
+  let rowsSoftDeleted = playersRemoved;
   if (opts.fromDate && opts.toDate && !opts.dryRun) {
-    rowsSoftDeleted = await tombstoneMissing(supabase, {
+    rowsSoftDeleted += await tombstoneMissing(supabase, {
       fromDate: opts.fromDate,
       toDate: opts.toDate,
       thisRunStartIso: new Date(startedAt).toISOString(),
       thisRunRowCount: matchesUpserted + playersUpserted,
-      mode: opts.mode,
-    });
-    // Same pass for player rows: a registration dropped from a match's
-    // roster upstream is upsert-only here too, so it lingers as a phantom.
-    // Folded into the same rows_soft_deleted counter. Matches whose player
-    // fetch errored this run are excluded so a transient upstream failure
-    // can't tombstone a live roster. ONLY when every roster in the window was read: an hourly run
-    // reads a few, and an unread roster is not an empty one.
-    /* AND NEVER ON A RUN THAT READ NO ROSTERS. matchesOnly (the Veo live counts and resync) skips the
-     * roster loop but still carries a date window, and rosters defaults to "all", so until 2026-11-02
-     * this pass ran over every match in that window and soft-deleted every player row the run never
-     * looked at: 305 rows on 75 matches at 09:47:25 UTC, Nov 2 to Nov 30, the Master Schedule's
-     * live-count window. Restricting to readRosterIds makes that impossible by construction. */
-    if (rosters === "all" && !opts.matchesOnly && readRosterIds.size > 0) rowsSoftDeleted += await tombstonePlayersMissing(supabase, {
-      fromDate: opts.fromDate,
-      toDate: opts.toDate,
-      thisRunStartIso: new Date(startedAt).toISOString(),
-      thisRunRowCount: matchesUpserted + playersUpserted,
-      erroredMatchIds: new Set(Object.keys(perMatchErrors).map(Number)),
-      readRosterIds,
       mode: opts.mode,
     });
   }
@@ -802,109 +810,50 @@ async function tombstoneMissing(
   return n;
 }
 
-// Soft-delete mdapi_match_players rows whose match falls inside
-// [fromDate, toDate] that this run did not refresh — the player-row
-// analogue of tombstoneMissing. Mirrors it exactly: cooldown cutoff is
-// the previous successful run's start (a row must miss >=2 runs), and the
-// same 80% row-count sanity guard skips a partial run. Players carry no
-// start_date, so the window is resolved through their match_api_id.
-//
-// One extra guard the matches pass doesn't need: players are fetched with
-// a per-match API call, so a single match's fetch can fail in isolation.
-// erroredMatchIds (this run's perMatchErrors) are excluded so a transient
-// roster-fetch failure never tombstones a live roster — the 2-run cooldown
-// already covers a one-run miss, this hardens the consecutive-failure case.
-async function tombstonePlayersMissing(
+/* A BOOKING GONE UPSTREAM LEAVES OUR COPY ON THE RUN THAT SEES IT GONE (Ryan, 2026-12-02).
+ *
+ * WHY. The backend deletes a user-match row outright when a booking is removed or a spot is given up:
+ * the roster stops returning it, with no isCancelled row left behind. Proven 2026-12-02 on four
+ * production rosters read one at a time (21567, 21812, 21894, 22023): 38 rows our copy held as live,
+ * all written by the 11:10 UTC run, were absent from GET /admin/matches/{id}/players at 21:15 UTC, among
+ * them the five Lapsed Spots could not remove ("User has not joined this match"). The old pass
+ * (tombstonePlayersMissing) ran only in the night pass and waited for a row to be missed by two runs of
+ * the same slice, so a removed booking stayed on Lapsed Spots, the CRM pane and every roster count for
+ * one to two days.
+ *
+ * THE RULE. For each roster this run read in full, every live row of that match whose id the response
+ * did not carry is marked deleted_at now. Exact by construction: the rows judged are named by the API's
+ * own answer, not by a timestamp, so a second run writing the same roster at the same moment cannot
+ * make a live row look missed, and a row written after this run began is left alone. A later read that returns the row again clears deleted_at (mapPlayerToRow
+ * writes null), so nothing here is lost.
+ *
+ * ONE GUARD. An EMPTY roster for a match the same run listed with players (_count.players > 0) is not
+ * believed: that is a response that disagrees with itself, and the night pass will read it again. */
+async function removePlayersGone(
   supabase: SupabaseClient,
-  args: {
-    fromDate: string;
-    toDate: string;
-    thisRunStartIso: string;
-    thisRunRowCount: number;
-    erroredMatchIds: Set<number>;
-    readRosterIds: ReadonlySet<number>;
-    mode?: string;
-  },
+  returned: ReadonlyMap<number, readonly number[]>,
+  listedPlayers: ReadonlyMap<number, number>,
+  runSyncedAt: string,
 ): Promise<number> {
-  const { fromDate, toDate, thisRunStartIso, thisRunRowCount, erroredMatchIds } =
-    args;
-
-  const { data: prior, error: priorErr } = await supabase
-    .from("fin_sync_log")
-    .select("started_at, rows_imported")
-    .eq("source", "mdapi-matches")
-    .match(args.mode ? { run_mode: args.mode } : {})
-    .lt("started_at", thisRunStartIso)
-    .not("completed_at", "is", null)
-    .is("error_message", null)
-    .order("started_at", { ascending: false })
-    .limit(2);
-  if (priorErr) {
-    console.warn(
-      `[mdapi-players] tombstone skipped: prior-run lookup failed: ${priorErr.message}`,
-    );
-    return 0;
-  }
-  const prevRun = prior?.[0];
-  if (!prevRun?.started_at) {
-    console.log(
-      "[mdapi-players] tombstone skipped: no prior run to anchor the cooldown",
-    );
-    return 0;
-  }
-
-  const baseline = prior.find(
-    (r) => typeof r.rows_imported === "number",
-  )?.rows_imported;
-  if (
-    typeof baseline === "number" &&
-    baseline > 0 &&
-    thisRunRowCount < 0.8 * baseline
-  ) {
-    console.warn(
-      `[mdapi-players] tombstone skipped: this run rows=${thisRunRowCount} < 80% of prior ${baseline}`,
-    );
-    return 0;
-  }
-
-  const cutoff = prevRun.started_at;
-
-  // Match ids inside the covered window, minus any whose roster we failed
-  // to fetch this run.
-  const matchIds: number[] = [];
-  /* ONLY ROSTERS THIS RUN READ, not every match the mirror holds in the window. The window lookup
-   * this replaces judged matches the run never asked about, which is how a matchesOnly run (zero
-   * rosters read) deleted every player in its window on 2026-11-02. A row of a read roster that the
-   * response did not carry is the one case this pass exists for. */
-  for (const id of args.readRosterIds) {
-    if (!erroredMatchIds.has(id)) matchIds.push(id);
-  }
-  matchIds.sort((a, b) => a - b);
-  if (matchIds.length === 0) return 0;
-
-  // Chunk the IN() list to keep URLs under PostgREST's practical limit.
   let n = 0;
-  const CHUNK = 200;
-  for (let from = 0; from < matchIds.length; from += CHUNK) {
-    const chunk = matchIds.slice(from, from + CHUNK);
-    const { data: tombstoned, error: updErr } = await supabase
+  for (const [matchId, ids] of returned) {
+    if (ids.length === 0 && (listedPlayers.get(matchId) ?? 0) > 0) {
+      console.warn(`[mdapi-players] match ${matchId}: roster came back empty but the list counts ${listedPlayers.get(matchId)} players; nothing marked gone`);
+      continue;
+    }
+    let q = supabase
       .from("mdapi_match_players")
       .update({ deleted_at: new Date().toISOString() })
+      .eq("match_api_id", matchId)
       .is("deleted_at", null)
-      .lt("synced_at", cutoff)
-      .in("match_api_id", chunk)
-      .select("api_id");
-    if (updErr) {
-      console.warn(`[mdapi-players] tombstone update failed: ${updErr.message}`);
-      return n;
-    }
-    n += tombstoned?.length ?? 0;
+      // A row written after this run began (another run, a write-through) is not this run's to judge.
+      .lt("synced_at", runSyncedAt);
+    if (ids.length > 0) q = q.not("api_id", "in", `(${ids.join(",")})`);
+    const { data, error } = await q.select("api_id");
+    if (error) throw new Error(`mdapi_match_players: marking match ${matchId}'s removed bookings failed: ${error.message}`);
+    n += data?.length ?? 0;
   }
-  if (n > 0) {
-    console.log(
-      `[mdapi-players] soft-deleted ${n} phantom player row(s) in ${fromDate}..${toDate} (synced before ${cutoff})`,
-    );
-  }
+  if (n > 0) console.log(`[mdapi-players] ${n} booking row(s) no longer on their roster marked gone`);
   return n;
 }
 

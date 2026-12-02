@@ -9766,3 +9766,39 @@ at `apps/api/src/core/stripe/stripe.service.ts`; six `GET /admin/players/{id}` o
   runs every 15 minutes (was hourly). The Members page and Members by City use it; nothing writes the mirror.
 - **Members by City counted 92 of the 102** on 2026-12-01: 3 are $1 plans (under the paying floor) and 7 are
   `@playmatchday.com` staff memberships.
+
+## Rosters: removed bookings are deleted upstream, and our copy kept them (2026-12-02)
+
+**Evidence: four `GET /admin/matches/{id}/players` on production at 21:15 UTC, 2.5 s apart (matches 21567, 21812,
+21894, 22023), compared with `mdapi_match_players`; `fin_sync_log` (source mdapi-matches); `gh run list` for
+`.github/workflows/hourly-sync.yml`; backend heroku-prod/master f297dacb.**
+
+- **A removed booking's row is deleted, not cancelled.** 38 rows our copy held as live on those four matches were absent
+  from the API's roster, not returned with `isCancelled`. All five ids Lapsed Spots could not remove (372075, 372433,
+  371417, 369727, 372388: `DELETE /admin/matches/user-matches/{id}` → 404 "User has not joined this match") were among
+  them, each last written by the 11:10 UTC run that day. The same four rosters carried 47 rows created after 11:10 that
+  our copy did not have.
+- **Clubhouse reads MatchDay only through the API** (`playmatchday.herokuapp.com`, `src/lib/matchdayApi.ts:46`); no file
+  in `src/` opens a Postgres connection. The backend has one datasource, `env("DATABASE_URL")`
+  (`apps/api/prisma/schema.prisma:7`), and no replica or second URL. Rows created Nov 27 to Dec 1 came through it, so
+  they were not read from a database frozen on Nov 18.
+- **Why our copy was behind.** The daytime roster refresh was the "hourly" GitHub Actions job, which GitHub fired
+  13 to 15 times a day in August, 4 to 6 in September and October, about 3 in late November, and once on Dec 1 and on
+  Dec 2. The Vercel 11:10 UTC run is daily. And a row the API stopped returning was only marked gone by the night pass,
+  after missing two runs of the same slice (`tombstonePlayersMissing`), so a removed booking stayed one to two days.
+- **Fixed 2026-12-02.** `/api/sync/matches/hourly` (vercel.json, :40 every hour except 08 and 11 UTC) reads every
+  roster from yesterday to a week ahead; every run marks gone, at once, exactly the rows of each roster it read that the
+  API did not return (`removePlayersGone`, `src/lib/mdapiMatchesSync.ts`). The workflow file is unchanged (this token
+  cannot push workflow changes), so the hourly route stands down when another mdapi-matches run started in the last 20
+  minutes.
+- **Still not fixed: a matchesOnly run hides a roster change from the 11:10 run.** The Veo Month view's live counts
+  (`/api/veo/live-counts`, matchesOnly) rewrite `mdapi_matches.player_count` without reading rosters, and the 11:10
+  run's changed-roster test compares the listed count with that stored one. For matches more than a week out a removal
+  can therefore wait for the night pass (up to ~24 h).
+- **`rosterRowCounts` over our rows does not reproduce `_count.players`**, even on finished matches: 181 of 226 equal,
+  45 differ (Nov 18 to 29, read 2026-12-02, our copy lower in the samples). Why is UNKNOWN; do not use it as a
+  changed-roster signal without settling that.
+- **Check-ins never reach our copy.** `GET /admin/matches/{id}/players` returns `UserMatchWithUserRelationDto`, whose base
+  marks `checkedInAt`, `checkInStatus`, `checkInMethod`, `checkInSyncedAt` and `checkedInByUserId` `@Exclude()`
+  (`user-match-for-response.dto.ts:194-203`), and a check-in writes only those columns, never `userStatus`
+  (`check-in.service.ts:274-276`). `raw->>'checkedInAt'` is always null in `mdapi_match_players`.

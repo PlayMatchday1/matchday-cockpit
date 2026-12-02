@@ -194,7 +194,9 @@ async function main() {
       { id: 502, fieldId: 9, startDate: "2026-11-03T19:00:00.000Z", field: { title: "F", city: { abbr: "AUS", name: "Austin" } } },
     ] };
     const playerUpdates = (db: { writes: Op[] }) => db.writes.filter((w) => w.table === "mdapi_match_players" && w.op === "update");
-    const tombIds = (db: { writes: Op[] }) => playerUpdates(db).flatMap((w) => w.args.filter((a) => a[0] === "in" && a[1] === "match_api_id").flatMap((a) => a[2] as number[])).sort();
+    // SELECTOR PATH EDIT (2026-12-02): the pass now marks one roster per update, filtered with
+    // eq("match_api_id", id) where it used to send in("match_api_id", [...]). Reads either shape.
+    const tombIds = (db: { writes: Op[] }) => playerUpdates(db).flatMap((w) => w.args.filter((a) => (a[0] === "in" || a[0] === "eq") && a[1] === "match_api_id").flatMap((a) => (Array.isArray(a[2]) ? a[2] : [a[2]]) as number[])).sort();
 
     const dbOnly = fakeDb(reply);
     const baseOnly = fakeBase((c) => (c.path === "/admin/matches" ? list : err503()));
@@ -215,6 +217,50 @@ async function main() {
     const up = dbAll.writes.find((w) => w.table === "mdapi_match_players" && w.op === "upsert");
     const rows = (up?.payload ?? []) as { api_id: number; deleted_at?: unknown }[];
     is("every player row the API returned is written with deleted_at null (resurrection)", rows.map((r) => [r.api_id, Object.prototype.hasOwnProperty.call(r, "deleted_at") ? r.deleted_at : "MISSING"]), [[5010, null], [5020, null]]);
+  }
+
+  console.log("\n— a booking the API no longer returns leaves our copy on the run that reads its roster (2026-12-02) —");
+  {
+    /* THE INCIDENT. The backend deletes a removed booking's row; the roster stops returning it. Our copy
+     * kept such rows for a day or two (night pass only, two-run cooldown), and Lapsed Spots offered
+     * five of them for removal on 2026-12-02 ("User has not joined this match"). Now every roster a run
+     * reads marks gone exactly the rows it did not return, on every run mode, the hourly one included. */
+    const reply = (o: Op) => (o.op === "update" ? { data: [{ api_id: 1 }], error: null } : { data: [], error: null });
+    const m = (id: number, players: number) => ({ id, fieldId: 9, startDate: "2026-12-03T19:00:00.000Z", _count: { players }, field: { title: "F", city: { abbr: "AUS", name: "Austin" } } });
+    const list = { totalItems: 4, data: [m(701, 2), m(702, 5), m(703, 0), m(704, 1)] };
+    const row = (id: number, userId: number) => ({ id, userId, paidStatus: "FREE", user: { firstName: "A", lastName: "B", email: "a@x.com" } });
+    const db = fakeDb(reply);
+    const base = fakeBase((c) =>
+      c.path === "/admin/matches" ? list
+      : c.path === "/admin/matches/701/players" ? [row(7011, 1), row(7012, 2)]
+      : c.path === "/admin/matches/702/players" ? []
+      : c.path === "/admin/matches/703/players" ? []
+      : [{ id: 7041 }]); // 704: a row with no numeric userId is not written, and is not gone either
+    await syncMdapiMatches(db, { fromDate: "2026-12-01", toDate: "2026-12-09", rosters: "all", mode: "hourly", client: getPacedClient({ base, sleep: async () => {} }) });
+    const ups = db.writes.filter((w) => w.table === "mdapi_match_players" && w.op === "update");
+    const forMatch = (id: number) => ups.filter((w) => w.args.some((a) => a[0] === "eq" && a[1] === "match_api_id" && a[2] === id));
+    const notIn = (w: Op | undefined) => w?.args.find((a) => a[0] === "not" && a[1] === "api_id")?.[3] ?? null;
+    is("CONTROL: the roster that came back with rows is judged", forMatch(701).length, 1);
+    is("…and only the rows it did NOT return are marked gone", notIn(forMatch(701)[0]), "(7011,7012)");
+    yes("…live rows only, written before this run began", (() => { const w = forMatch(701)[0]; return !!w && w.args.some((a) => a[0] === "is" && a[1] === "deleted_at" && a[2] === null) && w.args.some((a) => a[0] === "lt" && a[1] === "synced_at"); })());
+    is("…marking sets deleted_at, nothing else", Object.keys((forMatch(701)[0]?.payload ?? {}) as object), ["deleted_at"]);
+    is("an EMPTY roster the list counts 5 players on is NOT judged", forMatch(702).length, 0);
+    is("an empty roster the list counts 0 players on IS judged: every row of it is gone", [forMatch(703).length, notIn(forMatch(703)[0])], [1, null]);
+    is("a returned row that is not written (no numeric userId) is still not gone", notIn(forMatch(704)[0]), "(7041)");
+    is("the run counts what it marked (one row per update in this fake)", ups.length, 3);
+  }
+  {
+    /* A STOPPED RUN judges the rosters it read in full before the stop, and only those. */
+    const reply = (o: Op) => (o.op === "update" ? { data: [], error: null } : { data: [], error: null });
+    const m = (id: number) => ({ id, fieldId: 9, startDate: "2026-12-03T19:00:00.000Z", _count: { players: 1 }, field: { title: "F", city: { abbr: "AUS", name: "Austin" } } });
+    const db = fakeDb(reply);
+    const base = fakeBase((c) => (c.path === "/admin/matches" ? { totalItems: 2, data: [m(801), m(802)] } : c.path === "/admin/matches/801/players" ? [{ id: 8011, userId: 1, paidStatus: "PAID" }] : err503()));
+    let thrown: unknown = null;
+    try { await syncMdapiMatches(db, { fromDate: "2026-12-01", toDate: "2026-12-09", rosters: "all", mode: "hourly", client: getPacedClient({ base, sleep: async () => {} }) }); } catch (e) { thrown = e; }
+    yes("the run still fails on the 503", thrown instanceof Error);
+    const judged = db.writes.filter((w) => w.table === "mdapi_match_players" && w.op === "update").flatMap((w) => w.args.filter((a) => a[0] === "eq" && a[1] === "match_api_id").map((a) => a[2]));
+    is("…having judged the roster it read (801) and not the one that failed (802)", judged, [801]);
+    is("…and no MATCH row is tombstoned on a stopped run", db.writes.filter((w) => w.table === "mdapi_matches" && w.op === "update").length, 0);
   }
 
   console.log("\n— which rosters the hourly run re-reads —");
