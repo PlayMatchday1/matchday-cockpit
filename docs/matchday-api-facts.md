@@ -248,6 +248,16 @@ gallery upload that landed was 2026-10-31). `presignedPutHeaders` (`src/lib/fiel
 exactly what `X-Amz-SignedHeaders` names, from `header`, plus Content-Type; both upload paths use it.
 Presigner is `@aws-sdk/s3-request-presigner ^3.810.0`.
 
+**THE PRODUCTION LINK CARRIES FLEXIBLE-CHECKSUM PARAMETERS (observed 2026-12-02).** Evidence: one production
+`POST /files` (`entity:"field"`, `entityContent:"gallery"`, `entityId:1783`, `contentType:"image/jpeg"`) by the
+API service account, 201, nothing uploaded. Response keys `uploadURL`, `header`, `fileKey`; `header` =
+`{ "x-amz-tagging": "field=1783&image=gallery" }`; `fileKey` = `images/<uuid>`; host
+`playmatchday.s3.us-west-1.amazonaws.com`. Query parameter names: `X-Amz-Algorithm`, `X-Amz-Content-Sha256`,
+`X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires` (3000), `X-Amz-Signature`, `X-Amz-SignedHeaders`
+(`host;x-amz-tagging`), `x-amz-acl`, **`x-amz-checksum-crc32`, `x-amz-sdk-checksum-algorithm`**, `x-id`.
+The checksum's VALUE was not read: whether it is the checksum of an empty body (which S3 would compare against
+the real bytes) is **UNKNOWN**. The backend's S3Client sets no `requestChecksumCalculation`.
+
 **THE PUT IS PRESIGNED (2026-08-29 shape, see above).** SigV4, `X-Amz-Expires=3000` (50 min), `X-Amz-SignedHeaders=host` — only
 `host` is signed, so no header must match and **no Authorization may be sent**. The tag that
 drives the attach is already in the signed query string:
