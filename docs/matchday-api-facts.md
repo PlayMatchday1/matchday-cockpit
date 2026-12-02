@@ -237,7 +237,18 @@ Staging (2026-08-29) returned **`uploadURL` and no other key**. Retool reads
 exist, so it sends an empty header and the upload works anyway. Production's response shape is
 **UNKNOWN**; probing it is a non-GET against production.
 
-**THE PUT IS PRESIGNED.** SigV4, `X-Amz-Expires=3000` (50 min), `X-Amz-SignedHeaders=host` — only
+**CHANGED 2026-11-28: THE LINK SIGNS `host;x-amz-tagging` AND THE PUT MUST SEND THE TAG.** Evidence: backend
+commit `5c135676` (in `heroku-prod/master`), `file-uploader.service.ts` `createUploadUrl`:
+`unhoistableHeaders: new Set(['x-amz-tagging'])`, so the tag is no longer in the query and the returned
+`header: { "x-amz-tagging": "field=<id>&image=<kind>" }` must be sent on the PUT. Before it, a typo
+(`new Set('x-amz-tagging')`) left the tag in the query, signed `host` only, and refused an unsigned
+`x-amz-tagging` header (403 HeadersNotSigned). Consequence on production: `/api/fields/photos` sent no
+headers and failed `403 SignatureDoesNotMatch` (change_log, field 1783, 2026-12-02 02:07 UTC; last
+gallery upload that landed was 2026-10-31). `presignedPutHeaders` (`src/lib/fieldPhotos.ts`) now sends
+exactly what `X-Amz-SignedHeaders` names, from `header`, plus Content-Type; both upload paths use it.
+Presigner is `@aws-sdk/s3-request-presigner ^3.810.0`.
+
+**THE PUT IS PRESIGNED (2026-08-29 shape, see above).** SigV4, `X-Amz-Expires=3000` (50 min), `X-Amz-SignedHeaders=host` — only
 `host` is signed, so no header must match and **no Authorization may be sent**. The tag that
 drives the attach is already in the signed query string:
 `x-amz-tagging=field%3D<id>%26image%3D<cover|gallery>`. Content-Type is accepted but not required

@@ -16,6 +16,7 @@ import {
   coerceZip, deleteBlock, validPhone, isMapped, orphanLinks,
   phoneAuditNote, IMAGE_HOST,
 } from "../src/lib/fieldsModel";
+import { presignedPutHeaders, fieldUploadTag } from "../src/lib/fieldPhotos";
 
 let pass = 0; const fails: string[] = [];
 const ok = (m: string) => { pass++; console.log(`  ✓ ${m}`); };
@@ -312,6 +313,26 @@ console.log("\nphotos upload through the /files broker, and the two kinds stay s
   else bad("control: the constant is the host and nothing else");
   if (model.includes(`production: "${IMAGE_HOST}"`)) ok("…and the guard pins that same host for production");
   else bad("the guard pins the recorded host", "THE GUARD AND THE MEASUREMENT WOULD DRIFT");
+}
+
+/* THE PUT SENDS WHAT THE LINK SIGNS (backend 5c135676, production 2026-11-28). Runtime, on the helper both
+ * upload paths call. Field 1783, 2026-12-02: no x-amz-tagging on the PUT -> 403 SignatureDoesNotMatch. */
+console.log("\nthe presigned PUT carries exactly the headers the link signs");
+{
+  const tag = fieldUploadTag(1783, "gallery");
+  is("the field tag is the backend's generateTags string", tag, "field=1783&image=gallery");
+  const now = new URL("https://playmatchday.s3.us-west-1.amazonaws.com/images/abc?X-Amz-SignedHeaders=host%3Bx-amz-tagging&X-Amz-Signature=x");
+  const r = presignedPutHeaders(now, { "x-amz-tagging": tag }, "image/webp", tag);
+  is("a link signing x-amz-tagging gets the returned tag and Content-Type", r.ok ? r.headers : r.problem, { "Content-Type": "image/webp", "x-amz-tagging": tag });
+  const old = new URL("https://playmatchday.s3.us-west-1.amazonaws.com/images/abc?X-Amz-SignedHeaders=host&x-amz-tagging=field%3D1783%26image%3Dgallery");
+  const o = presignedPutHeaders(old, { "x-amz-tagging": tag }, "image/png", tag);
+  is("a link signing host only does NOT get the tag header (S3 refuses it unsigned)", o.ok ? o.headers : o.problem, { "Content-Type": "image/png" });
+  const missing = presignedPutHeaders(now, undefined, "image/jpeg", tag);
+  if (!missing.ok && /x-amz-tagging/.test(missing.problem)) ok("a signed header the API did not return refuses before the PUT");
+  else bad("a signed header the API did not return refuses before the PUT", JSON.stringify(missing));
+  const other = presignedPutHeaders(now, { "x-amz-tagging": fieldUploadTag(1784, "gallery") }, "image/jpeg", tag);
+  if (!other.ok && /1784/.test(other.problem)) ok("a tag for another field refuses before the PUT");
+  else bad("a tag for another field refuses before the PUT", JSON.stringify(other));
 }
 
 console.log(`\nfields-model: ${pass} passed, ${fails.length} failed`);

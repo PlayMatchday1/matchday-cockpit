@@ -39,7 +39,7 @@ import { apiGet, apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { assertFieldInScope } from "@/lib/fieldScopeServer";
 import {
-  assertUploadHost, objectKeyOf, filesRequestBody, attachedNow,
+  assertUploadHost, objectKeyOf, filesRequestBody, attachedNow, presignedPutHeaders, fieldUploadTag,
   ATTACH_POLL_MS, ATTACH_POLL_INTERVAL_MS, UploadHostError, type PhotoKind, type PhotoVerdict,
 } from "@/lib/fieldPhotos";
 
@@ -101,11 +101,13 @@ export async function POST(req: Request) {
 
   // ── 1. ASK FOR A PRESIGNED URL. This creates nothing; it is not the write. ──
   let uploadUrl: string;
+  let returnedHeader: unknown;
   try {
-    const r = await apiWrite<{ uploadURL?: string }>(ENV, "POST", "/files",
+    const r = await apiWrite<{ uploadURL?: string; header?: unknown }>(ENV, "POST", "/files",
       filesRequestBody(kind, id, file.type), actor);
     if (!r?.uploadURL) throw new Error("POST /files returned no uploadURL.");
     uploadUrl = r.uploadURL;
+    returnedHeader = r.header;
   } catch (e) {
     return Response.json({ verdict: "FAILED" satisfies PhotoVerdict, kind,
       error: `Couldn't get an upload URL: ${e instanceof Error ? e.message : String(e)}` }, { status: 502 });
@@ -120,6 +122,12 @@ export async function POST(req: Request) {
       error: "The upload URL was not the expected S3 bucket. Nothing was uploaded." }, { status: 502 });
   }
   const key = objectKeyOf(parsed);
+  // The headers the link signs (x-amz-tagging since 2026-11-28), from POST /files' `header`, plus Content-Type.
+  const put = presignedPutHeaders(parsed, returnedHeader, file.type, fieldUploadTag(id, kind));
+  if (!put.ok) {
+    console.error(`[field-photos] refused before the PUT: ${put.problem} signed=${put.signed.join(";")}`);
+    return Response.json({ verdict: "FAILED" satisfies PhotoVerdict, kind, error: put.problem }, { status: 502 });
+  }
 
   /* ── 2-4. THE WRITE, THROUGH recordWrite. `write` is the S3 PUT; `readResource` is the field
    * read-back. `applied` polls, because the attach is asynchronous — without the poll every
@@ -148,11 +156,17 @@ export async function POST(req: Request) {
     {
       readResource: async () => ({ field: await readField(id) }),
       write: async () => {
-        // NO AUTHORIZATION HEADER. The URL is presigned; adding one makes S3 refuse it.
+        // NO AUTHORIZATION HEADER. The URL is presigned; adding one makes S3 refuse it. The headers are
+        // exactly the ones the link signs plus Content-Type (presignedPutHeaders).
         // WRITES NEVER RETRY: one PUT, and a non-2xx is a failure, not a prompt to try again.
-        const res = await fetch(parsed.toString(), { method: "PUT", body: new Uint8Array(bytes) });
+        const res = await fetch(parsed.toString(), { method: "PUT", headers: put.headers, body: new Uint8Array(bytes), signal: AbortSignal.timeout(30_000) });
         putStatus = res.status;
-        if (!res.ok) throw new Error(`S3 PUT ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
+        if (!res.ok) {
+          const xml = await res.text().catch(() => "");
+          const code = /<Code>([^<]*)<\/Code>/.exec(xml)?.[1] ?? "no error code";
+          // The signed header NAMES (never the URL) are what tell a signing mismatch apart from anything else.
+          throw new Error(`S3 PUT ${res.status} ${code} (link signs ${put.signed.join(";")}; sent ${Object.keys(put.headers).join(", ")})`);
+        }
         // THE BOUNDED POLL. See ATTACH_POLL_MS for why 8s.
         const deadline = Date.now() + ATTACH_POLL_MS;
         while (Date.now() < deadline) {

@@ -22,7 +22,7 @@ import { LOCAL_MDAPI_HOST } from "@/lib/localMode";
 import { readOffersConfig } from "@/lib/offersConfig";
 import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
 import { staffEmailOf, WHO_ARE_YOU } from "@/lib/staffIdentity";
-import { S3_HOSTS } from "@/lib/fieldPhotos";
+import { S3_HOSTS, presignedPutHeaders, fieldUploadTag } from "@/lib/fieldPhotos";
 import { COVERS_UNAVAILABLE, coverFileProblem, type CoverVerdict } from "@/lib/fieldCovers";
 
 export type CoversCtx = { env: ClientEnv; baseUrl: string; email: string; actor: WriteActor; staff: string | null; canEdit: boolean };
@@ -142,7 +142,7 @@ export async function fileFrom(req: Request): Promise<{ ok: true; file: File; fo
 /* STEP ONE OF EVERY IMAGE: an upload link (POST /files: creates nothing), the host guard, one PUT of the bytes.
  * Returns the fileKey to register. The PUT is storage, not the write the verdict is about: the register call is. */
 export async function uploadCoverImage(ctx: CoversCtx, fieldId: number, kind: "extraCover" | "cover", file: File): Promise<{ ok: true; fileKey: string } | { ok: false; verdict: CoverVerdict; error: string }> {
-  let link: { uploadURL?: string; fileKey?: string };
+  let link: { uploadURL?: string; fileKey?: string; header?: unknown };
   try {
     link = await apiWrite(ctx.env, "POST", "/files", { contentType: file.type, entity: "field", entityContent: kind, entityId: fieldId }, ctx.actor, "edit", undefined, ctx.staff ?? undefined, ctx.baseUrl);
   } catch (e) {
@@ -155,10 +155,20 @@ export async function uploadCoverImage(ctx: CoversCtx, fieldId: number, kind: "e
     console.error("[field-covers] upload host refused", e instanceof Error ? e.message : e);
     return { ok: false, verdict: "FAILED", error: "The upload link was not the expected storage host. Nothing was uploaded." };
   }
+  // The headers the link signs (x-amz-tagging since backend 5c135676, 2026-11-28) plus Content-Type. Local mode's
+  // link carries its tag signed in the query and signs no header, so this is Content-Type alone there.
+  const put = presignedPutHeaders(url, link.header, file.type, fieldUploadTag(fieldId, kind));
+  if (!put.ok) {
+    console.error(`[field-covers] refused before the PUT: ${put.problem} signed=${put.signed.join(";")}`);
+    return { ok: false, verdict: "FAILED", error: put.problem };
+  }
   try {
     // NO AUTHORIZATION HEADER: the link is presigned. ONE PUT, never retried.
-    const res = await fetch(url.toString(), { method: "PUT", headers: { "Content-Type": file.type }, body: new Uint8Array(await file.arrayBuffer()), signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) return { ok: false, verdict: "FAILED", error: `The image upload was refused (HTTP ${res.status}). Nothing was saved.` };
+    const res = await fetch(url.toString(), { method: "PUT", headers: put.headers, body: new Uint8Array(await file.arrayBuffer()), signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) {
+      const code = /<Code>([^<]*)<\/Code>/.exec(await res.text().catch(() => ""))?.[1];
+      return { ok: false, verdict: "FAILED", error: `The image upload was refused (HTTP ${res.status}${code ? ` ${code}` : ""}). Nothing was saved.` };
+    }
   } catch (e) {
     return { ok: false, verdict: "UNKNOWN", error: `The image upload did not answer: ${e instanceof Error ? e.message : String(e)}. Nothing was registered.` };
   }

@@ -13,6 +13,9 @@
  * The entity is a BODY PARAMETER, which is why no path containing "field" could ever have hit it.
  *
  * ── THE PUT IS PRESIGNED AND CARRIES NO CREDENTIAL OF OURS ────────────────────────────────────
+ * CHANGED 2026-11-28 (backend 5c135676): the link now signs host;x-amz-tagging and the tag is a
+ * header the PUT must send. See presignedPutHeaders below; what follows is the 2026-08-29 shape.
+ *
  * uploadURL is SigV4 with X-Amz-Expires=3000 and X-Amz-SignedHeaders=host — only `host` is
  * signed, so no request header has to match and no Authorization may be sent. The object tag that
  * drives the attach rides in the SIGNED query string as `x-amz-tagging=field%3D<id>%26image%3D<kind>`.
@@ -99,6 +102,40 @@ export function attachedNow(kind: PhotoKind, objectKey: string,
   if (kind === "cover") return typeof field.cover === "string" && field.cover.includes(objectKey);
   return (field.images ?? []).some((i) => String(i.url).includes(objectKey));
 }
+
+/* THE PUT'S HEADERS, built from what the link SIGNS, not from what we remember it signing.
+ *
+ * Since backend 5c135676 (production, 2026-11-28) the link signs `host;x-amz-tagging` and the tag is NO
+ * LONGER in its query: POST /files returns it as `header: { "x-amz-tagging": "field=<id>&image=<kind>" }`
+ * and the PUT must carry it. A PUT without it is 403 SignatureDoesNotMatch (field 1783, 2026-12-02 02:07 UTC).
+ * Before that the link signed `host` only and an UNSIGNED x-amz-tagging header was refused
+ * (HeadersNotSigned). So a returned header is sent exactly when the link signs it, never otherwise.
+ *
+ * Content-Type is always sent (the cover pattern): S3 stores it, so the object serves as an image and not
+ * binary/octet-stream. It is the same value POST /files was given, so it matches if it is ever signed.
+ *
+ * A signed header we cannot supply refuses BEFORE a byte is sent, and so does a tag that is not this
+ * field's: the tag decides which field the S3 notification attaches the image to. */
+export function presignedPutHeaders(u: URL, returned: unknown, contentType: string, expectedTag: string):
+  { ok: true; headers: Record<string, string>; signed: string[] } | { ok: false; problem: string; signed: string[] } {
+  const signed = (u.searchParams.get("X-Amz-SignedHeaders") ?? "host").toLowerCase().split(";").filter(Boolean);
+  const given: Record<string, string> = {};
+  if (returned && typeof returned === "object") {
+    for (const [k, v] of Object.entries(returned as Record<string, unknown>)) if (typeof v === "string") given[k.toLowerCase()] = v;
+  }
+  const headers: Record<string, string> = { "Content-Type": contentType };
+  for (const h of signed) {
+    if (h === "host" || h === "content-type") continue;
+    const v = given[h];
+    if (v === undefined) return { ok: false, signed, problem: `The upload link signs ${h}, which the API did not return. Nothing was uploaded.` };
+    if (h === "x-amz-tagging" && v !== expectedTag) return { ok: false, signed, problem: `The upload link is tagged for ${JSON.stringify(v)}, not ${JSON.stringify(expectedTag)}. Nothing was uploaded.` };
+    headers[h] = v;
+  }
+  return { ok: true, headers, signed };
+}
+
+/** The tag POST /files puts on a field upload (backend generateTags): what the S3 notification attaches by. */
+export const fieldUploadTag = (fieldId: number, entityContent: string) => `field=${fieldId}&image=${entityContent}`;
 
 /** The last path segment of the presigned URL — the S3 object key, which is the uuid the attached
  *  row's `url` will end with. */
