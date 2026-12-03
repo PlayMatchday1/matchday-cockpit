@@ -75,7 +75,7 @@ export default function PartnerSimpleView(p: PartnerSimpleProps) {
                   <td className="n">{num(m.members)}</td>
                   <td className="n">{num(m.promo)}</td>
                   <td className="n">{money(m.revenue)}{m.mismatch && <span className="psv-sub psv-warn">{m.mismatch}</span>}</td>
-                  <td className="n">{money2(m.share)}{m.diverged && <span className="psv-sub">Figures changed after payment; the paid amount stands.</span>}</td>
+                  <td className="n">{money2(m.share)}</td>
                   <td>{m.status}</td>
                 </tr>
               ))}

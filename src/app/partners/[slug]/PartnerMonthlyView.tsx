@@ -120,7 +120,7 @@ export default function PartnerMonthlyView({ partnerName, sub, terms, since, mon
                       <span className="sub" data-testid="rev-member-unvalued">Member spots not yet calculated</span>
                     )}
                   </td>
-                  <td>{m.payment == null ? <>{em}<span className="sub">Not yet calculated</span></> : <>{money(m.payment)}{m.diverged && <span className="diverge" title={`Figures changed after payment — ${money(m.frozenPaid ?? 0)} was paid; a fresh recompute now reads ${money(m.livePayment ?? 0)}. The paid amount stands.`}> ✱</span>}</>}
+                  <td>{m.payment == null ? <>{em}<span className="sub">Not yet calculated</span></> : money(m.payment)}
                     {/* The "Member spots at $X · <source>" line that sat here (added 2026-10-02) was
                         removed for every partner (Ryan, 2026-12-03). Display only: memberRateCents
                         and memberRateSource are still computed and still value the member spots. */}
@@ -204,7 +204,6 @@ const CSS = `
 .pm14 .tag{display:inline-block;margin-left:9px;font-size:9px;font-weight:900;letter-spacing:.6px;text-transform:uppercase;color:var(--amberInk);background:var(--amber);border:1px solid var(--amberEdge);border-radius:99px;padding:3px 8px;vertical-align:1px}
 .pm14 .when{font-size:11px;font-weight:800;color:var(--muted)}
 .pm14 .when.late{color:var(--coralInk)}
-.pm14 .diverge{color:#A83120;font-weight:900;cursor:help}
 .pm14 .dispute{display:inline-block;margin:15px 0 0;font-size:12px;font-weight:900;color:var(--forest);text-decoration:underline;text-underline-offset:3px}
 .pm14 .wks{display:grid;grid-template-columns:repeat(8,1fr);gap:10px}
 @media(max-width:1100px){.pm14 .wks{grid-template-columns:repeat(4,1fr)}.pm14 .tiles{grid-template-columns:repeat(2,1fr)}}

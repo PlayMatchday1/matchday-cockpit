@@ -142,7 +142,7 @@ function Rows({ r }: { r: GrainRow }) {
   const zeroMatch = !r.isOpening && (r.matches ?? 0) === 0 && r.rentals.length === 0;
   const revCell = zeroMatch || r.revenue == null ? em : money(r.revenue);
   const payCell = r.paymentUnavailable || r.payment == null || zeroMatch ? em
-    : <>{money(r.payment)}{r.diverged && <span className="diverge" title={`Figures changed after payment — ${money(r.frozenPaid ?? 0)} was paid; a fresh recompute now reads ${money(r.livePayment ?? 0)}. The paid amount stands.`}> ✱</span>}</>;
+    : money(r.payment);
   return (
     <>
       <tr className={`${zeroMatch ? "zero" : ""} ${r.isOpening ? "opening" : ""}`} data-k={r.key} data-diverged={r.diverged ? "1" : undefined}>
@@ -183,7 +183,6 @@ function footnote(g: PartnerGrains): string {
     "Spots filled is every seat paid for and held. MatchDay does not record check-in, so it is not attendance. " +
     "Daily players and Guests are shown; the remainder of Spots filled is made up of other seat types.";
   if (g.roundingDrift !== 0) s += ` Each week is rounded to the nearest dollar on its own, so the sum of the weeks is what was actually paid — it differs by ${money(Math.abs(g.roundingDrift))} from rounding once at the end.`;
-  if (g.anyDiverged) s += " A ✱ marks a paid period whose underlying figures changed after payment; the amount shown is what was actually paid and is never recomputed.";
   return s;
 }
 
@@ -240,7 +239,6 @@ const CSS = `
 .pv14 .pill.part{background:#EFF3FF;color:#1B4FCB}
 .pv14 .pill.none{background:var(--slot);color:var(--muted);border:1px solid var(--line)}
 .pv14 .tag{display:inline-block;margin-left:9px;font-size:9px;font-weight:900;letter-spacing:.6px;text-transform:uppercase;color:#7A5200;background:#FFF6D6;border-radius:99px;padding:3px 8px;vertical-align:1px}
-.pv14 .diverge{color:#A83120;font-weight:900;cursor:help}
 .pv14 .foot{padding:13px 22px;border-top:1px solid var(--line);background:var(--slot);font-size:11px;color:var(--muted);line-height:1.6}
 @media print{.pv14 .seg,.pv14 .noprint{display:none!important}.pv14 .card{box-shadow:none}}
 `;
