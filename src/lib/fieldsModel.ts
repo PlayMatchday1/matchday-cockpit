@@ -172,6 +172,60 @@ export function deleteBlock(matchCount: number): { ok: boolean; reason: string }
   return { ok: true, reason: "Delete field" };
 }
 
+/* ── RETIRE (Ryan, 2026-12-03) ─────────────────────────────────────────────────────────────────
+ * A field that has hosted matches cannot be deleted, but it can be RETIRED: the same
+ * DELETE /admin/fields/{id}, which only sets deleted_at (docs/matchday-api-facts.md "Duplicate fields
+ * retired"). The app's field list and GET /admin/fields leave it out; past matches keep pointing at it.
+ * THERE IS NO UNRETIRE YET: the backend has no restore endpoint, so undoing it is a backend database
+ * update until feat/field-retire ships. The confirm says so.
+ *
+ * BLOCKED BY ANY UPCOMING MATCH that is not cancelled: the backend does not check (its TODO), and a
+ * retired field's matches still list and still take bookings. "Upcoming" is two reads together:
+ *   - the live API list `GET /admin/matches?fieldId=` with no fromDate, which the backend limits to
+ *     matches starting after now minus 15 minutes, true UTC (facts doc, matches.repository.ts:1086);
+ *   - our copy's matches on the field starting today or later (Central calendar day, wall clock), which
+ *     covers a match in progress that the live list has already dropped.
+ * A live list row on ANOTHER field means the filter was ignored, and the check refuses rather than
+ * trust it (the positive control the 2026-11-09 retirement ran by hand). */
+export type UpcomingMatch = { id: number; startDate: string; name: string | null };
+
+type ApiListRow = { id?: unknown; fieldId?: unknown; startDate?: unknown; name?: unknown; isCancelled?: unknown };
+type MirrorRow = { api_id: number; start_date: string; name: string | null };
+
+/** A match start is LOCAL WALL CLOCK wearing a Z (or "+00:00" from our copy): keep the digits as they are,
+ *  never through new Date(), which would shift them. "2026-12-05T19:00". */
+const wallMinute = (v: unknown): string => String(v ?? "").replace(" ", "T").slice(0, 16);
+
+/** Merge the live list and our copy into one upcoming list, soonest first. Throws if the live list is
+ *  not filtered to this field. `listTotal` is the list's totalItems; more than it returned is kept as
+ *  `more` so the block can say so. */
+export function mergeUpcoming(fieldId: number, live: { totalItems?: unknown; data?: unknown } | null, mirror: MirrorRow[]):
+  { upcoming: UpcomingMatch[]; more: number } {
+  const rows = Array.isArray(live?.data) ? (live!.data as ApiListRow[]) : null;
+  if (!rows) throw new Error("the live match list did not come back as a list");
+  const off = rows.filter((r) => Number(r.fieldId) !== fieldId);
+  if (off.length > 0) throw new Error(`the live match list returned ${off.length} match(es) on other fields, so its field filter cannot be trusted`);
+  const byId = new Map<number, UpcomingMatch>();
+  for (const r of rows) {
+    if (r.isCancelled === true) continue;
+    const id = Number(r.id);
+    if (!Number.isInteger(id)) continue;
+    byId.set(id, { id, startDate: wallMinute(r.startDate), name: typeof r.name === "string" ? r.name : null });
+  }
+  for (const m of mirror) if (!byId.has(m.api_id)) byId.set(m.api_id, { id: m.api_id, startDate: wallMinute(m.start_date), name: m.name });
+  const upcoming = [...byId.values()].sort((a, b) => a.startDate.localeCompare(b.startDate) || a.id - b.id);
+  const total = Number(live?.totalItems);
+  const more = Number.isFinite(total) && total > rows.length ? total - rows.length : 0;
+  return { upcoming, more };
+}
+
+/** The retire verdict for a field with matches. */
+export function retireBlock(u: { upcoming: UpcomingMatch[]; more: number }): { ok: boolean; reason: string } {
+  const n = u.upcoming.length + u.more;
+  if (n > 0) return { ok: false, reason: `Cannot retire: this field has ${n.toLocaleString("en-US")} upcoming match${n === 1 ? "" : "es"}` };
+  return { ok: true, reason: "No upcoming matches" };
+}
+
 /* deleteConfirmed() STOOD HERE and is gone (2026-09-10). It required the operator to TYPE the
  * field's exact name, on the argument that a destructive action should not happen on one click and
  * that typing the thing being destroyed proves you looked at which field is open. Ryan overruled

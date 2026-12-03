@@ -10,7 +10,6 @@
  * field list falls back to every venue in range and says so. */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { fetchCityDirectory } from "./cityDirectoryServer";
 import { buildPeople, isScrubbed, type FieldRow, type Person, type Winback } from "./churnModel";
 
 type Row = Record<string, unknown>;
@@ -64,27 +63,6 @@ export async function loadBase(sb: SupabaseClient, fresh = false): Promise<Base>
     baseBuilding = buildBase(sb).then((b) => { baseCache = { at: Date.now(), base: b }; return b; }).finally(() => { baseBuilding = null; });
   }
   return baseBuilding;
-}
-
-/* ── LIVE FIELDS → venue keys (churn_player_field's keys) ─────────────────────────────────────── */
-let liveCache: { at: number; keys: Set<number> } | null = null;
-const LIVE_MS = 60 * 60 * 1000;
-export async function liveVenueKeys(sb: SupabaseClient): Promise<Set<number> | null> {
-  if (liveCache && Date.now() - liveCache.at < LIVE_MS) return liveCache.keys;
-  try {
-    const dir = await fetchCityDirectory("production");
-    const ids = dir.flatMap((c) => c.fields.map((f) => f.id));
-    const { data, error } = await sb.from("fin_venue_fields").select("mdapi_field_id, fin_venue_id, excluded_from_venue").in("mdapi_field_id", ids);
-    if (error) throw new Error(error.message);
-    const linked = new Map<number, number>();
-    for (const r of (data ?? []) as Row[]) if (r.excluded_from_venue !== true) linked.set(Number(r.mdapi_field_id), Number(r.fin_venue_id));
-    const keys = new Set(ids.map((id) => linked.get(id) ?? -id));
-    liveCache = { at: Date.now(), keys };
-    return keys;
-  } catch (e) {
-    console.warn(`[churn] live field list unavailable: ${e instanceof Error ? e.message : String(e)}`);
-    return null;
-  }
 }
 
 /** Former staff (0266), read fresh. */

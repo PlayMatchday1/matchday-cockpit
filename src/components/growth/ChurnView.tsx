@@ -31,7 +31,6 @@ type Payload = {
   filter: { days: number; since: string; city: string | null; field: number | null; tier: Tier | null; sort: SortKey; dir: SortDir };
   cities: { code: string; name: string; players: number }[];
   fields: { key: number; label: string; players: number }[];
-  liveFieldsKnown: boolean;
   counts: { all: number; heavy: number; regular: number; tried: number };
   total: number; page: number; pageSize: number;
   columns: { key: string; label: string }[];
@@ -163,7 +162,6 @@ export default function ChurnView({ authHeaders }: { authHeaders: Record<string,
           </select>
           <span>.</span>
         </div>
-        {!data.liveFieldsKnown && <div className={s.note} style={{ marginTop: 8 }}>Couldn&apos;t read MatchDay&apos;s live field list, so the field list shows every usual field in range.</div>}
       </section>
 
       <div className={s.cards} role="group" aria-label="Segments" data-testid="churn-cards">

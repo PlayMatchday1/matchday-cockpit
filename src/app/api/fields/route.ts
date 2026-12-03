@@ -6,7 +6,8 @@
  *   GET    /api/fields              the list, plus fin_venue_fields links and per-field match counts
  *   POST   /api/fields              -> POST /admin/fields          create
  *   PUT    /api/fields?id=          -> PUT  /admin/fields/{id}      update, diff-as-body
- *   DELETE /api/fields?id=          -> DELETE /admin/fields/{id}    a field that never hosted a match, EDIT MATCHES only
+ *   DELETE /api/fields?id=          -> DELETE /admin/fields/{id}    delete (never hosted a match) or RETIRE (has, none upcoming), EDIT MATCHES only
+ *   GET    /api/fields?upcomingFor= the retire check: the field's upcoming matches (fieldsModel mergeUpcoming)
  *
  * WHO. authenticateMatchOpsRead for the read; the writes additionally require EDIT MATCHES via
  * apiWrite's own guard, which is the unbypassable chokepoint. A field record decides what a match
@@ -25,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { apiGet, apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import {
-  createBody, updateBody, CREATE_KEYS, UPDATE_KEYS, deleteBlock, type Link,
+  createBody, updateBody, CREATE_KEYS, UPDATE_KEYS, deleteBlock, mergeUpcoming, retireBlock, type Link,
 } from "@/lib/fieldsModel";
 import { fieldScopeFor, fieldCityInScope, type Bound } from "@/lib/fieldScope";
 import { assertFieldInScope, assertCityInScope } from "@/lib/fieldScopeServer";
@@ -64,12 +65,45 @@ async function readBack(env: "production" | "staging" | "local", id: number): Pr
   return rows.find((f) => Number(f.id) === Number(id)) ?? null;
 }
 
+/* THE RETIRE CHECK (fieldsModel mergeUpcoming): ONE live API read, a single staff action on the ordinary
+ * client, plus our copy's matches on the field from the start of today, Central calendar day. start_date
+ * is wall clock wearing a Z, so the bound is a plain string, as the month window below is. */
+async function upcomingOnField(env: "production" | "staging" | "local", id: number) {
+  const sb = makeServerClient();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" })
+    .format(new Date());
+  const [live, mirror] = await Promise.all([
+    apiGet<{ totalItems?: unknown; data?: unknown }>(env, "/admin/matches", { fieldId: id, page: 1, limit: 100 }),
+    sb.from("mdapi_matches").select("api_id, start_date, name")
+      .eq("field_id", id).eq("is_cancelled", false).is("deleted_at", null)
+      .gte("start_date", `${today}T00:00:00`).order("start_date").limit(500),
+  ]);
+  if (mirror.error) throw new Error(`mdapi_matches upcoming read failed: ${mirror.error.message}`);
+  return mergeUpcoming(id, live, (mirror.data ?? []) as { api_id: number; start_date: string; name: string | null }[]);
+}
+
 // LOCAL MODE (src/lib/localMode.ts): the local backend instead of production. Read per request, never cached.
 const envNow = (): "production" | "local" => (localModeOn() ? "local" : "production");
 
 export async function GET(req: Request) {
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
+
+  /* THE RETIRE CHECK, read when the modal's Retire panel opens. */
+  const upcomingFor = new URL(req.url).searchParams.get("upcomingFor");
+  if (upcomingFor != null) {
+    const id = Number(upcomingFor);
+    if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "upcomingFor must be a field id" }, { status: 400 });
+    if (envNow() === "local") return Response.json({ error: "Retiring is off in local mode: its check reads production matches." }, { status: 409 });
+    const inScope = await assertFieldInScope(boundOf(auth), id);
+    if (!inScope.ok) return Response.json({ error: inScope.error }, { status: inScope.status });
+    try {
+      const u = await upcomingOnField(envNow(), id);
+      return Response.json({ id, ...u, block: retireBlock(u), checkedAt: new Date().toISOString() });
+    } catch (e) {
+      return Response.json({ error: `Could not check upcoming matches: ${e instanceof Error ? e.message.slice(0, 200) : "read failed"}` }, { status: 502 });
+    }
+  }
 
   /* LOCAL MODE: fields and cities from the local backend. The venue links and match counts are PRODUCTION Supabase
    * rows keyed by field id, and the seed's ids collide with real fields, so they are not read; Delete is off (its
@@ -303,9 +337,9 @@ export async function PUT(req: Request) {
 /* ── DELETE ────────────────────────────────────────────────────────────────────────────────────
  * THREE GUARDS, and the API supplies none of them.
  *   1. EDIT MATCHES — the caller's own right, checked here and passed to apiWrite as it is.
- *   2. MATCH COUNT — refused if the field has ever hosted a match. The API does NOT check: a
- *      field with a live match on it deletes with a 2xx and leaves the match pointing at a row
- *      nothing will render. Proven on staging.
+ *   2. MATCHES — a field that has hosted a match is RETIRED rather than deleted (same call, 2026-12-03),
+ *      and refused while it has any upcoming match. The API does NOT check: a field with a live match
+ *      on it deletes with a 2xx and the match keeps listing and booking. Proven on staging.
  *   3. TYPED NAME — the client requires the exact field name before it will call this, and the
  *      route requires it too, because a client-side confirmation is a courtesy. */
 export async function DELETE(req: Request) {
@@ -335,13 +369,23 @@ export async function DELETE(req: Request) {
     const { count, error: cErr } = await sb.from("mdapi_matches")
       .select("api_id", { count: "exact", head: true }).eq("field_id", id);
     if (cErr) throw new Error(`match count failed: ${cErr.message}`);
-    const block = deleteBlock(count ?? 0);
-    if (!block.ok) return Response.json({ error: block.reason }, { status: 409 });
+    /* A FIELD THAT HAS HOSTED MATCHES IS RETIRED, NOT DELETED (2026-12-03): the same soft delete, after a
+     * fresh upcoming check here, because a check the modal made a minute ago is a courtesy. Any upcoming
+     * match, or a check that could not be completed, refuses. */
+    const retiring = !deleteBlock(count ?? 0).ok;
+    if (retiring) {
+      let u: Awaited<ReturnType<typeof upcomingOnField>>;
+      try { u = await upcomingOnField(envNow(), id); } catch (e) {
+        return Response.json({ error: `Not retired: could not check upcoming matches (${e instanceof Error ? e.message.slice(0, 160) : "read failed"})` }, { status: 502 });
+      }
+      const rb = retireBlock(u);
+      if (!rb.ok) return Response.json({ error: rb.reason, upcoming: u.upcoming, more: u.more }, { status: 409 });
+    }
 
     const saveId = randomUUID();
     const { outcome, error } = await recordWrite(
       {
-        env: envNow(), source: "Fields · delete",
+        env: envNow(), source: retiring ? "Fields · retire" : "Fields · delete",
         actorName: auth.email, actorEmail: auth.email, saveId,
         matchId: null, matchName: null,
         method: "DELETE", path: `/admin/fields/${id}`,
@@ -360,7 +404,7 @@ export async function DELETE(req: Request) {
     const gone = (await readBack(envNow(), id)) == null;
     return Response.json({
       verdict: gone ? "LANDED" : outcome === "unknown" ? "UNKNOWN" : "FAILED",
-      id, error: error ? error.message.slice(0, 200) : null,
+      id, retired: retiring, error: error ? error.message.slice(0, 200) : null,
     }, { status: gone ? 200 : 502 });
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message.slice(0, 200) : "delete failed" }, { status: 500 });

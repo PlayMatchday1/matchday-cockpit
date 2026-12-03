@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import {
   FORMATS, formatTotal, formatShort, formatLabel, recommendationReadout,
   createBody, updateBody, CREATE_KEYS, UPDATE_KEYS, SERVER_REQUIRED, missingRequired,
-  coerceZip, deleteBlock, validPhone, isMapped, orphanLinks,
+  coerceZip, deleteBlock, validPhone, isMapped, orphanLinks, mergeUpcoming, retireBlock,
   phoneAuditNote, IMAGE_HOST,
 } from "../src/lib/fieldsModel";
 import { presignedPutHeaders, fieldUploadTag } from "../src/lib/fieldPhotos";
@@ -141,6 +141,31 @@ console.log("\ndelete — Clubhouse refuses what the API allows");
   is("…and the button says the count", deleteBlock(574).reason, "Cannot delete: this field has hosted 574 matches");
   is("one match is singular", deleteBlock(1).reason, "Cannot delete: this field has hosted 1 match");
   is("a field with no matches may be deleted", deleteBlock(0).ok, true);
+
+  /* RETIRE (2026-12-03): a field with past matches is retired, refused while ANY upcoming match that is
+   * not cancelled stands. Upcoming = the live list (fieldId filter, no fromDate) plus our copy from today. */
+  {
+    const live = { totalItems: 2, data: [
+      { id: 901, fieldId: 430, startDate: "2026-12-06T19:00:00.000Z", name: "Sat night", isCancelled: false },
+      { id: 902, fieldId: 430, startDate: "2026-12-05T18:30:00.000Z", name: null, isCancelled: true },
+    ] };
+    const mirror = [
+      { api_id: 900, start_date: "2026-12-03 20:00:00+00", name: "In progress" },
+      { api_id: 901, start_date: "2026-12-06 19:00:00+00", name: "Sat night" },
+    ];
+    const u = mergeUpcoming(430, live, mirror);
+    is("upcoming: a cancelled live match does not count, our copy's in-progress match does, no double count", u.upcoming.map((m) => m.id), [900, 901]);
+    is("…soonest first, start kept as WALL CLOCK digits (never shifted through Date)", u.upcoming.map((m) => m.startDate), ["2026-12-03T20:00", "2026-12-06T19:00"]);
+    is("one upcoming match blocks retiring, naming the count", retireBlock(u), { ok: false, reason: "Cannot retire: this field has 2 upcoming matches" });
+    is("a list longer than its page still blocks and counts the rest", retireBlock(mergeUpcoming(430, { totalItems: 101, data: [] }, [])).reason, "Cannot retire: this field has 101 upcoming matches");
+    is("CONTROL: no upcoming match anywhere: retiring is allowed", retireBlock(mergeUpcoming(430, { totalItems: 0, data: [] }, [])).ok, true);
+    let threw = "";
+    try { mergeUpcoming(430, { totalItems: 1, data: [{ id: 5, fieldId: 102, startDate: "2026-12-06T19:00:00.000Z" }] }, []); } catch (e) { threw = String(e); }
+    (/other fields/.test(threw)) ? ok("a live row on ANOTHER field means the filter was ignored: the check throws instead of trusting it") : bad("a live row on ANOTHER field means the filter was ignored: the check throws instead of trusting it", threw);
+    threw = "";
+    try { mergeUpcoming(430, { error: "x" }, []); } catch (e) { threw = String(e); }
+    (/did not come back as a list/.test(threw)) ? ok("a live answer that is not a list throws (it is not an empty one)") : bad("a live answer that is not a list throws (it is not an empty one)", threw);
+  }
 
   // TYPE THE NAME. Not the word DELETE — the thing being destroyed.
   /* THE TYPED-NAME ASSERTIONS STOOD HERE, five of them, and went with deleteConfirmed on

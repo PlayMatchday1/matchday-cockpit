@@ -1,6 +1,6 @@
 // POST /api/lifecycle/dataroom — Player Data Room (rebuilt 2026-11-09 as a campaign list builder).
 // Body.mode:
-//   "meta"                       cities, live fields (+ the hidden ones folded into them), pivot months
+//   "meta"                       cities, every field played on (retired included; duplicates folded), pivot months
 //   "played"   { filters, sort } the Played list: count, contact gaps, the first rows (phones masked)
 //   "never"    { filters, sort } the Never played list, the same shape
 //   "playedCsv" / "neverCsv"     every row, as Klaviyo imports it
@@ -11,8 +11,12 @@
 // and grouped them in memory; the first open on a cold instance took 12.9–17.7 s (Vercel logs,
 // 2026-11-03 and 2026-11-08) behind a "building…" label. Every list and table is now one SQL call.
 //
-// THE FIELD LIST is MatchDay's own (GET /cities + GET /admin/fields — two GETs, the Fields page's
-// pair, cached ten minutes per instance), because only it knows which fields are hidden.
+// THE FIELD LIST is every field our copy of matches has played on (mdapi_matches), plus any live field
+// with none yet, cached ten minutes per instance. Changed 2026-12-03 (Ryan) for retiring fields: it was
+// MatchDay's live list (GET /admin/fields), which drops a retired field and with it the field's history
+// from this filter. MatchDay's live list is still read, once, for one job only: which hidden fields FOLD
+// into a live field at the same venue (dataRoomLists foldHidden: the duplicate and event copies, e.g.
+// 1948 "Lowell ... Discount" into 1387). A retired field with no live field at its venue is listed on its own.
 
 import { loadActiveCities } from "@/lib/activeCities";
 import { authenticateLifecycle } from "@/lib/lifecycleAuth";
@@ -57,23 +61,30 @@ async function readMeta(sb: SupabaseClient): Promise<Meta> {
   if (links.error) throw new Error(`fin_venue_fields: ${links.error.message}`);
   if (venues.error) throw new Error(`fin_venues: ${venues.error.message}`);
 
-  let fields: LiveField[] = [], cities: Meta["cities"] = [], fieldsSource: Meta["fieldsSource"] = "matchday", fieldsNote: string | null = null;
+  let fields: LiveField[] = [], cities: Meta["cities"] = [], fieldsSource: Meta["fieldsSource"] = "mirror", fieldsNote: string | null = null;
+  // Every field ever played on, newest match's title and city. Paged and ordered; an error is raised, not folded into fewer fields.
+  const played = new Map<number, LiveField>();
+  for (let off = 0; ; off += 1000) {
+    const { data, error } = await sb.from("mdapi_matches").select("field_id, field_title, city_identifier")
+      .not("field_id", "is", null).is("deleted_at", null).order("start_date", { ascending: false }).order("api_id").range(off, off + 999);
+    if (error) throw new Error(`mdapi_matches fields: ${error.message}`);
+    for (const r of data ?? []) {
+      const id = Number(r.field_id);
+      if (!played.has(id)) played.set(id, { id, title: String(r.field_title ?? `Field ${id}`), city: r.city_identifier ?? null });
+    }
+    if (!data || data.length < 1000) break;
+  }
+  let live: LiveField[] | null = null;
   try {
     const dir = citiesWithFields(await fetchCityDirectory("production"));
-    cities = dir.filter((c) => c.abbr).map((c) => ({ code: c.abbr!, name: c.display }));
-    fields = dir.flatMap((c) => c.fields.map((f) => ({ id: f.id, title: f.title, city: c.abbr })));
+    live = dir.flatMap((c) => c.fields.map((f) => ({ id: f.id, title: f.title, city: c.abbr })));
+    fieldsSource = "matchday";
+    for (const f of live) if (!played.has(f.id)) played.set(f.id, f);
   } catch (e) {
-    /* MatchDay unreachable: fall back to the fields that had a match in the last 120 days. That list
-     * cannot tell a hidden field from a live one, and the panel says so. */
-    fieldsSource = "mirror";
-    fieldsNote = `MatchDay's field list did not load (${e instanceof Error ? e.message.slice(0, 120) : "error"}), so fields come from recent matches and may include hidden ones.`;
-    const since = new Date(Date.now() - 120 * 86_400_000).toISOString();
-    const { data } = await sb.from("mdapi_matches").select("field_id, field_title, city_identifier").gte("start_date", since).not("field_id", "is", null).limit(5000);
-    const seen = new Map<number, LiveField>();
-    for (const r of data ?? []) if (!seen.has(Number(r.field_id))) seen.set(Number(r.field_id), { id: Number(r.field_id), title: String(r.field_title ?? `Field ${r.field_id}`), city: r.city_identifier ?? null });
-    fields = [...seen.values()].sort((a, b) => a.title.localeCompare(b.title));
-    cities = [...new Set(fields.map((f) => f.city).filter((c): c is string => !!c))].map((code) => ({ code, name: cityName(code) })).sort((a, b) => a.name.localeCompare(b.name));
+    fieldsNote = `MatchDay's field list did not load (${e instanceof Error ? e.message.slice(0, 120) : "error"}), so duplicate fields are listed on their own instead of folded into their venue's field.`;
   }
+  fields = [...played.values()].sort((a, b) => a.title.localeCompare(b.title));
+  cities = [...new Set(fields.map((f) => f.city).filter((c): c is string => !!c))].map((code) => ({ code, name: cityName(code) })).sort((a, b) => a.name.localeCompare(b.name));
   /* THE CITY LIST IS growth_cities (lib/activeCities, Ryan 2026-11-09), in the Daily Matches order:
    * Philadelphia included, Warsaw and anything else outside active operations left out, and their
    * fields with them. MatchDay's directory still says which FIELDS are live. */
@@ -82,7 +93,9 @@ async function readMeta(sb: SupabaseClient): Promise<Meta> {
   cities = active.map((c) => ({ code: c.code, name: c.name }));
   fields = fields.filter((f) => !f.city || activeCodes.has(f.city));
   const vlinks: VenueLink[] = (links.data ?? []).map((l) => ({ venue: Number(l.fin_venue_id), field: Number(l.mdapi_field_id), title: String(l.field_title_at_link ?? ""), excluded: l.excluded_from_venue === true }));
-  const fold = foldHidden(fields, vlinks);
+  // Fold against MatchDay's LIVE fields (hidden = not on it); the folded copies leave the list, as before.
+  const fold = live ? foldHidden(live, vlinks) : {};
+  fields = fields.filter((f) => fold[f.id] == null);
   const byVenue = new Map<number, number[]>();
   for (const l of vlinks) if (!l.excluded) (byVenue.get(l.venue) ?? byVenue.set(l.venue, []).get(l.venue)!).push(l.field);
   const today = chicagoToday();

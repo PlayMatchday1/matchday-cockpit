@@ -9817,3 +9817,23 @@ at `apps/api/src/core/stripe/stripe.service.ts`; six `GET /admin/players/{id}` o
   written. Killed while reading: no roster row written. Killed between batches: earlier batches fresh, later rows at
   the previous run's values, nothing marked gone. The next run reads the window again and writes and marks it all. The
   gate takes the bulk slot per request with a lease of the request timeout plus 5 s, so a killed run does not hold it.
+
+## Retiring a field from Clubhouse (2026-12-03)
+
+- **Match Ops > Fields: a field that has hosted matches is RETIRED, not deleted** (Ryan, 2026-12-03). Same call,
+  `DELETE /admin/fields/{id}`, which only sets `deleted_at` (see "Duplicate fields retired" above): the app's
+  `GET /fields?cityId=` and `GET /admin/fields` leave it out, past matches keep it. change_log source "Fields · retire".
+- **Refused while the field has any upcoming match that is not cancelled**, checked when the panel opens and again in
+  the route before the write (`/api/fields` DELETE, `fieldsModel` `mergeUpcoming` / `retireBlock`). Upcoming = live
+  `GET /admin/matches?fieldId={id}&page=1&limit=100` (no fromDate: starts after now minus 15 min, true UTC) plus our
+  copy's matches on the field from the start of today, Central calendar day, wall clock (covers a match in progress the
+  live list has dropped). A live row on another field throws (filter ignored), and so does a failed read: no retire.
+- **Evidence, production, 2026-12-03 ~05:4x UTC, read only:** `GET /admin/matches?fieldId=102&page=1&limit=100` → totalItems
+  70, 70 rows, every row on 102, rows carry `id`, `fieldId`, `startDate`, `name`, `isCancelled`; our copy 70; verdict
+  blocked (70). Field 430 Hammond Park → totalItems 0, our copy 0; verdict allowed. Nothing was retired.
+- **No unretire yet.** The backend has no restore endpoint; the confirm says so. Backend branch `feat/field-retire`
+  (restore, `includeDeleted`, the upcoming-match refusal, player 404 and join refusal) is in progress, not deployed.
+- **History pages keep retired fields:** Data Room's field filter now lists every field in `mdapi_matches` (plus live
+  fields with no match yet); MatchDay's live list is read only to fold hidden duplicate copies into a live field at the
+  same venue (21 folded on 2026-12-03, all duplicates or event copies, e.g. 1948 → 1387; 430 has no other field at its
+  venue). Churn's field list no longer drops fields missing from MatchDay's live list.

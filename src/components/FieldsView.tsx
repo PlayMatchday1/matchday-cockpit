@@ -24,7 +24,7 @@ import { useCoversStatus } from "@/components/covers/coversClient";
 import { LOCAL_PAGES } from "@/lib/matchEnv";
 import {
   FORMATS, PITCH_OPTIONS, formatShort, recommendationReadout, missingRequired,
-  updateBody, deleteBlock, validPhone,
+  updateBody, deleteBlock, validPhone, type UpcomingMatch,
   PHOTOS_READ_ONLY_NOTE, type Link,
 } from "@/lib/fieldsModel";
 
@@ -114,6 +114,10 @@ export default function FieldsView() {
   const [result, setResult] = useState<{ lines: string[]; bad: boolean } | null>(null);
   /* WHICH REPLACED delText. The confirmation is a yes/no now, not a typing exercise. */
   const [confirming, setConfirming] = useState(false);
+  /* THE RETIRE CHECK for the open field: null until read, then its upcoming matches or why it failed. */
+  const [retireCheck, setRetireCheck] = useState<
+    { state: "loading" } | { state: "error"; error: string } | { state: "ok"; upcoming: UpcomingMatch[]; more: number } | null
+  >(null);
 
   /* ── THE VENUE HALF OF THE DRAWER ───────────────────────────────────────────────────────────
    * fin_venues is ONE row behind two sections. canFinance only disables the controls; the refusal
@@ -241,12 +245,12 @@ export default function FieldsView() {
 
   const openNew = () => {
     setMode("new"); setCurId(null); setOrig(blank()); setDraft(blank());
-    setPitches(1); setPhones([]); setPhoneIn(""); setResult(null); setConfirming(false); void loadVenue(null);
+    setPitches(1); setPhones([]); setPhoneIn(""); setResult(null); setConfirming(false); setRetireCheck(null); void loadVenue(null);
     setOpen(true);
   };
   const openEdit = (f: Field) => {
     setMode("edit"); setCurId(f.id ?? null); setOrig(draftOf(f)); setDraft(draftOf(f));
-    setPitches(1); setPhoneIn(""); setResult(null); setConfirming(false);
+    setPitches(1); setPhoneIn(""); setResult(null); setConfirming(false); setRetireCheck(null);
     setPhones([]); void loadPhones(f.id); void loadVenue(f.id ?? null);
     setOpen(true);
   };
@@ -482,7 +486,39 @@ export default function FieldsView() {
     setBusy(false);
   };
 
+  /* RETIRE (2026-12-03): a field with past matches. Opening the panel reads its upcoming matches fresh;
+     the route checks again before it writes. */
+  const openRetire = async () => {
+    if (!cur) return;
+    setConfirming(true); setRetireCheck({ state: "loading" });
+    const h = await headers();
+    if (!h) { setRetireCheck({ state: "error", error: "Not signed in." }); return; }
+    try {
+      const r = await fetch(`/api/fields?upcomingFor=${cur.id}`, { headers: h });
+      const j = await r.json();
+      if (!r.ok) setRetireCheck({ state: "error", error: j.error ?? `HTTP ${r.status}` });
+      else setRetireCheck({ state: "ok", upcoming: j.upcoming ?? [], more: Number(j.more ?? 0) });
+    } catch (e) {
+      setRetireCheck({ state: "error", error: e instanceof Error ? e.message : "check failed" });
+    }
+  };
+
+  const retire = async () => {
+    if (!cur || busy) return;
+    setBusy(true);
+    const h = await headers();
+    if (h) {
+      const r = await fetch(`/api/fields?id=${cur.id}&confirm=${encodeURIComponent(cur.title ?? "")}`, { method: "DELETE", headers: h });
+      const j = await r.json();
+      if (r.status === 409 && Array.isArray(j.upcoming)) setRetireCheck({ state: "ok", upcoming: j.upcoming, more: Number(j.more ?? 0) });
+      setResult({ lines: [j.verdict === "LANDED" ? "Field retired." : (j.error ?? `Retire ${j.verdict}.`)], bad: j.verdict !== "LANDED" });
+      if (j.verdict === "LANDED") { await load(); close(); }
+    }
+    setBusy(false);
+  };
+
   const delBlock = cur ? deleteBlock(cur.matchCount) : { ok: false, reason: "Delete field" };
+  const upcomingN = retireCheck?.state === "ok" ? retireCheck.upcoming.length + retireCheck.more : null;
   const fmtTotal = Number(draft.recommendedPlayerCount) || null;
 
   return (
@@ -929,7 +965,8 @@ export default function FieldsView() {
                 <div>
                   <b>{delBlock.ok ? "This field has never hosted a match" : delBlock.reason}</b>
                   {/* WHEN DELETE IS OFF, THE PANEL SAYS WHY (Ryan, 2026-11-12): a greyed button with no reason is what hid the bolt. */}
-                  {!delBlock.ok && <span data-testid="fv-delete-off">Its past matches still point at it, so it stays.</span>}
+                  {!delBlock.ok && <span data-testid="fv-delete-off">Its past matches keep it, so it can be retired instead: gone from the app and from Clubhouse's planning pages, still on past matches and reports.</span>}
+                  {!delBlock.ok && !data?.deleteEnabled && <span>{(data?.deleteOff ?? "Retiring is not available right now.").replace("Deleting", "Retiring")}</span>}
                   {delBlock.ok && !data?.deleteEnabled && <span data-testid="fv-delete-off">{data?.deleteOff ?? "Delete is not available right now."}</span>}
                 </div>
               </div>
@@ -955,6 +992,54 @@ export default function FieldsView() {
                   <div style={{ marginTop: 10 }}>
                     <button className="fv-danger" data-testid="fv-del-open"
                       disabled={!data?.deleteEnabled || busy} onClick={() => setConfirming(true)}>Delete field</button>
+                  </div>
+                )
+              )}
+              {!delBlock.ok && (
+                confirming ? (
+                  <div className="fv-confirm" data-testid="fv-retire-ask">
+                    {retireCheck?.state === "loading" && <span className="fv-hint">Checking upcoming matches…</span>}
+                    {retireCheck?.state === "error" && (
+                      <span className="fv-hint fv-bad" data-testid="fv-retire-err">Could not check upcoming matches, so it cannot be retired now. {retireCheck.error}</span>
+                    )}
+                    {retireCheck?.state === "ok" && upcomingN! > 0 && (
+                      <div data-testid="fv-retire-blocked">
+                        <b>Cannot retire: {upcomingN} upcoming match{upcomingN === 1 ? "" : "es"}</b>
+                        <span className="fv-hint">Move or cancel these first.</span>
+                        <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                          {retireCheck.upcoming.map((m) => (
+                            <li key={m.id}>
+                              <a href={`/match-ops/matches/${m.id}`} target="_blank" rel="noreferrer">
+                                {m.startDate.slice(0, 10)} {m.startDate.slice(11, 16)}{m.name ? ` · ${m.name}` : ""} · #{m.id}
+                              </a>
+                            </li>
+                          ))}
+                          {retireCheck.more > 0 && <li>and {retireCheck.more} more</li>}
+                        </ul>
+                      </div>
+                    )}
+                    {retireCheck?.state === "ok" && upcomingN === 0 && (
+                      <>
+                        <b>Retire {cur?.title}?</b>
+                        <span className="fv-hint" data-testid="fv-retire-note">
+                          0 upcoming matches. It leaves the player app and Clubhouse&apos;s field lists and pickers; its {cur?.matchCount.toLocaleString("en-US")} past matches keep it.
+                          Unretire is not available yet: undoing this needs a backend database change until the restore endpoint ships.
+                        </span>
+                      </>
+                    )}
+                    <div className="fv-cacts">
+                      <button className="fv-chip" data-testid="fv-retire-cancel" onClick={() => { setConfirming(false); setRetireCheck(null); }}>Cancel</button>
+                      {retireCheck?.state === "ok" && upcomingN === 0 && (
+                        <button className="fv-danger" data-testid="fv-retire"
+                          disabled={!data?.deleteEnabled || busy}
+                          onClick={() => void retire()}>Retire</button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 10 }}>
+                    <button className="fv-danger" data-testid="fv-retire-open"
+                      disabled={!data?.deleteEnabled || busy} onClick={() => void openRetire()}>Retire field</button>
                   </div>
                 )
               )}

@@ -13,7 +13,7 @@ import {
   DAYS_OPTIONS, DEFAULT_DAYS, DEFAULT_SORT, SORT_KEYS, TIERS, applyFilter, columns, defaultSince, sortShown, tierCounts, toCsv,
   type Display, type SortDir, type SortKey, type Tier,
 } from "@/lib/churnModel";
-import { formerStaff, liveVenueKeys, loadBase, winbacks } from "@/lib/churnLoad";
+import { formerStaff, loadBase, winbacks } from "@/lib/churnLoad";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -40,7 +40,7 @@ export async function GET(req: Request) {
   const page = Math.max(0, Number(sp.get("page") ?? 0) || 0);
 
   try {
-    const [base, staff, live, active] = await Promise.all([loadBase(auth.supabase, sp.get("fresh") === "1"), formerStaff(auth.supabase), liveVenueKeys(auth.supabase), loadActiveCities(auth.supabase)]);
+    const [base, staff, active] = await Promise.all([loadBase(auth.supabase, sp.get("fresh") === "1"), formerStaff(auth.supabase), loadActiveCities(auth.supabase)]);
     /* The city list is growth_cities via lib/activeCities (the one list, read fresh within a minute),
      * every visible city with a code. */
     const activeCities = active.filter((c): c is { name: string; code: string } => !!c.code);
@@ -63,11 +63,11 @@ export async function GET(req: Request) {
     for (const r of inRangeAll) if (r.city) cityCount.set(r.city, (cityCount.get(r.city) ?? 0) + 1);
     const cities = activeCities.map((c) => ({ code: c.code, name: c.name, players: cityCount.get(c.code) ?? 0 }));
 
-    // Fields: usual fields in range here, live ones only (the retired duplicates are already folded into
-    // their real venue by churn_player_field).
+    // Fields: every usual field in range here, from our copy (churn_player_field, which already folds the
+    // duplicate fields into their real venue). Until 2026-12-03 this kept MatchDay's LIVE fields only, so a
+    // retired field's players lost their field in this list (Ryan: retired fields stay in history).
     const fieldMap = new Map<number, { key: number; label: string; players: number }>();
     for (const r of inCity) {
-      if (live && !live.has(r.fieldKey)) continue;
       const e = fieldMap.get(r.fieldKey) ?? fieldMap.set(r.fieldKey, { key: r.fieldKey, label: r.field, players: 0 }).get(r.fieldKey)!;
       e.players++;
     }
@@ -96,7 +96,7 @@ export async function GET(req: Request) {
     return Response.json({
       today, refreshedAt: base.refreshedAt,
       filter: { days, since, city, field, tier, sort, dir },
-      cities, fields, liveFieldsKnown: live != null,
+      cities, fields,
       counts, total: inTier.length, page, pageSize: PAGE_SIZE,
       columns: columns(fieldScoped).map((c) => ({ key: c.key, label: c.label })),
       rows: rows.map((r) => ({ ...r, cityName: cityName(r.city) })),
