@@ -263,6 +263,48 @@ async function main() {
     is("…and no MATCH row is tombstoned on a stopped run", db.writes.filter((w) => w.table === "mdapi_matches" && w.op === "update").length, 0);
   }
 
+  console.log("\n— a run the platform kills halfway leaves nothing half-written, and the next run repairs it (2026-12-03) —");
+  {
+    /* A KILL IS NOT A THROW. Vercel ends the function at 300 s wherever it is awaiting, so nothing after
+     * that await runs: no catch, no finally. Simulated by an await that never settles, then abandoning
+     * the run. The order that makes a kill safe: every roster is read into memory first; only then are
+     * rows written, each batch one PostgREST statement (all of it or none of it); only after every write
+     * are removed bookings marked. A write the kill interrupts is recorded here as attempted: in Postgres
+     * that one statement either committed whole or not at all. */
+    const never = () => new Promise<never>(() => {});
+    const abandon = async (p: Promise<unknown>) => { await Promise.race([p.catch(() => {}), new Promise((r) => setTimeout(r, 50))]); };
+    const m = (id: number) => ({ id, fieldId: 9, startDate: "2026-12-03T19:00:00.000Z", _count: { players: 250 }, field: { title: "F", city: { abbr: "AUS", name: "Austin" } } });
+    const list = { totalItems: 3, data: [m(901), m(902), m(903)] };
+    const roster = (mid: number) => Array.from({ length: 250 }, (_, i) => ({ id: mid * 1000 + i, userId: i + 1, paidStatus: "PAID" }));
+    const players = (db: { writes: Op[] }) => db.writes.filter((w) => w.table === "mdapi_match_players");
+    const opts = { fromDate: "2026-12-01", toDate: "2026-12-09", rosters: "all" as const, mode: "hourly" };
+
+    // KILLED WHILE READING ROSTERS (the third roster never answers).
+    const dbA = fakeDb(() => ({ data: [], error: null }));
+    const baseA = fakeBase((c) => (c.path === "/admin/matches" ? list : c.path === "/admin/matches/903/players" ? never() : roster(Number(c.path.split("/")[3]))));
+    await abandon(syncMdapiMatches(dbA, { ...opts, client: getPacedClient({ base: baseA, sleep: async () => {} }) }));
+    is("killed mid-read: two rosters were read, the third was in flight", baseA.calls.map((c) => c.path), ["/admin/matches", "/admin/matches/901/players", "/admin/matches/902/players", "/admin/matches/903/players"]);
+    is("…and NO roster row was written or marked gone (rows are written only after every read)", players(dbA).length, 0);
+    is("CONTROL: the match list it had read in full was written", dbA.writes.filter((w) => w.table === "mdapi_matches" && w.op === "upsert").length, 1);
+
+    // KILLED BETWEEN ROW BATCHES (750 rows: the second batch of 500 never answers).
+    let upserts = 0;
+    const dbB = fakeDb((o) => (o.table === "mdapi_match_players" && o.op === "upsert" && ++upserts === 2 ? (never() as never) : { data: [], error: null }));
+    const baseB = fakeBase((c) => (c.path === "/admin/matches" ? list : roster(Number(c.path.split("/")[3]))));
+    await abandon(syncMdapiMatches(dbB, { ...opts, client: getPacedClient({ base: baseB, sleep: async () => {} }) }));
+    const upB = players(dbB).filter((w) => w.op === "upsert").map((w) => (w.payload as unknown[]).length);
+    is("killed mid-write: batch 1 (500 rows) written, batch 2 (250) attempted and never answered", upB, [500, 250]);
+    is("…and NOTHING was marked gone (that pass runs only after every row is written)", players(dbB).filter((w) => w.op === "update").length, 0);
+
+    // THE NEXT RUN, same rosters, nothing in its way.
+    const dbC = fakeDb((o) => (o.op === "update" ? { data: [], error: null } : { data: [], error: null }));
+    const baseC = fakeBase((c) => (c.path === "/admin/matches" ? list : roster(Number(c.path.split("/")[3]))));
+    const r = await syncMdapiMatches(dbC, { ...opts, client: getPacedClient({ base: baseC, sleep: async () => {} }) });
+    is("the next run reads every roster in the window again", r.rostersRead, 3);
+    is("…writes every row (500 + 250), the ones the killed run never wrote included", players(dbC).filter((w) => w.op === "upsert").map((w) => (w.payload as unknown[]).length), [500, 250]);
+    is("…and runs the removed-booking pass on every roster it read", players(dbC).filter((w) => w.op === "update").flatMap((w) => w.args.filter((a) => a[0] === "eq" && a[1] === "match_api_id").map((a) => a[2])), [901, 902, 903]);
+  }
+
   console.log("\n— which rosters the hourly run re-reads —");
   {
     const now = new Date("2026-10-21T20:00:00Z");

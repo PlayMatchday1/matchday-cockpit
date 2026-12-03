@@ -9803,3 +9803,17 @@ at `apps/api/src/core/stripe/stripe.service.ts`; six `GET /admin/players/{id}` o
   marks `checkedInAt`, `checkInStatus`, `checkInMethod`, `checkInSyncedAt` and `checkedInByUserId` `@Exclude()`
   (`user-match-for-response.dto.ts:194-203`), and a check-in writes only those columns, never `userStatus`
   (`check-in.service.ts:274-276`). `raw->>'checkedInAt'` is always null in `mdapi_match_players`.
+
+**Measured 2026-12-03 for the hourly roster pass** (`vercel metrics` vercel.function_invocation.*, route
+/api/sync/matches/hourly, production; `fin_sync_log`):
+- **Peak memory 278 to 342 MB per run against 2.05 GB provisioned** (nine invocations, 2026-12-02 21:40 to 2026-12-03
+  04:40 UTC; the seven-day-window runs were the heavier ones).
+- **Run time:** seven-day window 218 to 224 s at 188 requests; four-day window 147 s at 127 requests (04:40 UTC), so
+  about 1.16 s a request. The busiest six-day stretch since 2025-12-01 is 136 matches (from 2026-11-29); busiest single
+  day 46 (2026-03-15). At 136 rosters that is about 165 s. A production API answering in 2 s a request instead of about
+  0.2 s would take a run to the limit.
+- **A run killed halfway** (guard: mdapi-pacing-test, "kills halfway"): every roster is read before any roster row is
+  written, rows go in batches of 500, each one statement, and removed bookings are marked only after every row is
+  written. Killed while reading: no roster row written. Killed between batches: earlier batches fresh, later rows at
+  the previous run's values, nothing marked gone. The next run reads the window again and writes and marks it all. The
+  gate takes the bulk slot per request with a lease of the request timeout plus 5 s, so a killed run does not hold it.
