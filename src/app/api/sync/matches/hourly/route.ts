@@ -3,9 +3,9 @@
 // /api/sync/matches was firing once to three times a day, so Lapsed Spots and every roster page showed
 // bookings that production had dropped hours earlier (lib/mdapiMatchesSync.ts hourlyRosterWindow).
 //
-// WHAT IT READS: the match list and EVERY roster for yesterday through a week ahead, through the paced
-// client (one request a second, no retries, the first error stops the run, the bulk lane of the
-// MatchDay gate). About 75 roster reads. Bookings the API no longer returns leave our copy in the same
+// WHAT IT READS: the match list and EVERY roster for yesterday through four days ahead
+// (hourlyRosterWindow), through the paced client (one request a second, no retries, the first error
+// stops the run, the bulk lane of the MatchDay gate). About 120 requests. Bookings the API no longer returns leave our copy in the same
 // run (removePlayersGone). Matches further out keep the 11:10 UTC run and the night pass.
 //
 // IT STANDS DOWN in the night pass hour (08 UTC, which reads every roster) and when another

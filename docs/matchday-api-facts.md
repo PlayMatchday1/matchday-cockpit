@@ -9787,7 +9787,8 @@ at `apps/api/src/core/stripe/stripe.service.ts`; six `GET /admin/players/{id}` o
   Dec 2. The Vercel 11:10 UTC run is daily. And a row the API stopped returning was only marked gone by the night pass,
   after missing two runs of the same slice (`tombstonePlayersMissing`), so a removed booking stayed one to two days.
 - **Fixed 2026-12-02.** `/api/sync/matches/hourly` (vercel.json, :40 every hour except 08 and 11 UTC) reads every
-  roster from yesterday to a week ahead; every run marks gone, at once, exactly the rows of each roster it read that the
+  roster from yesterday to four days ahead (first shipped at a week ahead: 188 requests and 218 to 224 s a run, so
+  narrowed); the first run (21:40 UTC) marked 379 rows gone, the five ids among them at 21:44; every run marks gone, at once, exactly the rows of each roster it read that the
   API did not return (`removePlayersGone`, `src/lib/mdapiMatchesSync.ts`). The workflow file is unchanged (this token
   cannot push workflow changes), so the hourly route stands down when another mdapi-matches run started in the last 20
   minutes.

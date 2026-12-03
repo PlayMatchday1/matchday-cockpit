@@ -360,11 +360,14 @@ export function defaultIncrementalWindow(now: Date = new Date()): {
  * every hour by /api/sync/matches/hourly (vercel.json). WHY: the "hourly" GitHub Actions run of
  * /api/sync/matches was being fired 13 to 15 times a day in August, 4 to 6 in September and October,
  * 3 in late November and once a day on Dec 1 and 2 (GitHub's scheduler, not our code), so a booking
- * removed at 9 AM was still on Lapsed Spots that night. This window is where staff act on spots, and
- * at about 8 matches a day it is ~75 roster reads, about 90 s at the paced client's one a second.
+ * removed at 9 AM was still on Lapsed Spots that night. This window is where staff act on spots.
+ * SIZED FROM THE FIRST RUNS, NOT A GUESS: at yesterday..+7 the first six runs (2026-12-02 21:40 to
+ * 2026-12-03 02:40 UTC) each made 188 requests and took 218 to 224 s of the 300 s limit (~19 matches a
+ * day, not the 8 assumed), and a run cut off before its upsert writes nothing. Yesterday..+4 is about
+ * 120 requests. Matches further out keep the 11:10 UTC run and the night pass.
  * Dates are compared as calendar days on the API's wall-clock start_date; a day of slack each side. */
 export const HOURLY_BACK_DAYS = 1;
-export const HOURLY_AHEAD_DAYS = 7;
+export const HOURLY_AHEAD_DAYS = 4;
 export function hourlyRosterWindow(now: Date = new Date()): { fromDate: string; toDate: string } {
   return {
     fromDate: ymdUtc(new Date(now.getTime() - HOURLY_BACK_DAYS * 86_400_000)),
