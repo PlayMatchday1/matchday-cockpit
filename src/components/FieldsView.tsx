@@ -1005,7 +1005,7 @@ export default function FieldsView() {
                     {retireCheck?.state === "ok" && upcomingN! > 0 && (
                       <div data-testid="fv-retire-blocked">
                         <b>Cannot retire: {upcomingN} upcoming match{upcomingN === 1 ? "" : "es"}</b>
-                        <span className="fv-hint">Move or cancel these first.</span>
+                        <span className="fv-hint" style={{ display: "block" }}>Move or cancel these first.</span>
                         <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
                           {retireCheck.upcoming.map((m) => (
                             <li key={m.id}>
@@ -1021,7 +1021,7 @@ export default function FieldsView() {
                     {retireCheck?.state === "ok" && upcomingN === 0 && (
                       <>
                         <b>Retire {cur?.title}?</b>
-                        <span className="fv-hint" data-testid="fv-retire-note">
+                        <span className="fv-hint" style={{ display: "block" }} data-testid="fv-retire-note">
                           0 upcoming matches. It leaves the player app and Clubhouse&apos;s field lists and pickers; its {cur?.matchCount.toLocaleString("en-US")} past matches keep it.
                           Unretire is not available yet: undoing this needs a backend database change until the restore endpoint ships.
                         </span>
