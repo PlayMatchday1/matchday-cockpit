@@ -9885,3 +9885,25 @@ earlier rule, enforced in the match PUT/create routes); Slate Review's field P&L
 
 **There is no result entry anywhere in Clubhouse.** `teamHomeScore` / `teamAwayScore` are on the
 write client's deny-list (see the deny-list section above). Not for admins either.
+
+## Reviews 2.0: what the review data can and cannot say (2026-12-03)
+
+Read-only probes of our copy (`mdapi_reviews`, `review_replies`, service key, scratch scripts deleted):
+
+- **The tag vocabulary is 20 tags** (`tags_rating`, every review since 2025-06-01, 8,859 tagged). Eight
+  are praise and average 4.03 to 4.99 stars: QUALITY FIELD, COMPETITIVE MATCH, GREAT ATMOSPHERE, GREAT
+  MATCH MANAGER, GOOD EQUIPMENT, ON-TIME START AND FINISH, GOOD ATMOSPHERE, GOOD MATCH MANAGER. The other
+  twelve average 1.12 to 3.08 and are issues. `src/lib/reviewsPulse.ts` `PRAISE_TAGS` lists the eight by
+  name; anything else counts as an issue. `reviewTags.classifyTag` is substring based and calls
+  UNFRIENDLY MANAGER positive, so Reviews 2.0 does not use it.
+- **There is no no-show tag.** The only lateness tag is MANAGER WAS LATE (149 since 2025-06). A no-show is
+  not recorded anywhere a review can see. A match with no manager on it reads as an empty
+  `manager_first_name` on its reviews.
+- **There is no "not enough players" tag** and no free-text reason field: a review's why is its tags and
+  its comment, nothing else.
+- **Volume:** 14,631 reviews in 2026-06-07..12-03 (Last 90 days plus its comparison period). Read from
+  `/api/reviews?from&to` four pages of 1,000 at a time: about 1.7 s locally; aggregation 0.2 s.
+  Evidence: `src/app/api/reviews/route.ts` (windowed branch), `src/app/api/reviews/pulse/route.ts`.
+- **`review_replies` held 188 rows** on 2026-12-03, so the Pulse route reads it whole on every request.
+- **Reviews carry a manager NAME only.** The manager's email comes from `mdapi_matches.manager_email`
+  for matches with that first and last name in the period.

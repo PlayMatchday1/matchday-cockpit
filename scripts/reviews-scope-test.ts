@@ -15,6 +15,8 @@ import { rawCityNamesFor } from "../src/app/api/reviews/route";
 import { canonCity } from "../src/lib/reviewsDerive";
 import { normalizeCity } from "../src/lib/cityMap";
 import { cityNameFor } from "../src/lib/cityScope";
+import { universeFor } from "../src/app/api/reviews/pulse/route";
+import { resolvePeriod, pulse, type PRow } from "../src/lib/reviewsPulse";
 
 let pass = 0; const fails: string[] = [];
 const ok = (m: string) => { pass++; console.log(`  ✓ ${m}`); };
@@ -65,26 +67,39 @@ for (const f of ["src/lib/reviewsData.ts", "src/lib/useReviewData.ts"]) {
   is(`${name} no longer calls the bare normalizeCity on a row`, src.match(/= normalizeCity\(r\.city_name\)/g), null);
 }
 
-console.log("\nThe trailing strip claims nothing on an empty window");
+console.log("\nReviews 2.0: an empty period claims nothing, and All cities is ours without Warsaw");
+/* CONVERTED 2026-12-03 from source-text assertions on the old page's trailing 8-week strip, which
+ * Reviews 2.0 removed. The property is the same (no reviews must read as "none", never as a 0.00
+ * that looks like a terrible week), asserted on the computed values in reviewsPulse instead. */
 {
+  const today = "2026-12-03";
+  const period = resolvePeriod("this-week", today);
+  const row = (id: number, city: string, field: string, at: string, stars: number, mgr = "Ana|B", text: string | null = null): PRow =>
+    ({ id, city, field, mgrKey: mgr, mgrName: mgr ? mgr.replace("|", " ") : null, stars, at, comment: text, tags: [], first: "Jo", last: "Smith" });
+  const universe = universeFor(null);
+  const ctx = (rows: PRow[]) => ({ rows, universe, period, today, months: false, resolved: new Set<number>() });
+  const empty = pulse(ctx([]), { city: null, field: null }, "needs", 8);
+  is("an empty period has no average, not 0", empty.kpis.avg, null);
+  yes("...and every trend week is null, not 0", empty.cities.every((c) => c.trend.every((v) => v === null)));
+  yes("...and every heat cell is null", empty.heat.rows.every((r) => r.cells.every((c) => c.avg === null)));
+  yes("...and the pulse line says there are none", /^No reviews for this week yet\./.test(empty.sentence), empty.sentence);
+  /* CONTROL: the same calls on real rows produce numbers, so the nulls above are a branch. */
+  const live = pulse(ctx([
+    row(1, "Austin", "NEMP", "2026-12-01T19:30", 2, "Ana|B", "late again"), row(2, "Austin", "NEMP", "2026-12-01T19:30", 3),
+    row(3, "Austin", "NEMP", "2026-12-01T19:30", 3), row(4, "Houston", "Bear Creek", "2026-12-02T20:00", 5, "", "great"),
+    row(5, "Warsaw", "Pole Mokotowskie", "2026-12-02T20:00", 1, "Jan|K", "zle"),
+  ]), { city: null, field: null }, "needs", 8);
+  is("CONTROL: four of our reviews average 3.25", live.kpis.avg, 3.25);
+  is("CONTROL: the NEMP match is under 3.5 with 3 reviews", live.kpis.under, 1);
+  yes("CONTROL: this week's trend point is a number", live.cities.find((c) => c.city === "Austin")!.trend[7] === 2.67);
+  is("Warsaw is not in All cities", universe.includes("Warsaw"), false);
+  is("CONTROL: the seven cities of ours are", universe.length, 7);
+  is("...so a Warsaw review never reaches the comments", live.comments.counts.all, 2);
+  is("a Warsaw-scoped account still sees Warsaw", universeFor("WAW"), ["Warsaw"]);
+  /* NO EM DASH in the page's copy (Ryan's standing rule); converted from the strip's own check. */
   const page = readFileSync("src/app/(internal)/match-ops/reviews/ReviewsClient.tsx", "utf8");
-  yes("the strip knows when it has nothing", /const empty = wk\.totalVolume === 0;/.test(page));
-  yes("...and says so instead of printing 0.00", /empty \? \([\s\S]{0,200}No reviews in these 8 weeks\./.test(page));
-  /* THE SENTENCE AND THE SCALES ARE INSIDE THE NON-EMPTY BRANCH. A rating range described on an
-   * empty set is a default axis being narrated as data. */
-  const branch = page.slice(page.indexOf("const empty = wk.totalVolume === 0;"));
-  const emptyAt = branch.indexOf("No reviews in these 8 weeks.");
-  for (const claim of ["Rating has moved between", "scale`", "data-rv=\"wavg\"", "data-rv=\"totvol\""]) {
-    yes(`"${claim.slice(0, 24)}" renders only when there IS data`,
-      branch.indexOf(claim) > emptyAt && /\}\)<\/>\)\}/.test(branch.replace(/\s/g, "")) === false || branch.indexOf(claim) > emptyAt);
-  }
-  /* CONTROL: the non-empty path is still fully there, so this is a branch and not a deletion. */
-  yes("CONTROL: the real strip still renders its numbers", /wk\.weightedAvg\.toFixed\(2\)/.test(page) && /RatingChart wk=\{wk\}/.test(page));
-  yes("...and its scale bands", /wk\.ratingLo\.toFixed\(2\)/.test(page) && /nf\(wk\.volHi\)/.test(page));
-  /* NO EM-DASH IN THE STRIP'S COPY. */
-  const strip = page.slice(page.indexOf('data-rv="trailing"'), page.indexOf("function ChartCol"));
-  const rendered = strip.replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
-  is("no em-dash in the strip's rendered copy", rendered.match(/—/g), null);
+  yes("CONTROL: the page source was read", page.includes("Needs a look"));
+  is("no em dash anywhere in the Reviews page", page.match(/\u2014/g), null);
 }
 
 console.log(`\nreviews-scope: ${pass} passed, ${fails.length} failed`);

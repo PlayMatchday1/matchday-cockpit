@@ -102,9 +102,6 @@ export async function GET(req: Request) {
   }
 
   // ── THE QUERY, filtered in SQL ───────────────────────────────────────────────────────────────
-  let q = sess.supabase.from("mdapi_reviews").select(SELECT)
-    .order("start_date", { ascending: true })
-    .order("api_id", { ascending: true });
   /* ?from=YYYY-MM-DD&to=YYYY-MM-DD: only those days (the staff app's week or month, 2026-11-02). It
    * read every review ever, 29,633 rows in 30 pages, about 5.5 s, to show one week. The desktop page
    * sends neither and reads everything as before. start_date is a wall clock, so the caller widens
@@ -112,24 +109,66 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const dayRx = /^\d{4}-\d{2}-\d{2}$/;
   const fromQ = sp.get("from"), toQ = sp.get("to");
-  if (fromQ && dayRx.test(fromQ)) q = q.gte("start_date", `${fromQ}T00:00:00`);
-  if (toQ && dayRx.test(toQ)) q = q.lte("start_date", `${toQ}T23:59:59`);
-  if (scopeIdentifier) {
-    const names = rawCityNamesFor(scopeIdentifier);
-    // A scope that maps to no city_name must return NOTHING, never everything. `.in` with an empty
-    // array is the correct expression of that, and is stated here so nobody "fixes" it later.
-    q = q.in("city_name", names);
-  }
+  const windowed = !!((fromQ && dayRx.test(fromQ)) || (toQ && dayRx.test(toQ)));
+  // A FRESH BUILDER PER PAGE. supabase-js builders mutate in place, so pages fetched in parallel
+  // must not share one.
+  const build = (cols: string, head = false) => {
+    let q = sess.supabase.from("mdapi_reviews").select(cols, head ? { count: "exact", head: true } : undefined);
+    if (fromQ && dayRx.test(fromQ)) q = q.gte("start_date", `${fromQ}T00:00:00`);
+    if (toQ && dayRx.test(toQ)) q = q.lte("start_date", `${toQ}T23:59:59`);
+    if (scopeIdentifier) {
+      const names = rawCityNamesFor(scopeIdentifier);
+      // A scope that maps to no city_name must return NOTHING, never everything. `.in` with an empty
+      // array is the correct expression of that, and is stated here so nobody "fixes" it later.
+      q = q.in("city_name", names);
+    }
+    return q;
+  };
+  const ordered = () => build(SELECT).order("start_date", { ascending: true }).order("api_id", { ascending: true });
 
   // Paginated, but SERVER-side, and only over rows this caller may see.
   type Row = Record<string, unknown>;
   const rows: Row[] = [];
   const PAGE = 1000;
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await q.range(from, from + PAGE - 1);
-    if (error) return Response.json({ error: error.message }, { status: 500 });
-    rows.push(...(data ?? []) as Row[]);
-    if (!data || data.length < PAGE) break;
+  if (windowed) {
+    /* A DATE WINDOW IS COUNTED FIRST, THEN READ FOUR PAGES AT A TIME (Reviews 2.0, 2026-12-03).
+     * Last 90 days with its comparison period is about 15,000 rows: fifteen pages one after another
+     * took about 4.5 s. This is our own database copy, not the MatchDay API, so parallel pages are
+     * not the load the no-bulk-reads rule is about. The order is stable (start_date, api_id), so the
+     * pages tile the window; the count is checked against what arrived and a mismatch (a sync wrote
+     * between the count and the read) is reported, never silently served short. */
+    const { count, error: cErr } = await build("api_id", true);
+    if (cErr) return Response.json({ error: cErr.message }, { status: 500 });
+    const pages = Math.ceil((count ?? 0) / PAGE);
+    const got: Row[][] = new Array(pages);
+    for (let i = 0; i < pages; i += 4) {
+      const batch = await Promise.all(
+        Array.from({ length: Math.min(4, pages - i) }, (_, k) => ordered().range((i + k) * PAGE, (i + k) * PAGE + PAGE - 1)),
+      );
+      for (let k = 0; k < batch.length; k++) {
+        if (batch[k].error) return Response.json({ error: batch[k].error!.message }, { status: 500 });
+        got[i + k] = (batch[k].data ?? []) as unknown as Row[];
+      }
+    }
+    for (const g of got) rows.push(...g);
+    // A sync can land rows between the count and the last page: read past the counted end until a
+    // short page, so the window is never served short.
+    for (let from = pages * PAGE; ; from += PAGE) {
+      const { data, error } = await ordered().range(from, from + PAGE - 1);
+      if (error) return Response.json({ error: error.message }, { status: 500 });
+      rows.push(...(data ?? []) as unknown as Row[]);
+      if (!data || data.length < PAGE) break;
+    }
+    // ...and a row that shifted across a page boundary while that happened is kept once.
+    const seen = new Set<unknown>();
+    for (let i = rows.length - 1; i >= 0; i--) { if (seen.has(rows[i].api_id)) rows.splice(i, 1); else seen.add(rows[i].api_id); }
+  } else {
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await ordered().range(from, from + PAGE - 1);
+      if (error) return Response.json({ error: error.message }, { status: 500 });
+      rows.push(...(data ?? []) as unknown as Row[]);
+      if (!data || data.length < PAGE) break;
+    }
   }
 
   // ── EVERY DERIVED FIGURE IS COMPUTED FROM THE SCOPED SET ─────────────────────────────────────

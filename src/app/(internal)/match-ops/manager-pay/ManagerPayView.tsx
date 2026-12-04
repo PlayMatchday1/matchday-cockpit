@@ -243,6 +243,30 @@ export default function ManagerPayView() {
     return null;
   }, []);
 
+  /* ?manager=<email or full name> (Reviews 2.0 "Open in Manager Pay", 2026-12-03): open that
+   * manager's row for the week and bring it into view, once per week and manager. Email first, as
+   * the rows are keyed by it; a name is the fallback. No match: the page is shown as it is. */
+  const deepMgr = params.get("manager");
+  const deepDone = useRef<string | null>(null);
+  useEffect(() => {
+    if (!payload || !deepMgr || deepDone.current === `${weekStart}|${deepMgr}`) return;
+    deepDone.current = `${weekStart}|${deepMgr}`;
+    const want = deepMgr.trim().toLowerCase();
+    const all = payload.cities.flatMap((c) => c.managers);
+    const byEmail = all.filter((r) => (r.managerEmail ?? "").toLowerCase() === want);
+    const rows = byEmail.length ? byEmail : all.filter((r) => r.managerName.trim().toLowerCase() === want);
+    if (!rows.length) return;
+    const keys = rows.map(rowKey);
+    setOpen((prev) => { const n = new Set(prev); keys.forEach((k) => n.add(k)); return n; });
+    setTimeout(() => {
+      const root = listRef.current;
+      if (!root) return;
+      const els = keys.map((k) => root.querySelector<HTMLElement>(`[data-mkey="${cssEscape(k)}"]`)).filter(Boolean) as HTMLElement[];
+      els.forEach((e) => { e.classList.remove("mp-flash"); void e.offsetWidth; e.classList.add("mp-flash"); });
+      els[0]?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 80);
+  }, [payload, deepMgr, weekStart]);
+
   const focusMatch = useCallback((matchId: number) => {
     if (!payload) return;
     // which manager rows worked this match (co-managed opens both)
