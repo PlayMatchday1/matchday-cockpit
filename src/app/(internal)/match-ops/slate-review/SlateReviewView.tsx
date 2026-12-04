@@ -21,6 +21,8 @@ import { fieldCodeMap, fieldCode } from "@/lib/slateFieldCodes";
 import { canonicalVenueName } from "@/lib/venueResolver";
 import SlateFieldPnL from "@/components/SlateFieldPnL";
 import { VISIBLE_CITIES } from "@/lib/types";
+import { useAuth, isCityManager } from "@/lib/useAuth";
+import { cityFromAbbr } from "@/lib/cityMap";
 import SlateWeekSchedule from "@/components/SlateWeekSchedule";
 import { fetchLegacyMatchRegistrations } from "@/lib/mdapiMatchesRead";
 import { useFinanceData } from "@/lib/useFinanceData";
@@ -76,7 +78,15 @@ async function authFetch(path: string, init?: RequestInit): Promise<Response> {
   });
 }
 export default function SlateReviewView() {
-  const [city, setCity] = useState<string>("Austin");
+  /* A CITY MANAGER SEES THEIR OWN CITY, AND NO FINANCE (2026-12-03). The city is the cockpit name
+   * for their city_identifier (cityMap: DFW is "Dallas"), the same names the chips and the notes
+   * route use; the picker is not drawn. The field P&L and the price history are finance and stay
+   * off; the week grid reads /api/schedule-master, which a city manager is not given (Master
+   * Schedule is their week view). The server refuses another city's notes whatever this shows. */
+  const { appUser } = useAuth();
+  const cmCity = isCityManager(appUser) && !appUser?.is_admin ? cityFromAbbr(appUser?.city_identifier ?? null) : null;
+  const [pickedCity, setCity] = useState<string>("Austin");
+  const city = cmCity ?? pickedCity;
   const isPhone = usePhone();
   const [citySheet, setCitySheet] = useState(false);
   const [weekStart, setWeekStart] = useState<string>(() => {
@@ -109,7 +119,12 @@ export default function SlateReviewView() {
       {/* CITY — chips on a desktop, one button and a sheet on a phone. Seven chips wrap to two
           rows at 390px and the filter you are not changing should cost nothing on screen. Single
           select either way; the semantics are identical. */}
-      {isPhone ? (
+      {cmCity ? (
+        <div className="mb-4 mt-2 flex items-baseline justify-between gap-4">
+          <h1 className="m-0 text-[19px] font-bold tracking-[-0.2px]" style={{ color: C.forestDeep }}>Slate Review · {city}</h1>
+          <span className="text-[12px]" style={{ color: C.muted }}>{rangeLabel}</span>
+        </div>
+      ) : isPhone ? (
         <>
           <button type="button" data-testid="slate-city-btn" onClick={() => setCitySheet(true)}
             className="mb-3 flex w-full items-center gap-2 rounded-[10px] border px-3 text-[13.5px] font-bold"
@@ -192,16 +207,16 @@ export default function SlateReviewView() {
 
       {/* week schedule grid — Slate-Review-only rebuild (mockup). Master Schedule
           page keeps CitiesMasterScheduleLens with its Sync/Changes/Add features. */}
-      <SlateWeekSchedule city={city} weekStart={weekStart} onWeekStartChange={setWeekStart} />
+      {!cmCity && <SlateWeekSchedule city={city} weekStart={weekStart} onWeekStartChange={setWeekStart} />}
 
       {/* cancel patterns */}
       <CancelCard rows={rows} scheduled={scheduledMatches} city={city} fields={fields} />
 
       {/* match P&L by field */}
-      <SlateFieldPnL city={city} />
+      {!cmCity && <SlateFieldPnL city={city} />}
 
-      {/* prices */}
-      <PricesCard city={city} />
+      {/* prices (finance-derived: not for a city manager) */}
+      {!cmCity && <PricesCard city={city} />}
 
       {/* THE "HOW THESE NUMBERS ARE BUILT" CARD IS DELETED, no replacement. Every window it
           described is already stated on the control that sets it. */}

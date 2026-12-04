@@ -958,12 +958,16 @@ export async function fetchPromoWeek(
   sb: SupabaseClient,
   now: Date,
   weekRef: Date = now,
+  /* A confined account's city identifier (a city manager on the desktop, 2026-12-03). Null = every
+   * city, as before. The prior weeks are scoped the same way: the newness test compares a city
+   * with itself, so nothing it decides changes. */
+  scopeCity: string | null = null,
 ): Promise<PromoWeek> {
   /* THE DISPLAYED WEEK INCLUDES CANCELLED MATCHES. Ryan: "the operator wants to be able to see
    * what cancelled last week by going to last week." They arrive flagged and are given their own
    * state below, so they never reach the no-plan count. /api/veo is untouched: it calls
    * fetchVeoWeek without this argument and still receives live matches only. */
-  const week = await fetchVeoWeek(sb, now, weekRef, null, true);
+  const week = await fetchVeoWeek(sb, now, weekRef, scopeCity, true);
   const ids = week.matches.map((m) => m.apiId);
   const { plans, ready } = await fetchPlans(sb, ids);
 
@@ -981,7 +985,7 @@ export async function fetchPromoWeek(
    * new" — and needs no window; see RETURNING_LOOKBACK. */
   const [priors, history] = await Promise.all([
     Promise.all(Array.from({ length: NEW_LOOKBACK_WEEKS }, (_, i) =>
-      fetchVeoWeek(sb, now, new Date(y, mo - 1, d - 7 * (i + 1)), null, true))),
+      fetchVeoWeek(sb, now, new Date(y, mo - 1, d - 7 * (i + 1)), scopeCity, true))),
     fetchEverSeen(sb, week.weekStart),
   ]);
   /* OLDEST FIRST, so priorWeekStart below is the start of the window rather than of whichever call

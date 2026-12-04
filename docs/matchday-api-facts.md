@@ -9837,3 +9837,51 @@ at `apps/api/src/core/stripe/stripe.service.ts`; six `GET /admin/players/{id}` o
   fields with no match yet); MatchDay's live list is read only to fold hidden duplicate copies into a live field at the
   same venue (21 folded on 2026-12-03, all duplicates or event copies, e.g. 1948 → 1387; 430 has no other field at its
   venue). Churn's field list no longer drops fields missing from MatchDay's live list.
+
+## CITY MANAGERS RUN THEIR OWN CITY'S MATCHES ON THE DESKTOP (2026-12-03)
+
+**Ryan's ruling: the manager role gets full match management, confined to its city, on the desktop
+and in the staff app. Finance, payouts, partner pages, user/role management and settings stay
+admin-only.** This reverses Phase 29b's desktop lockout for MATCH ROUTES ONLY.
+
+**The mechanism is the staff app's, reused.** `resolveSessionUser` (`src/lib/adminAuth.ts`) marks a
+city manager's row (`__clubhouseCmMatch`) when, and only when, the request's PARSED pathname is on
+`CITY_MANAGER_MATCH_ROUTES` (`src/lib/cityManagerMatchAccess.ts`). A marked row is an ordinary
+confined account: `isCityManagerConfined` is false, the confined route allowlist applies, and every
+write keeps its scope check (`assertMatchInScope`, `playerCityAllowed`). Every other desktop route is
+refused exactly as before. Admins are never marked (they need no lift).
+
+**An explicit list, not `/api/matchday/`.** That prefix also carries memberships and strikes; a route
+added under it is denied to a city manager by default. Asserted both ways in
+`scripts/city-manager-staff-app-test.ts` (match routes in, memberships / strikes / admin / promos /
+fields / lookup / schedule-master / finance out, and a query string never widens it).
+
+**Three pages that had never been city-bounded now are, in their routes, from the SESSION:**
+- `/api/lapsed-spots`: `mdapi_matches.city_identifier` filter in SQL; Removed tab bounded by the
+  match's city.
+- `/api/slate-notes`: city must equal `cityFromAbbr(session city)` (cockpit name: DFW is "Dallas",
+  NOT cityScope's "Dallas / Fort Worth"); page comments (no city) refused to a confined account;
+  DELETE reads the note's city first.
+- `/api/match-promotion`: `fetchPromoWeek(..., scopeCity)` scopes the week and the four prior weeks;
+  general pushes filtered by `CITY_CODE_TO_DISPLAY[code]`; every write checked before it runs (match
+  push by `assertMatchInScope`, general push by its city header, field tag by a match of that field
+  in the city).
+
+**Change Log.** MatchDay writes were already `recordWrite`. Two gaps closed for everyone, not just
+managers: Slate Review notes now log each add/delete to `change_log` (source `Slate Review · note`),
+and Match Promotion's audit, which only ever went to `fin_change_log` (the Change Log page reads
+`change_log` alone, `src/lib/changeLogQuery.ts:47`), is mirrored there (source `Match Promotion`).
+
+**EDIT CREDITS for a city manager.** `can()` refused EDIT CREDITS to every confined account even with
+the column ticked, while the credits routes decide on the column alone (`creditsGate`). For a city
+manager in the staff app or on a desktop match route, `can()` now follows the column
+(`src/lib/capabilities.ts` confinedBlocks). Other confined accounts (Warsaw) unchanged. The Nov 6
+assertion "app EDIT CREDITS refused even if ticked" was changed by this ruling and says so.
+
+**Not given to a city manager, deliberately:** free first match per match (admin-only by Ryan's
+earlier rule, enforced in the match PUT/create routes); Slate Review's field P&L and price history
+(finance) and its week grid (`/api/schedule-master`, not on the list); Match Promotion page comments
+(every city's); MANAGE PLAYERS (strikes, bans, former staff are not match actions).
+
+**There is no result entry anywhere in Clubhouse.** `teamHomeScore` / `teamAwayScore` are on the
+write client's deny-list (see the deny-list section above). Not for admins either.

@@ -28,6 +28,7 @@
 // NULL MEANS UNCONFINED.
 
 import { resolveCityScope, cityNameFor } from "./cityScope";
+import { isCmMatchMarked, isCityManagerMatchRoute } from "./cityManagerMatchAccess";
 
 /** The shape both auth layers already carry. */
 export type ConfinableRow = { city_identifier?: unknown; is_admin?: unknown };
@@ -389,6 +390,10 @@ export function assertConfinedRoute(
   let pathname = reqUrl;
   try { pathname = new URL(reqUrl).pathname; } catch { /* already a path */ }
   if (isConfinedRouteAllowed(pathname)) return { ok: true };
+  // A city manager the server marked for a desktop match-management route (cityManagerMatchAccess.ts).
+  // Lapsed Spots, Slate Review notes and Match Promotion are on that list and not on the confined
+  // six's: each of those routes scopes itself to the session's city.
+  if (isCmMatchMarked(row as Record<string, unknown>) && isCityManagerMatchRoute(pathname)) return { ok: true };
   return { ok: false, status: 403, error: CONFINED_ERROR };
 }
 

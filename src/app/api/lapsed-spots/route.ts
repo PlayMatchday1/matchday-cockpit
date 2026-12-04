@@ -56,7 +56,14 @@ export async function GET(req: Request) {
   try {
     const matches = await pageAll<MatchRow & { api_id: number }>(
       sb, "mdapi_matches", "api_id, name, start_date, is_cancelled, city_name, field_title",
-      (q) => q.is("deleted_at", null).eq("is_cancelled", false).gte("start_date", today),
+      /* THE CITY BOUNDARY, FROM THE SESSION (2026-12-03). A confined account, and a city manager
+       * on the desktop (cityManagerMatchAccess.ts), sees only its own city's matches, filtered in
+       * SQL. A confined account whose city does not resolve gets no rows, never every city. */
+      (q) => {
+        let r = q.is("deleted_at", null).eq("is_cancelled", false).gte("start_date", today);
+        if (auth.confined) r = r.eq("city_identifier", auth.confinedCity ?? "__none__");
+        return r;
+      },
     );
     const ids = new Set(matches.map((m) => m.api_id));
     // Only the spots on those matches: a full read of mdapi_match_players is 246k rows.
@@ -99,17 +106,22 @@ export async function GET(req: Request) {
      * access rules than a convenience column deserves. */
     const logMatchIds = [...new Set(logRows.map((r) => Number(r.match_id)).filter(Boolean))];
     const mInfo = new Map<number, { date: string; city: string; field: string }>();
+    const inScope = new Set<number>();
     for (let i = 0; i < logMatchIds.length; i += 200) {
-      const { data } = await sb.from("mdapi_matches")
-        .select("api_id, start_date, city_name, field_title").in("api_id", logMatchIds.slice(i, i + 200));
+      const { data, error: mErr } = await sb.from("mdapi_matches")
+        .select("api_id, start_date, city_name, city_identifier, field_title").in("api_id", logMatchIds.slice(i, i + 200));
+      if (mErr) throw new Error(`mdapi_matches: ${mErr.message}`);
       for (const m of (data ?? []) as Record<string, unknown>[]) {
+        if (!auth.confined || (auth.confinedCity && m.city_identifier === auth.confinedCity)) inScope.add(Number(m.api_id));
         mInfo.set(Number(m.api_id), {
           date: String(m.start_date ?? "").slice(0, 10),
           city: String(m.city_name ?? "—"), field: String(m.field_title ?? "—"),
         });
       }
     }
-    const removed = logRows.map((r) => {
+    /* The Removed tab is bounded the same way: a confined account sees removals on its own city's
+     * matches only. A removal whose match the mirror does not carry is not shown to it. */
+    const removed = logRows.filter((r) => !auth.confined || inScope.has(Number(r.match_id))).map((r) => {
       const ch = (r.changes as { key?: string; before?: unknown }[] | null) ?? [];
       const who = ch.find((c) => c.key === "remove")?.before;
       const info = mInfo.get(Number(r.match_id));

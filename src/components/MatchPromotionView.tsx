@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import PageComments from "@/components/PageComments";
+import { useAuth, isCityManager } from "@/lib/useAuth";
 import MatchPromotionMobile from "@/components/MatchPromotionMobile";
 import { useMatchData } from "@/lib/useMatchData";
 import { canonicalVenueName } from "@/lib/venueResolver";
@@ -113,6 +114,8 @@ function tileSummary(m: PromoMatch, zone: ZoneMode): { first: string; lead: stri
 }
 
 export default function MatchPromotionView() {
+  const { appUser } = useAuth();
+  const cmView = isCityManager(appUser) && !appUser?.is_admin;
   const [week, setWeek] = useState<PromoWeek | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -500,8 +503,10 @@ Which matches get promoted, on which channels, and when the push goes out.
         {/* ONE LIST FOR THE PAGE, ABOVE THE GRID, ON BOTH TABS. Comments are about the week's
             promotion plan, not about a city or a fixture — so they sit here rather than inside a
             match panel, and the same list is present whichever tab is open. */}
-        <PageComments weekStart={week.weekStart}
-          placeholder="Suggestion about this week — anyone reviewing can add one" />
+        {/* Page comments are about every city's week, so a city manager (scoped to one city, and
+            refused them by /api/slate-notes) does not get the list. */}
+        {!cmView && <PageComments weekStart={week.weekStart}
+          placeholder="Suggestion about this week — anyone reviewing can add one" />}
 
         {tab === "coverage"
           ? <Coverage week={week} zone={zone} />

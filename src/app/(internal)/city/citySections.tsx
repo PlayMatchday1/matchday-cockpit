@@ -21,10 +21,29 @@
 
 import { iconFor, type RailItem } from "../match-ops/sections";
 
+/* MATCH MANAGEMENT (Ryan, 2026-12-03). A city manager runs their own city's matches on the desktop,
+ * so the rail leads with the Match Ops pages they now open (cityManagerMatchAccess.ts is the
+ * server's list; sections.tsx CITY_MANAGER_RAIL_KEYS the Match Ops rail's). Gameday Ops points at
+ * the full Match Ops board, which edits; the old read-only /city/gameday still answers by URL. The
+ * same list is the rail on /match-ops for a city manager, so moving between the two never changes
+ * the menu. Two groups now, so the headings earn their place. */
+const MATCHES = "Matches";
+const CITY = "Your city";
+
 export const CITY_SECTIONS: RailItem[] = [
+  { key: "city-mo-gameday", group: MATCHES, label: "Gameday Ops", href: "/match-ops/gameday",
+    desc: "Today's matches: edit, cancel, roster, credits", icon: iconFor("gameday") },
+  { key: "city-mo-master", group: MATCHES, label: "Master Schedule", href: "/match-ops/master-schedule",
+    desc: "The week's matches: create, copy, edit", icon: iconFor("master") },
+  { key: "city-mo-slate-review", group: MATCHES, label: "Slate Review", href: "/match-ops/slate-review",
+    desc: "Weekly decision snapshot for your city", icon: iconFor("slate-review") },
+  { key: "city-mo-lapsed-spots", group: MATCHES, label: "Lapsed Spots", href: "/match-ops/lapsed-spots",
+    desc: "Free future spots held by someone who is no longer a member", icon: iconFor("lapsed-spots") },
+  { key: "city-mo-match-promotion", group: MATCHES, label: "Match Promotion", href: "/match-ops/match-promotion",
+    desc: "Weekly push plan for your city's matches", icon: iconFor("match-promotion") },
   {
     key: "city-manager-pay",
-    group: "",
+    group: CITY,
     label: "Manager Pay",
     href: "/city/manager-pay",
     desc: "What each manager is owed this week, and who is assigned",
@@ -32,18 +51,10 @@ export const CITY_SECTIONS: RailItem[] = [
   },
   {
     key: "city-reviews",
-    group: "",
+    group: CITY,
     label: "Reviews",
     href: "/city/reviews",
     desc: "Per-match ratings and manager standings for your city",
     icon: iconFor("reviews"),
-  },
-  {
-    key: "city-gameday",
-    group: "",
-    label: "Gameday Ops",
-    href: "/city/gameday",
-    desc: "Today's matches, soonest first — what's about to go wrong",
-    icon: iconFor("gameday"),
   },
 ];

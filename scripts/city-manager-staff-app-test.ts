@@ -8,6 +8,7 @@ import { matchOpsReadGate } from "../src/lib/matchOpsAuth";
 import { isCityManagerConfined } from "../src/lib/adminAuth";
 import { assertConfinedRoute } from "../src/lib/cityConfinement";
 import { markStaffApp, STAFF_APP_KEY } from "../src/lib/staffAppForward";
+import { markCmMatch, shouldMarkCmMatch, isCityManagerMatchRoute } from "../src/lib/cityManagerMatchAccess";
 import { CITY_MANAGER_PRESET_ON, CITY_MANAGER_PRESET_OFF, holdsCityManagerPreset } from "../src/lib/cityManagerPreset";
 import { scopeWeekToCity } from "../src/lib/appManagerPayScope";
 import type { ManagerPayWeekPayload, ManagerRow } from "../src/lib/managerPayCompute";
@@ -38,7 +39,12 @@ for (const cap of ["matchops", "editMatches", "chats", "sendMessages", "growth"]
   t(`app ${cap} granted`, () => assert.equal(can(app, cap, "g@x.com"), true));
 }
 t("app Match Ops read gate admits", () => assert.equal(matchOpsReadGate(app, "g@x.com").ok, true));
-t("app EDIT CREDITS refused even if the column were ticked", () => assert.equal(can({ ...app, can_edit_credits: true }, "editCredits", "g@x.com"), false));
+/* CHANGED 2026-12-03 BY RYAN'S RULING, not to make it pass: "give credit" is a match action a city
+ * manager runs. Was: refused even if the column were ticked. Now the column decides, as the credits
+ * routes always have (creditsGate), bounded to the city's players (playerCityAllowed). */
+t("app EDIT CREDITS refused while the column is off", () => assert.equal(can(app, "editCredits", "g@x.com"), false));
+t("app EDIT CREDITS granted once the column is ticked", () => assert.equal(can({ ...app, can_edit_credits: true }, "editCredits", "g@x.com"), true));
+t("…but not for a confined NON-manager in the app (Warsaw tier unchanged)", () => assert.equal(can(markStaffApp({ id: "w", city_identifier: "WAW", can_access_matchops: true, can_edit_credits: true }), "editCredits", "w@x.com"), false));
 t("app EDIT MEMBERSHIPS refused even if ticked", () => assert.equal(can({ ...app, can_edit_memberships: true }, "editMemberships", "g@x.com"), false));
 t("app MANAGE PLAYERS refused (not in the preset)", () => assert.equal(can(app, "managePlayers", "g@x.com"), false));
 t("app Finance refused", () => assert.equal(can(app, "finance", "g@x.com"), false));
@@ -80,5 +86,43 @@ t("Austin view: totals recomputed (50+50+20 + 40)", () => assert.equal(atx.citie
 t("Austin view: attention is Austin's (A's bare adjustment), not the estate's 9", () => assert.deepEqual(atx.attention, { unassigned: 0, noEmail: 0, bareAdjustment: 1, count: 1 }));
 t("Houston view: 3 unassigned Houston matches, no bare adjustment", () => assert.deepEqual(hou.attention, { unassigned: 3, noEmail: 0, bareAdjustment: 0, count: 3 }));
 t("Houston view: A appears with only match 3", () => assert.deepEqual(hou.cities[0].managers.find((r) => r.managerName === "A")!.matches.map((x) => x.matchId), [3]));
+
+console.log("\n── desktop match management (Ryan 2026-12-03): marked on the match routes only ──");
+{
+  const MATCH_ROUTES = [
+    "/api/matchday/production/gameday", "/api/matchday/production/matches/17516", "/api/matchday/production/matches/17516/cancel",
+    "/api/matchday/production/matches/create", "/api/matchday/stage/roster/17516", "/api/matchday/production/cut-short",
+    "/api/matchday/production/fixed-ladder/9", "/api/matchday/production/players/123/credits",
+    "/api/matchday/production/matches/17516/credit-all", "/api/matchops/checkin/17516", "/api/match-managers",
+    "/api/veo/day", "/api/lapsed-spots", "/api/slate-notes", "/api/match-promotion",
+  ];
+  const NOT_MATCH = [
+    "/api/matchday/production/memberships/add", "/api/matchday/production/memberships/sub_1/end",
+    "/api/matchday/production/strikes/5", "/api/admin/users", "/api/admin/credits", "/api/promos/create",
+    "/api/promos/list", "/api/lookup/players", "/api/fields", "/api/partner-dashboards/cancellation-override",
+    "/api/schedule-master/remove", "/api/changelog", "/api/veo/intent", "/api/finance/pnl",
+    "/api/lapsed-spots/extra", "/api/match-promotionx", "/api/slate-notes/../admin/users",
+  ];
+  for (const r of MATCH_ROUTES) t(`match route ${r}`, () => assert.equal(isCityManagerMatchRoute(r), true));
+  for (const r of NOT_MATCH) t(`not a match route ${r}`, () => assert.equal(isCityManagerMatchRoute(r), false));
+  t("the query string never widens it", () => assert.equal(isCityManagerMatchRoute("/api/admin/users?x=/api/lapsed-spots"), false));
+
+  const marked = markCmMatch(preset);
+  t("a city manager on a match route is marked", () => assert.equal(shouldMarkCmMatch(preset, "/api/matchday/production/matches/1"), true));
+  t("…not on a finance route", () => assert.equal(shouldMarkCmMatch(preset, "/api/admin/credits"), false));
+  t("an admin is never marked (needs no lift)", () => assert.equal(shouldMarkCmMatch({ ...preset, is_admin: true }, "/api/lapsed-spots"), false));
+  t("a non-manager is never marked", () => assert.equal(shouldMarkCmMatch({ ...preset, is_city_manager: false }, "/api/lapsed-spots"), false));
+  t("marked: not city-manager-confined", () => assert.equal(isCityManagerConfined(marked), false));
+  t("marked: Match Ops read gate admits", () => assert.equal(matchOpsReadGate(marked, "g@x.com").ok, true));
+  t("marked: EDIT MATCHES granted", () => assert.equal(can(marked, "editMatches", "g@x.com"), true));
+  t("marked: EDIT CREDITS follows the column (off here)", () => assert.equal(can(marked, "editCredits", "g@x.com"), false));
+  t("marked + EDIT CREDITS ticked: granted", () => assert.equal(can({ ...marked, can_edit_credits: true }, "editCredits", "g@x.com"), true));
+  t("marked: finance still refused", () => assert.equal(can(marked, "finance", "g@x.com"), false));
+  t("marked: Admin (grantAccess) still refused", () => assert.equal(can(marked, "grantAccess", "g@x.com"), false));
+  t("marked: confined route admits Lapsed Spots", () => assert.equal(assertConfinedRoute(marked, "https://x/api/lapsed-spots").ok, true));
+  t("marked: confined route refuses a non-match route", () => assert.equal(assertConfinedRoute(marked, "https://x/api/admin/users").ok, false));
+  t("unmarked: confined route refuses Lapsed Spots (not one of the confined six)", () => assert.equal(assertConfinedRoute(preset, "https://x/api/lapsed-spots").ok, false));
+  t("unmarked desktop row is still confined", () => assert.equal(isCityManagerConfined(preset), true));
+}
 
 console.log(`\n${n} passed, 0 failed`);

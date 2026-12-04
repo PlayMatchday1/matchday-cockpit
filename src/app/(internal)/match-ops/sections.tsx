@@ -11,7 +11,7 @@
 // at zero (a false zero is worse than no badge).
 
 import type { AppUser, PageName } from "@/lib/useAuth";
-import { canAccess } from "@/lib/useAuth";
+import { canAccess, isCityManager } from "@/lib/useAuth";
 import { isConfined, confinedCity, CONFINED_RAIL_KEYS } from "@/lib/cityConfinement";
 import { locationScopeForCity } from "@/lib/locationScopes";
 
@@ -117,6 +117,10 @@ export const MATCH_OPS_SECTIONS: MatchOpsSection[] = [
   { key: "change-log", section: "back", group: "System", label: "Change Log", href: "/match-ops/change-log", desc: "Every production write, and whether it landed", access: "matchops", icon: <I><path d="M4 5h16v14H4z" /><path d="M8 9h8M8 13h6" /><circle cx="17.5" cy="16.5" r="2.2" /></I> },
 ];
 
+/** The Match Ops pages a city manager opens on the desktop, by MATCH_OPS_SECTIONS key. Every key must
+ *  resolve to a real section; Master Schedule's key is "master", not its href. */
+export const CITY_MANAGER_RAIL_KEYS: readonly string[] = ["gameday", "master", "slate-review", "lapsed-spots", "match-promotion"];
+
 // The sections this viewer may actually open (a bounce is worse than a hidden
 // item). Every rail/strip filters through this — the gate is still each route's.
 export function visibleSections(
@@ -129,6 +133,13 @@ export function visibleSections(
   // an item hidden that the server already granted). The list is in cityConfinement.ts so the rail
   // and the gate cannot drift into disagreeing about which six.
   const bounded = isConfined(appUser ?? undefined);
+  /* A CITY MANAGER (not an admin) SEES THE MATCH-MANAGEMENT PAGES ONLY (2026-12-03). The server's
+   * list is cityManagerMatchAccess.ts; this is the courtesy that matches it. Their own rail
+   * (citySections.tsx) also carries Manager Pay and Reviews under /city. */
+  if (isCityManager(appUser) && !appUser?.is_admin) {
+    return MATCH_OPS_SECTIONS.filter((s) =>
+      (tab === undefined || s.section === tab) && CITY_MANAGER_RAIL_KEYS.includes(s.key));
+  }
   return MATCH_OPS_SECTIONS.filter((s) =>
     (tab === undefined || s.section === tab) &&
     (!bounded || CONFINED_RAIL_KEYS.includes(s.key)) &&

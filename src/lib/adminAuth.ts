@@ -17,6 +17,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isConfined, CONFINED_ERROR } from "./cityConfinement";
 import { applyViewAs, type ViewAsInfo } from "./viewAs";
 import { appForwardState, markStaffApp, STAFF_APP_KEY } from "./staffAppForward";
+import { CM_MATCH_KEY, markCmMatch, shouldMarkCmMatch } from "./cityManagerMatchAccess";
 
 export type AdminAuthResult =
   | { ok: true; supabase: SupabaseClient; appUserId: string; email: string; canEditMatches: boolean; canManagePlayers: boolean; canManagePromos: boolean }
@@ -50,8 +51,12 @@ export type AppUserRow = Record<string, unknown>;
 // THE STAFF APP IS THE ONE EXCEPTION (staffAppForward.ts, Ryan 2026-11-06): a row the server marked
 // as reached through the staff app is an ordinary confined account, so its own city's grants work
 // there. Unmarked (every desktop request), the lockout is unchanged.
+//
+// AND ON THE DESKTOP'S MATCH-MANAGEMENT ROUTES (cityManagerMatchAccess.ts, Ryan 2026-12-03): a row
+// the server marked because the request's path is one of those routes is an ordinary confined
+// account there too. Every other desktop route keeps the lockout.
 export function isCityManagerConfined(row: AppUserRow): boolean {
-  return row.is_city_manager === true && row.is_admin !== true && row[STAFF_APP_KEY] !== true;
+  return row.is_city_manager === true && row.is_admin !== true && row[STAFF_APP_KEY] !== true && row[CM_MATCH_KEY] !== true;
 }
 
 export const CITY_MANAGER_CONFINED_ERROR =
@@ -124,7 +129,12 @@ export async function resolveSessionUser(req: Request, opts: { ignoreViewAs?: bo
   // A staff-app forward, vouched for by the server (staffAppForward.ts). A forged marker is refused.
   const fwd = appForwardState(req);
   if (fwd === "invalid") return { ok: false, status: 403, error: "This request's staff-app marker is not valid." };
-  const row = fwd === "valid" ? markStaffApp(va.row) : va.row;
+  let row = fwd === "valid" ? markStaffApp(va.row) : va.row;
+  // A city manager on one of the desktop's match-management routes (cityManagerMatchAccess.ts).
+  // Decided on the PARSED pathname of the request itself, never on a header or the body.
+  let pathname = "";
+  try { pathname = new URL(req.url).pathname; } catch { pathname = ""; }
+  if (fwd !== "valid" && shouldMarkCmMatch(row, pathname)) row = markCmMatch(row);
   return { ok: true, supabase: sb, row, email: va.email, viewAs: va.viewAs };
 }
 

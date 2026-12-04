@@ -28,6 +28,7 @@ import { checkFirstFill, type QueueEntry } from "@/lib/promoDayQueue";
 import MarkPushSent, { SkipPush } from "@/components/MarkPushSent";
 import PushPlanEditor from "@/components/PushPlanEditor";
 import PageComments from "@/components/PageComments";
+import { useAuth, isCityManager } from "@/lib/useAuth";
 
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -566,6 +567,7 @@ const M_RAMP_HEX: Record<number, string> = { 1: "#F4C430", 2: "#E8862A", 3: "#D9
 const M_RAMP_INK: Record<number, string> = { 1: "#3A2A00", 2: "#2E1B00", 3: "#ffffff", 4: "#ffffff" };
 
 export default function MatchPromotionMobile(p: MobileProps) {
+  const { appUser } = useAuth();
   const { tab, setTab, weekLabel, onNav, week } = p;
   const now = Date.now();
   return (
@@ -603,7 +605,8 @@ export default function MatchPromotionMobile(p: MobileProps) {
       {tab === "due" && <Due week={week} jobs={p.jobs} overdue={p.overdue} now={now} zone={p.zone} onOpen={p.onOpen}
         onReload={p.onReload} onError={(msg) => p.onError?.(msg)} />}
       {/* THE SAME LIST AS THE DESKTOP, from the same table and the same route. */}
-      <PageComments weekStart={week.weekStart} placeholder="Suggestion about this week" />
+      {/* Every city's week: not drawn for a city manager, whom /api/slate-notes refuses them. */}
+      {!(isCityManager(appUser) && !appUser?.is_admin) && <PageComments weekStart={week.weekStart} placeholder="Suggestion about this week" />}
       {tab === "week" && <WeekByDay {...p} panel={<Panel {...p} />} />}
       {tab === "coverage" && <Coverage week={week} />}
       {/* THE TAG VIEWS ARE THE WEEK WITH A FILTER, same component, same panel. */}

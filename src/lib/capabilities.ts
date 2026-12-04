@@ -72,12 +72,15 @@ export const CITY_MANAGER_CONFINED_ERROR =
 /** A city manager is confined to /city/* regardless of which boxes their row carries. */
 /** STAFF_APP_KEY in staffAppForward.ts, restated because this module imports nothing it can avoid. */
 const STAFF_APP_KEY = "__clubhouseStaffApp";
+/** CM_MATCH_KEY in cityManagerMatchAccess.ts: a city manager on a desktop match-management route. */
+const CM_MATCH_KEY = "__clubhouseCmMatch";
 
 /** A city manager is confined to /city/* regardless of which boxes their row carries, EXCEPT in the
  *  staff app: a row the server marked as reached through it (staffAppForward.ts) is an ordinary
  *  confined account there, so its ticked boxes work for its own city. */
 export function isCityManagerConfined(row: CapRow | null | undefined): boolean {
-  return !!row && row.is_city_manager === true && row.is_admin !== true && row[STAFF_APP_KEY] !== true;
+  return !!row && row.is_city_manager === true && row.is_admin !== true && row[STAFF_APP_KEY] !== true
+    && row[CM_MATCH_KEY] !== true;
 }
 
 /* THE CITY BOUNDARY, IMPORTED — not a third copy of a predicate. */
@@ -97,6 +100,14 @@ function confinedBlocks(row: CapRow | null | undefined, cap: Capability): boolea
    * for a confined account too; every send there is already confined to the match's or thread's
    * city. The desktop's own can("sendMessages") callers are unchanged. */
   if (cap === "sendMessages" && (row as CapRow)[STAFF_APP_KEY] === true) return false;
+  /* EDIT CREDITS, FOR A CITY MANAGER (Ryan, 2026-12-03: "give credit" is one of the match actions a
+   * manager runs). The credits routes have always decided on the column alone (creditsGate) and bound
+   * the PLAYER to the account's city (playerCityAllowed), so this changes no server answer for a
+   * route; it makes can() agree with them for a city manager in the staff app or on a desktop match
+   * route, so the control is offered where the route already allows it. Other confined accounts are
+   * unchanged here. */
+  if (cap === "editCredits" && (row as CapRow).is_city_manager === true
+      && ((row as CapRow)[STAFF_APP_KEY] === true || (row as CapRow)[CM_MATCH_KEY] === true)) return false;
   return true;
 }
 

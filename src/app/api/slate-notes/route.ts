@@ -15,9 +15,11 @@
 // on it would silently turn a sentence mentioning a time into a slot proposal on another page.
 //
 // AUTH: can_access_matchops for READ **and** WRITE (authenticateMatchOpsRead). This is Clubhouse's
-// own scratch data, not a MatchDay API write — so there is deliberately NO recordWrite/change_log
-// entry here. change_log is the audit of writes that leave for the MatchDay API; putting note
-// churn in it would bury the writes that actually reach players.
+// own scratch data, not a MatchDay API write, so there is no recordWrite (nothing to read back).
+// It used to log nothing at all, on the reasoning that note churn would bury the writes that reach
+// players. SUPERSEDED 2026-12-03 (Ryan): every change a city manager makes must be in the Change Log
+// with who made it, so every add and delete is now written there by logNote, under its own source
+// "Slate Review · note", which the Change Log can filter out.
 //
 // THE PARSE HAPPENS HERE, on the raw text, using the SAME pure parser the input readout uses
 // (slateCapture.parseCapture) — the client posts what was typed plus the city's field list, never
@@ -26,6 +28,41 @@
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { parseCapture } from "@/lib/slateCapture";
+import { cityFromAbbr } from "@/lib/cityMap";
+import { supabaseLogStore } from "@/lib/changeLog";
+
+/* ── THE CITY BOUNDARY (2026-12-03) ───────────────────────────────────────────────────────────
+ * A confined account, and a city manager on the desktop (cityManagerMatchAccess.ts), reads and
+ * writes notes for its OWN city only. Slate Review keys notes by the COCKPIT name (cityMap's
+ * "Dallas" for DFW, not cityScope's "Dallas / Fort Worth"), so the session's city is mapped with
+ * cityFromAbbr, the same map the page's chips come from. Page-level comments have no city, so a
+ * confined account is refused them. An unconfined account is unaffected. */
+type ScopeAuth = { confined: boolean; confinedCity: string | null };
+function cityRefusal(auth: ScopeAuth, city: string | null): string | null {
+  if (!auth.confined) return null;
+  const own = auth.confinedCity ? cityFromAbbr(auth.confinedCity) : null;
+  if (!own) return "This account is confined to one city. That page is outside it.";
+  if (city !== own) return "That city is not yours.";
+  return null;
+}
+
+/* ── EVERY ADD AND DELETE IS IN THE CHANGE LOG (2026-12-03) ───────────────────────────────────
+ * slate_notes is Clubhouse's own table, so there is no MatchDay read-back: the insert or delete
+ * answering without an error is the verdict, and it is logged as LANDED with the person who did
+ * it. The note's text is an ops line ("Tue 7pm Hammond"), never a message to a player. */
+async function logNote(auth: { email: string }, method: "POST" | "DELETE", note: { id: string; city: string | null; raw: string }) {
+  try {
+    await supabaseLogStore().insert({
+      saveId: crypto.randomUUID(), at: new Date().toISOString(), actorName: auth.email, actorEmail: auth.email,
+      source: "Slate Review · note", env: "production", matchId: null,
+      matchName: note.city ? `Slate notes · ${note.city}` : "Slate notes · page comment",
+      method, endpoint: `/slate-notes/${note.id}`, body: {}, outcome: "landed", serverSaid: null,
+      changes: [{ key: "note", field: "Note", before: method === "DELETE" ? note.raw : null, after: method === "POST" ? note.raw : null }],
+    });
+  } catch (e) {
+    console.error("[slate-notes] change_log insert failed (note write already applied):", e);
+  }
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,6 +97,8 @@ export async function GET(req: Request) {
    * matches nothing while the kind does not exist, which is exactly what is true. The WRITE below
    * is the half that fails loudly, and it should — same split as fetchPlans' select("*"). */
   if (url.searchParams.get("scope") === "comments") {
+    const refused = cityRefusal(auth, null);
+    if (refused) return Response.json({ error: refused }, { status: 403 });
     const { data, error } = await sb.from("slate_notes").select("*")
       .eq("kind", "comment").order("created_at", { ascending: false });
     if (error) return Response.json({ error: error.message }, { status: 500 });
@@ -68,6 +107,10 @@ export async function GET(req: Request) {
 
   const city = (url.searchParams.get("city") ?? "").trim();
   if (!city) return Response.json({ error: "city required" }, { status: 400 });
+  {
+    const refused = cityRefusal(auth, city);
+    if (refused) return Response.json({ error: refused }, { status: 403 });
+  }
   /* SLATE REVIEW'S LIST IS UNCHANGED, and it must not start showing comments: they have no city,
    * so `.eq("city", city)` already excludes them. The kind filter is belt and braces, stated
    * because "a null city cannot equal a string" is the kind of thing that is true until someone
@@ -94,6 +137,10 @@ export async function POST(req: Request) {
   if (!isComment && !city) return Response.json({ error: "city required" }, { status: 400 });
   if (!raw) return Response.json({ error: "raw text required" }, { status: 400 });
   if (!YMD.test(weekStart)) return Response.json({ error: "weekStart must be YYYY-MM-DD" }, { status: 400 });
+  {
+    const refused = cityRefusal(auth, isComment ? null : city);
+    if (refused) return Response.json({ error: refused }, { status: 403 });
+  }
 
   // Same parser as the live readout under the input — so what the operator was told would happen
   // is what gets stored. A miss falls back to a note, verbatim; nothing is discarded.
@@ -122,7 +169,9 @@ export async function POST(req: Request) {
   // The row is returned so the client can append the SERVER's row — it never renders an
   // optimistic one, so nothing appears that isn't actually stored.
   if (error) return Response.json({ error: error.message }, { status: 500 });
-  return Response.json({ note: toRow(data as Record<string, unknown>) });
+  const note = toRow(data as Record<string, unknown>);
+  await logNote(auth, "POST", note);
+  return Response.json({ note });
 }
 
 // HARD delete. No soft delete, no restore.
@@ -132,7 +181,16 @@ export async function DELETE(req: Request) {
   const id = (new URL(req.url).searchParams.get("id") ?? "").trim();
   if (!id) return Response.json({ error: "id required" }, { status: 400 });
   const sb = makeServerClient();
+  // Read the note first: its city is the boundary, and its text is what the Change Log records.
+  const { data: before, error: readErr } = await sb.from("slate_notes").select("id, city, raw").eq("id", id).maybeSingle();
+  if (readErr) return Response.json({ error: readErr.message }, { status: 500 });
+  if (!before) return Response.json({ error: "That note no longer exists." }, { status: 404 });
+  {
+    const refused = cityRefusal(auth, (before.city as string | null) ?? null);
+    if (refused) return Response.json({ error: refused }, { status: 403 });
+  }
   const { error } = await sb.from("slate_notes").delete().eq("id", id);
   if (error) return Response.json({ error: error.message }, { status: 500 });
+  await logNote(auth, "DELETE", { id, city: (before.city as string | null) ?? null, raw: String(before.raw ?? "") });
   return Response.json({ ok: true, deleted: id });
 }

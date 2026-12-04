@@ -24,7 +24,8 @@
 
 import { Suspense, useEffect, useState, useMemo } from "react";
 import { usePathname } from "next/navigation";
-import { useAuth } from "@/lib/useAuth";
+import { useAuth, isCityManager } from "@/lib/useAuth";
+import { CITY_SECTIONS } from "../city/citySections";
 import ChatsRail from "./ChatsRail";
 import { useSectionNav } from "@/components/SectionNav";
 import { visibleSections, tabForPath } from "./sections";
@@ -84,11 +85,15 @@ export default function MatchOpsLayout({
   const [peek, setPeek] = useState(false);
   useEffect(() => { if (!narrowRail) setPeek(false); }, [narrowRail]);
 
-  const hasRail = visibleSections(appUser).length > 0;
+  /* A city manager's rail is their own list (citySections.tsx), the same one /city shows, so the
+   * match pages and Manager Pay / Reviews sit in one menu. No Daily Ops / Back Office switch. */
+  const cmRail = isCityManager(appUser) && !appUser?.is_admin;
+  const hasRail = cmRail || visibleSections(appUser).length > 0;
   /* THE CURRENT TAB'S SCREENS, published to the shell's one app bar. The tab is derived from the
    * route, so there is no tab state to fall out of sync with where the operator actually is. */
   const barItems = useMemo(() => visibleSections(appUser, tabForPath(pathname)), [appUser, pathname]);
-  useSectionNav(hasRail ? { items: barItems, label: "Match Ops", showSwitch: true } : null);
+  useSectionNav(!hasRail ? null : cmRail ? { items: CITY_SECTIONS, label: "City", showSwitch: false }
+    : { items: barItems, label: "Match Ops", showSwitch: true });
   const railCollapsed = narrowRail ? !peek : collapsed;
   const railW = narrowRail && !peek ? "64px" : collapsed && !narrowRail ? "60px" : "212px";
 
@@ -104,7 +109,9 @@ export default function MatchOpsLayout({
             transition: "width .18s ease-out",
           }}
         >
-          <ChatsRail collapsed={railCollapsed} onToggle={narrowRail ? () => setPeek((p) => !p) : toggle} />
+          {cmRail
+            ? <ChatsRail collapsed={railCollapsed} onToggle={toggle} items={CITY_SECTIONS} showSwitch={false} label="City" />
+            : <ChatsRail collapsed={railCollapsed} onToggle={narrowRail ? () => setPeek((p) => !p) : toggle} />}
         </div>
       )}
       <div

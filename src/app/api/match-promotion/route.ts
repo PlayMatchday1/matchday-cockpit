@@ -16,6 +16,92 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { fetchPromoWeek, CHANNEL_KEYS, normalizePromoCode, type ChannelKey } from "@/lib/matchPromotion";
 import { TAG_META, isTagKey } from "@/lib/promoTags";
+import { isConfined, CONFINED_ERROR } from "@/lib/cityConfinement";
+import { assertMatchInScope } from "@/lib/matchOpsAuth";
+import { CITY_CODE_TO_DISPLAY } from "@/lib/scheduleReconcile";
+import { supabaseLogStore } from "@/lib/changeLog";
+
+/* ── THE CITY BOUNDARY (2026-12-03) ───────────────────────────────────────────────────────────
+ * A city manager reaches this route on the desktop (cityManagerMatchAccess.ts) as a confined
+ * account. The week is read for their city only, and every write is checked against it before
+ * anything is written: a match push by the match's city (assertMatchInScope, the same check every
+ * match write uses), a general push by its city header, a field tag by a match of that field in
+ * their city. An unconfined account is unaffected. A confined account whose city does not
+ * resolve is refused, never treated as every city. */
+type ScopeOf = { confined: boolean; code: string | null; display: string | null };
+function scopeOf(auth: { row: Record<string, unknown>; confinedCity: string | null }): ScopeOf {
+  const confined = isConfined(auth.row);
+  const code = auth.confinedCity;
+  return { confined, code, display: code ? CITY_CODE_TO_DISPLAY[code] ?? null : null };
+}
+async function fieldInCity(sb: SupabaseClient, fieldId: number, code: string): Promise<boolean> {
+  const { data, error } = await sb.from("mdapi_matches").select("api_id")
+    .eq("field_id", fieldId).eq("city_identifier", code).limit(1);
+  return !error && (data ?? []).length > 0;
+}
+async function writeRefusal(sb: SupabaseClient, sc: ScopeOf, body: SaveBody): Promise<string | null> {
+  if (!sc.confined) return null;
+  if (!sc.code || !sc.display) return CONFINED_ERROR;
+  const notYours = "That is not in your city. Nothing was written.";
+  const byMatch = async (id: unknown) => {
+    const r = await assertMatchInScope(sb, sc.code, Number(id), "production");
+    return r.ok ? null : r.error;
+  };
+  const byPushRow = async (pushId: unknown) => {
+    const { data, error } = await sb.from("match_promotion_push")
+      .select("scope, match_api_id, scope_city, scope_field_id").eq("id", Number(pushId)).maybeSingle();
+    if (error) return error.message;
+    if (!data) return null; // the write path answers "no longer exists" itself
+    if (data.scope === "match") return byMatch(data.match_api_id);
+    return data.scope_city === sc.display ? null : notYours;
+  };
+  if (typeof body.pushed === "boolean" || typeof body.skipped === "boolean") return byPushRow(body.pushId);
+  if (body.tag) {
+    const t = body.tag;
+    if (!isTagKey(t.tag)) return null; // refused as unknown by saveTag
+    return TAG_META[t.tag].scope === "match"
+      ? byMatch(t.matchId)
+      : (await fieldInCity(sb, Number(t.fieldId), sc.code)) ? null : notYours;
+  }
+  if (body.general) {
+    const g = body.general;
+    if (g.remove) return byPushRow(g.id);
+    if (Number.isInteger(Number(g.id)) && Number(g.id) > 0) {
+      const existing = await byPushRow(g.id);
+      if (existing) return existing;
+    }
+    if (String(g.city ?? "").trim() !== sc.display) return notYours;
+    if (g.scope === "field" && !(await fieldInCity(sb, Number(g.fieldId), sc.code))) return notYours;
+    return null;
+  }
+  return byMatch(body.matchApiId);
+}
+
+/* ── IN THE CHANGE LOG, WITH WHO DID IT (2026-12-03) ──────────────────────────────────────────
+ * This route's audit has always gone to fin_change_log, which the Change Log page does not read,
+ * so promotion changes were invisible there. Each audited write is now ALSO written to change_log,
+ * source "Match Promotion". A push or a tag carries no player PII (a channel, a time, a topic, a
+ * promo code), so the before and after rows are recorded whole. Best effort, never over the write. */
+async function mirrorToChangeLog(
+  email: string | null, table: string, rowId: number | null, action: "insert" | "update" | "delete",
+  matchId: number | null, note: string, before: unknown, after: unknown,
+): Promise<void> {
+  try {
+    await supabaseLogStore().insert({
+      saveId: crypto.randomUUID(), at: new Date().toISOString(), actorName: email ?? "unknown", actorEmail: email,
+      source: "Match Promotion", env: "production", matchId, matchName: null,
+      method: action === "insert" ? "POST" : action === "delete" ? "DELETE" : "PATCH",
+      endpoint: `/${table}/${rowId ?? ""}`, body: {}, outcome: "landed", serverSaid: null,
+      changes: [{ key: table, field: note, before: before ?? null, after: after ?? null }],
+    });
+  } catch (e) {
+    console.error("[match-promotion] change_log mirror failed (write already applied):", e);
+  }
+}
+const matchIdOf = (r: unknown): number | null => {
+  const v = r && typeof r === "object" ? (r as Record<string, unknown>).match_api_id : null;
+  return typeof v === "number" ? v : null;
+};
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -31,7 +117,11 @@ export async function GET(req: Request) {
   const auth = await authenticateCapability(req, "matchops");
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   try {
-    const week = await fetchPromoWeek(auth.supabase, new Date(), weekRefFrom(req.url));
+    const sc = scopeOf(auth);
+    if (sc.confined && (!sc.code || !sc.display)) return Response.json({ error: CONFINED_ERROR }, { status: 403 });
+    const week = await fetchPromoWeek(auth.supabase, new Date(), weekRefFrom(req.url), sc.confined ? sc.code : null);
+    // General pushes carry their city header; a confined account sees its own city's only.
+    if (sc.confined) week.generals = week.generals.filter((g) => g.city === sc.display);
     return Response.json(week, { status: 200, headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     console.error("[api/match-promotion] GET failed", e);
@@ -108,6 +198,9 @@ async function recordPushes(
     after_json: r.after ?? null,
     note,
   })));
+  for (const r of rows) {
+    await mirrorToChangeLog(email, "match_promotion_push", r.row_id, r.action, matchIdOf(r.after) ?? matchIdOf(r.before), note, r.before, r.after);
+  }
   return error ? `not recorded: ${error.message}` : "recorded";
 }
 
@@ -131,6 +224,11 @@ export async function POST(req: Request) {
   catch { return Response.json({ outcome: "FAILED", error: "Body is not JSON — nothing written." }, { status: 400 }); }
 
   /* ── BRANCH ONE: MARK ONE PUSH SENT ───────────────────────────────────────────────────────── */
+  {
+    const refused = await writeRefusal(auth.supabase, scopeOf(auth), body);
+    if (refused) return Response.json({ outcome: "NOT APPLIED", error: refused }, { status: 403 });
+  }
+
   if (typeof body.pushed === "boolean") return markSent(auth, body);
 
   /* ── BRANCH 1a: SKIP ONE CHECK-FIRST PUSH (0249) ──────────────────────────────────────────── */
@@ -591,6 +689,9 @@ async function auditTag(
   } catch (e) {
     console.error("fin_change_log insert failed (tag write already applied):", e);
   }
+  await mirrorToChangeLog(email, "promo_tags", rowId, action, col === "match_id" ? id : null,
+    `promo tag ${tag} ${action === "delete" ? "cleared" : action === "update" ? "dates changed" : "set"} on ${col} ${id}`,
+    before, action === "delete" ? null : after ?? { [col]: id, tag });
 }
 
 /* ── A PUSH TIME, PARSED ONCE FOR BOTH SHAPES ────────────────────────────────────────────────

@@ -117,8 +117,21 @@ export function useAuth() {
 // is_admin — EDIT MATCHES defaults off for everyone and must be granted explicitly — and
 // it requires MATCH OPS (read). The UI reads this to grey out write affordances; it is a
 // courtesy. The server check in the shared write path (apiWrite) is what actually holds.
+/* A CITY MANAGER'S ROW, AS THE SERVER SEES IT ON A MATCH ROUTE (2026-12-03). The server marks a
+ * city manager's row only on the desktop's match-management routes (cityManagerMatchAccess.ts);
+ * the browser has no route to decide on, so the two match courtesies below (EDIT MATCHES, EDIT
+ * CREDITS) read the row marked. A courtesy only: every route re-decides on a fresh read, and the
+ * pages a city manager is offered are the match ones (sections.tsx CITY_MANAGER_RAIL_KEYS). */
+const CM_MATCH_KEY = "__clubhouseCmMatch";
+function asMatchRow(appUser: AppUser | null | undefined): CapRow | null {
+  if (!appUser) return null;
+  return appUser.is_city_manager === true && !appUser.is_admin
+    ? ({ ...(appUser as unknown as CapRow), [CM_MATCH_KEY]: true })
+    : (appUser as unknown as CapRow);
+}
+
 export function canEditMatches(appUser: AppUser | null | undefined): boolean {
-  return can(appUser as CapRow | null, "editMatches", appUser?.email);
+  return can(asMatchRow(appUser), "editMatches", appUser?.email);
 }
 
 // MANAGE PLAYERS (Phase 18) — INDEPENDENT of EDIT MATCHES. Courtesy gate for the ban
@@ -132,7 +145,7 @@ export function canManagePlayers(appUser: AppUser | null | undefined): boolean {
 // adjusting someone's balance is not, so it must not arrive as a side effect of a read grant.
 // Courtesy gate only — the route re-checks against a fresh database read on every request.
 export function canEditCredits(appUser: AppUser | null | undefined): boolean {
-  return can(appUser as CapRow | null, "editCredits", appUser?.email);
+  return can(asMatchRow(appUser), "editCredits", appUser?.email);
 }
 
 // EDIT MEMBERSHIPS (0195) — the SECOND grant that moves money, and like EDIT CREDITS it does not
