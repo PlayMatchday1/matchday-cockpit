@@ -18,7 +18,7 @@
 // counts are re-read after every mark.
 
 import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/useAuth";
 import { useReviewReplies } from "@/lib/useReviewReplies";
@@ -87,7 +87,6 @@ export default function ReviewsClient({ lockedCity = null }: { lockedCity?: stri
 }
 
 function Reviews({ lockedCity }: { lockedCity: string | null }) {
-  const router = useRouter();
   const pathname = usePathname();
   const sp = useSearchParams();
   const tab = sp.get("tab") === "managers" ? "managers" : "pulse";
@@ -108,8 +107,12 @@ function Reviews({ lockedCity }: { lockedCity: string | null }) {
   const set = useCallback((patch: Record<string, string | null>) => {
     const q = new URLSearchParams(sp.toString());
     for (const [k, v] of Object.entries(patch)) { if (v == null || v === "") q.delete(k); else q.set(k, v); }
-    router.replace(`${pathname}?${q.toString()}`, { scroll: false });
-  }, [sp, router, pathname]);
+    /* history.replaceState, NOT router.replace: on a prerendered route router.replace to the same
+     * path with new search params does not navigate in production (FinanceShell.tsx records the
+     * measurement). useSearchParams reacts to replaceState. */
+    const qs = q.toString();
+    window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+  }, [sp, pathname]);
 
   useEffect(() => { setClimit(8); }, [p, city, field, ctab]);
 
