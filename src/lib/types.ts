@@ -1,3 +1,5 @@
+import { CITY_ORDER } from "./cityOrder";
+
 export const STATUSES = [
   "Not started",
   "On track",
@@ -10,17 +12,9 @@ export type Status = (typeof STATUSES)[number];
 export const SCOPES = ["org", "q2", "monthly", "city"] as const;
 export type Scope = (typeof SCOPES)[number];
 
-export const CITIES = [
-  "Austin",
-  "Dallas",
-  "Houston",
-  "San Antonio",
-  "Atlanta",
-  "St. Louis",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "El Paso",
-] as const;
+// Alphabetical by the name shown (Ryan, 2026-12-04). The list lives in cityOrder.ts so every city
+// list in Clubhouse takes its order from one place; see that file.
+export const CITIES = CITY_ORDER;
 export type City = (typeof CITIES)[number];
 
 // Cities hidden from forward-facing selectors, pills, planning entry, and

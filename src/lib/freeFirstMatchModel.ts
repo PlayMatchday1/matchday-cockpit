@@ -50,7 +50,7 @@ export const FIRST_MATCH_AUTO_CODE = "FIRST-MATCH-AUTO";
 /** The production id, kept as a fallback should the promo mirror ever lack the row. */
 export const FIRST_MATCH_AUTO_PROD_ID = 23482;
 /** Cities left out of every number (Ryan, 2026-11-21). */
-export const EXCLUDED_CITIES = new Set(["WAW", "NYC", "NY", "ELP"]);
+export const EXCLUDED_CITIES = new Set(["ELP", "NY", "NYC", "WAW"]);
 /** A field "usually sells out" (the amber dot) at this share of its matches in the range. */
 export const USUALLY_SELLS_OUT = 0.4;
 /** The "Come back and pay" windows; 7 is the default. */

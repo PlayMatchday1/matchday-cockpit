@@ -26,6 +26,7 @@
 // checkbox did not work for anyone who was not already an admin.
 
 import { authenticateCrm } from "@/lib/crmAuth";
+import { sortCities } from "@/lib/cityOrder";
 import { maskPhone } from "@/lib/matchNotify";
 
 export const runtime = "nodejs";
@@ -184,7 +185,8 @@ export async function GET(req: Request) {
       page: { limit, offset, total: rowsRes.count ?? null },
       facets: {
         source_types: countBy(facetRows, "source_type"),
-        cities: countBy(facetRows, "recipient_city"),
+        // The city filter lists cities alphabetically (cityOrder.ts), counts still shown.
+        cities: sortCities(countBy(facetRows, "recipient_city"), (c) => c.value),
         statuses: countBy(facetRows, "delivery_status"),
       },
       summary: {

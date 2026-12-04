@@ -55,6 +55,10 @@ const NODE_SUITES = [
   // manager can open. The suite tested the rooms and nothing tested the door.
   "scripts/pwa-launch-door-test.ts",
   "scripts/warsaw-city-test.ts",
+  // CITY ORDER. Every city list alphabetical by the name shown, from one list (cityOrder.ts): the shared
+  // lists and ordering helpers at runtime, plus a scan of src/ for a city literal out of order (Ryan,
+  // 2026-12-04). Display only, but the one way a new page can come out of order again.
+  "scripts/city-order-test.ts",
   // FINANCE ATTRIBUTION. The type and city every Stripe payment is reported under: the backend's
   // revenueType and cityIdentifier labels first, then a membership charge's own membership, the email
   // guess last (Ryan, 2026-11-16). A wrong rule moves money between cities in closed months, silently.

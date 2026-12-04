@@ -6,22 +6,14 @@
 // trail.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { CITY_ORDER } from "./cityOrder";
 
 // Display names accepted on writes. The 8 canonical cockpit cities.
 // schedule_master.city stores these full strings (the legacy HTML
 // used display names, not the ATX/HOU/... short codes that
 // mdapi_matches.city_identifier carries).
-export const CANONICAL_CITIES = [
-  "Austin",
-  "Houston",
-  "San Antonio",
-  "Dallas",
-  "Atlanta",
-  "St. Louis",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "El Paso",
-] as const;
+// Alphabetical: the shared list (cityOrder.ts), same nine cities.
+export const CANONICAL_CITIES = CITY_ORDER;
 export type CanonicalCity = (typeof CANONICAL_CITIES)[number];
 
 export type ScheduleMasterRow = {

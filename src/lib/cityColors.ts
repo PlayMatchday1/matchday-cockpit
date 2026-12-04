@@ -30,9 +30,8 @@ export const CITY_COLORS: Record<string, string> = {
   [UNKNOWN_CITY]: "#94a3b8", // slate gray — distinctly "not a city"
 };
 
-// Display + stack order. Bottom-to-top in stacked-bar charts; that
-// reads ATX at the base (largest cohort, anchors the visual) and
-// Unknown at the top (most-likely-zero-or-small for any given period).
+// Display + stack order: alphabetical (cityOrder.ts, Ryan 2026-12-04),
+// bottom-to-top in stacked-bar charts, Unknown last.
 export const CITY_STACK_ORDER: readonly string[] = [
   ...KNOWN_CITY_CODES,
   UNKNOWN_CITY,

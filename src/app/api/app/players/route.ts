@@ -14,6 +14,7 @@
 // stops Downloads and Acquisition's Day at the last synced day and labels a period that runs past it.
 
 import { loadActiveCities } from "@/lib/activeCities";
+import { sortCities } from "@/lib/cityOrder";
 import { authenticateApp } from "@/lib/appAuth";
 import { todayBusinessDate } from "@/lib/goalPace";
 import { acquisitionPeriod, activityPeriods, androidPeriod, downloadSyncStale, periodOf, scopeNames, stepOf, type Kind, type Period } from "@/lib/appPlayers";
@@ -73,7 +74,7 @@ async function getRoute(req: Request) {
       const activeNames = activeCities.map((c) => c.name);
       out = periods.map((x, i) => {
         const a = act[i];
-        const cityNames = scope ? [scope.city] : [...new Set([...activeNames, ...Object.keys(a.cities).filter((c) => (a.cities[c].spots ?? 0) > 0 && c !== "Unassigned")])];
+        const cityNames = scope ? [scope.city] : sortCities([...new Set([...activeNames, ...Object.keys(a.cities).filter((c) => (a.cities[c].spots ?? 0) > 0 && c !== "Unassigned")])]);
         const cities = cityNames.map((c) => ({
           city: c, v: a.cities[c] ?? null,
           fields: Object.entries(a.fields).filter(([, f]) => f.city === c && ((f.v.spots ?? 0) > 0 || (f.v.totalPlayers ?? 0) > 0)).map(([k, f]) => ({ key: k, name: f.label, v: f.v })),
@@ -82,7 +83,7 @@ async function getRoute(req: Request) {
       });
     } else {
       out = periods.map((x, i) => {
-        const names = scope ? [scope.city] : Object.keys(acq[i].markets);
+        const names = scope ? [scope.city] : sortCities(Object.keys(acq[i].markets));
         return { ...x, total: scope ? acq[i].markets[scope.city] ?? null : acq[i].total, downloads: downloads(i), cities: names.map((c) => ({ city: c, v: acq[i].markets[c] ?? null })) };
       });
     }

@@ -23,16 +23,15 @@ import { useFinancePeriod } from "@/lib/financePeriodContext";
 import { useFinanceQuarter } from "@/lib/financeQuarter";
 import { currentPeriod, stepPeriod } from "@/lib/financePeriod";
 import { useAuth } from "@/lib/useAuth";
-import { isCityHidden } from "@/lib/types";
+import { CITIES, isCityHidden } from "@/lib/types";
 import { refetchFinanceData, useFinanceData, type FinExpense } from "@/lib/useFinanceData";
 import {
   ALL_CITIES, COMPANY_WIDE, MATCH_PAY, addHint, addProblem, categoryColor, compareCategories, expensesMonth,
   monthKeyOf, planAdd, similarLine, visibleCategories, type AddDraft, type ExpLine,
 } from "@/lib/expensesMonth";
 
-const CITY_DISPLAY = [
-  "Austin", "Houston", "San Antonio", "Dallas", "Atlanta", "St. Louis", "OKC", "Philadelphia", "El Paso", "Company-wide",
-].filter((c) => !isCityHidden(c));
+// Cities alphabetical from the shared list (cityOrder.ts); Company-wide stays after them.
+const CITY_DISPLAY = [...CITIES, "Company-wide"].filter((c) => !isCityHidden(c));
 const BASE_CATEGORIES = ["City Manager", "Equipment", "Marketing", "Misc"];
 const MONTHS_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 

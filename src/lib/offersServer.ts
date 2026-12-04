@@ -1,4 +1,5 @@
 import "server-only";
+import { sortCities } from "./cityOrder";
 // MATCH OPS › OFFERS, the server half shared by every /api/offers/* route.
 //
 // WHERE IT TALKS TO comes from the environment (src/lib/offersConfig.ts): OFFERS_ENV, the backend's
@@ -143,7 +144,7 @@ export async function readPage(): Promise<{ campaigns: Campaign[]; cities: City[
   const r = await apiGet<ApiPage>(env, "/admin/offers/page", undefined, baseUrl);
   return {
     campaigns: r.campaigns,
-    cities: r.cities.map((c) => ({ id: c.id, name: c.name, timeZone: c.timeZone ?? null })),
+    cities: sortCities(r.cities.map((c) => ({ id: c.id, name: c.name, timeZone: c.timeZone ?? null })), (c) => c.name),
     fields: r.fields.map((f) => ({ id: f.id, title: f.title, cityId: f.cityId ?? null, cover: f.cover ?? null, ...(Array.isArray(f.covers) ? { covers: f.covers } : {}) })),
   };
 }

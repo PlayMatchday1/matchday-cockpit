@@ -99,7 +99,11 @@ is("…carrying eight chips", people.find((p) => p.userId === MULTI)!.cities.len
 is("chips are deduped", new Set(people.find((p) => p.userId === MULTI)!.cities.map((x) => x.cityId)).size, 8);
 is("city chip counts reconcile to the assignment total", c.byCity.reduce((s, x) => s + x.n, 0), 107);
 is("ten cities", c.byCity.length, 10);
-is("ATX is the biggest", c.byCity[0], { label: "ATX", n: 28 });
+// CHANGED BY RULING (Ryan, 2026-12-04): the chips are alphabetical now, not by count, so ATX is no
+// longer first. Its count is asserted where it is, and the order is asserted as alphabetical.
+is("ATX is the biggest", c.byCity.find((x) => x.label === "ATX"), { label: "ATX", n: 28 });
+is("ATX holds the largest count", Math.max(...c.byCity.map((x) => x.n)), 28);
+is("city chips are alphabetical", c.byCity.map((x) => x.label).join(","), [...c.byCity.map((x) => x.label)].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })).join(","));
 // A DUPLICATE ROW MUST NOT GROW A CHIP. The API has no ORDER BY and no uniqueness we have proven.
 {
   const dup = foldToPeople([...rows, rows[0]], runs);

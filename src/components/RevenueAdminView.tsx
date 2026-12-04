@@ -16,7 +16,7 @@ import {
 import { supabase } from "@/lib/supabase";
 import { selectAll } from "@/lib/supabasePagination";
 import { useAuth } from "@/lib/useAuth";
-import { isCityHidden } from "@/lib/types";
+import { CITIES, isCityHidden } from "@/lib/types";
 import {
   refetchFinanceData,
   useFinanceData,
@@ -39,18 +39,8 @@ const ALL = "All";
 const NON_STRIPE = "All except Stripe";
 const STRIPE = "Stripe";
 
-const CITY_DISPLAY = [
-  "Austin",
-  "Houston",
-  "San Antonio",
-  "Dallas",
-  "Atlanta",
-  "St. Louis",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "El Paso",
-  "Deleted Account Revenue",
-].filter((c) => !isCityHidden(c));
+// Cities alphabetical from the shared list (cityOrder.ts); Deleted Account Revenue stays after them.
+const CITY_DISPLAY = [...CITIES, "Deleted Account Revenue"].filter((c) => !isCityHidden(c));
 
 function fmtMoney(n: number, signZero = false): string {
   const r = Math.round(n);

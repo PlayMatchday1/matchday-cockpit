@@ -7,18 +7,10 @@
 // match the approved mock.
 
 import { useState } from "react";
+import { CITIES as ALL_CITIES } from "@/lib/types";
 
-const CITIES = [
-  "Austin",
-  "Dallas",
-  "Houston",
-  "San Antonio",
-  "Atlanta",
-  "St. Louis",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "El Paso",
-] as const;
+// Every city, alphabetical: the shared list (cityOrder.ts), same membership as before.
+const CITIES = ALL_CITIES;
 
 const BIBS = [
   { key: "white", label: "White", dot: "#e7e4d8", ring: "#b9b6a8" },

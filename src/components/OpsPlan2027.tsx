@@ -69,7 +69,7 @@ export default function OpsPlan2027() {
   const [nonce, setNonce] = useState(0);
   const [unit, setUnit] = useState<Unit>("day");
   const [grain, setGrain] = useState<Grain>("city");
-  const [sort, setSort] = useState<PlanSort>("city");
+  const [sort, setSort] = useState<PlanSort>("name"); // A–Z by default, like every city list (Ryan, 2026-12-04)
   const [showHistory, setShowHistory] = useState(false);
   const [openCities, setOpenCities] = useState<Set<string>>(() => new Set());
   const [showRemoved, setShowRemoved] = useState(false);

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { FinRevenue, FinVenue } from "@/lib/useFinanceData";
-import { isCityHidden } from "@/lib/types";
+import { CITIES, isCityHidden } from "@/lib/types";
 
 export type RevenueDraft = {
   date: string;
@@ -15,18 +15,8 @@ export type RevenueDraft = {
   notes: string;
 };
 
-const CITY_OPTIONS = [
-  "Austin",
-  "Houston",
-  "San Antonio",
-  "Dallas",
-  "Atlanta",
-  "St. Louis",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "El Paso",
-  "Deleted Account Revenue",
-].filter((c) => !isCityHidden(c));
+// Cities alphabetical from the shared list (cityOrder.ts); Deleted Account Revenue stays after them.
+const CITY_OPTIONS = [...CITIES, "Deleted Account Revenue"].filter((c) => !isCityHidden(c));
 
 const SOURCE_OPTIONS = ["Venmo", "Cash", "Sponsorship", "Other"];
 

@@ -24,6 +24,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { sortCities } from "@/lib/cityOrder";
 import { useFinancePeriodData } from "@/lib/useFinancePeriodData";
 import { useMatchRangeData } from "@/lib/useMatchData";
 import { useFinancePeriod } from "@/lib/financePeriodContext";
@@ -277,7 +278,7 @@ export default function RevenueSection() {
       <select aria-label="City" data-testid="filter-city" value={filter.city ?? ""}
         onChange={(e) => setFilter({ city: e.target.value || null, field: null })}>
         <option value="">All cities</option>
-        {chipCities.filter((c) => c !== UNASSIGNED).map((c) => <option key={c} value={c}>{c}</option>)}
+        {sortCities(chipCities.filter((c) => c !== UNASSIGNED)).map((c) => <option key={c} value={c}>{c}</option>)}
       </select>
       <select aria-label="Field" data-testid="field-select" value={filter.field ?? ""} disabled={venues.size === 0}
         onChange={(e) => setFilter((f) => ({ ...f, field: e.target.value || null }))}>

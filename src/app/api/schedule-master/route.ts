@@ -15,7 +15,7 @@
 // crm + /api/cities — cities/Master Schedule is a corp surface.
 
 import { authenticateCrm } from "@/lib/crmAuth";
-import { isCityHidden } from "@/lib/types";
+import { CITIES, isCityHidden } from "@/lib/types";
 import {
   validateScheduleMasterPayload,
   writeScheduleMasterAudit,
@@ -26,21 +26,9 @@ import { CITY_CODE_TO_DISPLAY, matchLocalDateTime } from "@/lib/scheduleReconcil
 export const runtime = "nodejs";
 export const maxDuration = 10;
 
-// The canonical set of cities emitted for the Master Schedule tab.
-// Listed alphabetically to match the rendered order; the response is
-// also explicitly sorted by name below so the order is guaranteed by
-// the sort, not by this literal.
-const CITY_ORDER = [
-  "Atlanta",
-  "Austin",
-  "Dallas",
-  "El Paso",
-  "Houston",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "San Antonio",
-  "St. Louis",
-] as const;
+// The canonical set of cities emitted for the Master Schedule tab: the shared
+// alphabetical list (cityOrder.ts), not a local copy of it.
+const CITY_ORDER = CITIES;
 type DisplayCity = (typeof CITY_ORDER)[number];
 
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;

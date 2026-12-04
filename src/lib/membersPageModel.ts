@@ -15,6 +15,7 @@
  * match wall clock. They are printed in America/Chicago, never with a fixed offset. */
 
 import { STRIKE_LIMIT } from "./playerLookupModel";
+import { compareCityLabels } from "./cityOrder";
 import { attemptsLabel, failureReason, type PastDue } from "./pastDue";
 
 /* ═══ THE ONE SWITCH ════════════════════════════════════════════════════════════════════════════
@@ -484,7 +485,7 @@ export function cityPills(rows: readonly MemberRow[], now: number, nameOf: (id: 
   const cities = [...by.entries()]
     .map(([id, rs]) => ({ identifier: id, name: nameOf(id), count: tabCounts(rs, now).current }))
     .filter((c) => c.count > 0)
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    .sort((a, b) => compareCityLabels(a.name, b.name)); // alphabetical, like every city list (2026-12-04)
   return { all: cities.reduce((n, c) => n + c.count, 0), cities };
 }
 

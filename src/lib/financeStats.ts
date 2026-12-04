@@ -1,4 +1,5 @@
 import type { FinanceData, FinRevenue, FinVenue } from "./useFinanceData";
+import { CITY_ORDER } from "./cityOrder";
 import { preTaxOf, isUnattributedCity } from "./salesTax";
 import type { MatchRow } from "./useMatchData";
 import type { JoinedMatchPlayerRow, LegacyMatchRegRow } from "./mdapiMatchesRead";
@@ -1271,20 +1272,9 @@ export function quarterExpensesActual(
 
 // ===== Phase 3 helpers: city cards + field ranking =====
 
-// Hardcoded alphabetical order so OKC and St. Louis land predictably
-// regardless of how they're stored elsewhere ("Oklahoma City" vs OKC,
-// "St Louis" vs "St. Louis"). Don't swap to localeCompare.
-export const CITY_DISPLAY_ORDER = [
-  "Atlanta",
-  "Austin",
-  "Dallas",
-  "El Paso",
-  "Houston",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "San Antonio",
-  "St. Louis",
-] as const;
+// The finance city chips and tables. It IS types.CITIES / cityOrder.CITY_ORDER (alphabetical by
+// the name shown, OKC and St. Louis spelled as displayed). Don't swap to a local list.
+export const CITY_DISPLAY_ORDER = CITY_ORDER;
 
 export type CityName = (typeof CITY_DISPLAY_ORDER)[number];
 

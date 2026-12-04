@@ -6,6 +6,7 @@
 // Overview's player detail (/api/growth/locations/player) so both see the same fields.
 
 import "server-only";
+import { sortCities } from "./cityOrder";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectAll } from "./supabasePagination";
 import { ACTIVE_WINDOW_DAYS, type FieldSnapshot } from "./locationsMap";
@@ -48,7 +49,7 @@ export async function fetchLatestCities(sb: SupabaseClient, scope?: LocationScop
   const { data, error } = await sb.from("player_area_sync_runs").select("finished_at,cities")
     .eq("ok", true).eq("kind", "full").order("finished_at", { ascending: false }).limit(1).maybeSingle();
   if (error) throw new Error(error.message);
-  const all = (Array.isArray(data?.cities) ? data!.cities : []) as AreaCity[];
+  const all = sortCities((Array.isArray(data?.cities) ? data!.cities : []) as AreaCity[], (c) => c.name);
   return { cities: scope ? all.filter((c) => c.abbr === scope.cityAbbr) : all, asOf: data?.finished_at ?? null };
 }
 

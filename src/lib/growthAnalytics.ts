@@ -29,15 +29,17 @@ export const CITY_ATTRIBUTION_RULE: CityAttributionRule = "declared";
 
 // Canonical city display names — the same strings fin_revenue.city uses, so
 // revenue, play and declared data all key on one vocabulary.
+// Alphabetical by name, like every city list (cityOrder.ts). No Philadelphia here, as before; this
+// list's membership is its own, only the order is shared.
 export const CANONICAL_CITIES = [
-  "Austin",
-  "Houston",
-  "San Antonio",
-  "Dallas",
   "Atlanta",
-  "OKC",
-  "St. Louis",
+  "Austin",
+  "Dallas",
   "El Paso",
+  "Houston",
+  "OKC",
+  "San Antonio",
+  "St. Louis",
 ] as const;
 
 // Revenue / players that carry no mappable city land here, never dropped and

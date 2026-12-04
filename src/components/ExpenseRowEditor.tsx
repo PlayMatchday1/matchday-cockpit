@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { FinExpense } from "@/lib/useFinanceData";
-import { isCityHidden } from "@/lib/types";
+import { CITIES, isCityHidden } from "@/lib/types";
 
 export type ExpenseDraft = {
   date: string;
@@ -14,17 +14,8 @@ export type ExpenseDraft = {
   notes: string;
 };
 
-const CITY_OPTIONS = [
-  "Austin",
-  "Houston",
-  "San Antonio",
-  "Dallas",
-  "Atlanta",
-  "St. Louis",
-  "OKC",
-  "Philadelphia", // our own city, PHL (Ryan, 2026-11-16)
-  "El Paso",
-].filter((c) => !isCityHidden(c));
+// Alphabetical, from the shared list (cityOrder.ts).
+const CITY_OPTIONS: string[] = CITIES.filter((c) => !isCityHidden(c));
 
 const MONTH_NAMES = [
   "Jan",

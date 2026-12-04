@@ -8,6 +8,7 @@
 // Reach (3 / 5 / 10 / 15 mi; km on the Poland tab, /match-ops/market-locations) and the selected pin or bubble are view state, not URL state.
 
 import dynamic from "next/dynamic";
+import { compareCityLabels } from "@/lib/cityOrder";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { REACHES, type LocationsMap, type MapField, type MapZip, type NationalZip, type Reach } from "@/lib/locationsMap";
@@ -239,7 +240,7 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, ap
   const fieldById = useMemo(() => new Map((data?.fields ?? []).map((f) => [f.id, f])), [data]);
   // Pills keep the city table's own order (by id), like Master Schedule; the list ranks by players.
   // Only cities with an active field are markets: they get pills and rows; the others are named once.
-  const pillCities = useMemo(() => [...(data?.cities ?? [])].filter((c) => c.hasFields).sort((a, b) => a.id - b.id), [data]);
+  const pillCities = useMemo(() => [...(data?.cities ?? [])].filter((c) => c.hasFields).sort((a, b) => compareCityLabels(a.name, b.name)), [data]);
   const noFieldCities = useMemo(() => (data?.cities ?? []).filter((c) => !c.hasFields), [data]);
   const cityById = useMemo(() => new Map((data?.cities ?? []).map((c) => [c.id, c])), [data]);
   const nationalSet = useMemo(() => (act ? data?.nationalActivity : data?.national) ?? [], [data, act]);

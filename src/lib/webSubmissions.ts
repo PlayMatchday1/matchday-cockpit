@@ -196,8 +196,8 @@ export const CITY_TOWNS: Readonly<Record<string, readonly string[]>> = Object.fr
   STL: ["St. Louis", "O'Fallon", "Chesterfield"],
 });
 
-/** Display order, matching the mockup's chips. */
-export const CITY_ORDER: readonly string[] = ["ATX", "DFW", "HTX", "SATX", "ATL", "OKC", "STL"];
+/** Display order: alphabetical by the name the chip shows (CITY_NAMES), per cityOrder.ts. */
+export const CITY_ORDER: readonly string[] = ["ATL", "ATX", "DFW", "HTX", "OKC", "SATX", "STL"];
 
 /* NORMALISE HARD. "Austin Texas", "Austin, TX" and "Austin Tx" are one key, and the state suffix
  * has to go before the lookup or each spelling becomes its own miss. Punctuation is stripped

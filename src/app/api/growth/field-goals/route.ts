@@ -24,6 +24,7 @@
  */
 
 import { authenticateCapability } from "@/lib/capabilityAuth";
+import { sortCities } from "@/lib/cityOrder";
 import { fieldGoalsRollup } from "@/lib/fieldGoalsRollup";
 import {
   GOAL_YEAR, MONTH_LABELS, businessMonthIndex, businessYesterday, countsTowardGoals, dailyAverage,
@@ -184,7 +185,7 @@ export async function GET(req: Request) {
     const withMatches = new Set(computed.filter((r) => r.matches > 0).map((r) => r.cityId));
     const shape = (c: City) => ({ ...c, hasMatches: withMatches.has(c.id) });
     const cities = cityList.filter((c) => inScope(c) && !c.hidden).map(shape);
-    const hiddenCities = cityList.filter((c) => inScope(c) && c.hidden).map(shape);
+    const hiddenCities = sortCities(cityList.filter((c) => inScope(c) && c.hidden), (c) => c.name).map(shape);
 
     /* THE YEAR'S TWELVE BUCKETS, off the SAME matches the rows came from — so the chart and the
      * table cannot disagree. Recorded months are computed; October to December have no elapsed days

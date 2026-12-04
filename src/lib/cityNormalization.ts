@@ -79,19 +79,21 @@ export function normalizeCityName(raw: string | null | undefined): string | null
  * Canonical short codes the cockpit recognizes. Useful for the Users
  * sub-tab UI when iterating known buckets.
  */
+// Alphabetical, which is also the order of the names they show (cityOrder.ts): chart legends and
+// stack order follow this list through cityColors.CITY_STACK_ORDER.
 export const KNOWN_CITY_CODES = [
-  "ATX",
   "ATL",
+  "ATX",
   "DFW",
+  "ELP",
   "HOU",
   "OKC",
+  "PHL",
   "SATX",
   "STL",
-  "ELP",
   // Partner market. In KNOWN_CITY_CODES so it normalizes, colors, resolves and gets a timezone —
   // NOT in types.CITIES, so it never enters a P&L. See cityScope.ts for the identifier↔name pair.
   "WAW",
-  "PHL",
 ] as const;
 
 export type KnownCityCode = (typeof KNOWN_CITY_CODES)[number];

@@ -13,6 +13,7 @@
 //        spots ÷ 18 and is not changed.
 
 import { fieldSpots, type ApiMatch } from "./gamedayModel";
+import { sortCities } from "./cityOrder";
 import { spotTiles, type MatchSpots } from "./gamedaySpots";
 import { cancelReasonFor, reasonLine, REASON_TAG, type CancelReason, type StaffReason } from "./cancelReasons";
 
@@ -81,7 +82,7 @@ export function ratesOf(ms: HealthMatch[], c: CancelInputs, nowMs: number): Rate
 export function summarize(from: string, to: string, ms: HealthMatch[], c: CancelInputs, nowMs: number): PeriodSummary {
   const byCity = new Map<string, HealthMatch[]>();
   for (const m of ms) { const k = m.field?.city?.name ?? "No city"; (byCity.get(k) ?? byCity.set(k, []).get(k)!).push(m); }
-  const cities: CityRow[] = [...byCity].map(([city, cms]) => {
+  const cities: CityRow[] = sortCities([...byCity], ([city]) => city).map(([city, cms]) => {
     const byField = new Map<string, HealthMatch[]>();
     for (const m of cms) { const k = m.rowKey ?? (m.fieldId != null ? `f${m.fieldId}` : `t${m.field?.title ?? "?"}`); (byField.get(k) ?? byField.set(k, []).get(k)!).push(m); }
     const fields: FieldRow[] = [...byField].map(([key, fms]) => {

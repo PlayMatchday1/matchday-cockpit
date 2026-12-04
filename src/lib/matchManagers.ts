@@ -17,6 +17,8 @@
 // noun. Nothing in this module, its route, or its component uses "city manager" for (3) except the
 // one banner that explains the API's own naming.
 
+import { compareCityLabels } from "./cityOrder";
+
 /** One row of GET /city-managers — a PERSON-IN-A-CITY, not a person. */
 export type ApiAssignment = {
   id: number;
@@ -112,7 +114,7 @@ export function counts(people: readonly MatchManager[]): Counts {
   return {
     people: people.length,
     assignments,
-    byCity: [...byCity].map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n || a.label.localeCompare(b.label)),
+    byCity: [...byCity].map(([label, n]) => ({ label, n })).sort((a, b) => compareCityLabels(a.label, b.label)), // alphabetical (2026-12-04)
   };
 }
 
