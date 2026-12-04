@@ -2,10 +2,11 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import NotForRole from "@/components/NotForRole";
 import {
   canAccess,
   firstAllowedPath,
-  useAuth,
+  useAuth, isCityManager,
   type PageName,
 } from "@/lib/useAuth";
 
@@ -21,12 +22,13 @@ export default function PagePermissionGuard({
 
   useEffect(() => {
     if (isLoading || !appUser) return;
-    if (!canAccess(appUser, page)) {
+    // A city manager is shown "Not available for your role" (NotForRole) rather than bounced.
+    if (!canAccess(appUser, page) && !(isCityManager(appUser) && !appUser.is_admin)) {
       router.replace(firstAllowedPath(appUser));
     }
   }, [appUser, isLoading, page, router]);
 
   if (isLoading || !appUser) return null;
-  if (!canAccess(appUser, page)) return null;
+  if (!canAccess(appUser, page)) return isCityManager(appUser) && !appUser.is_admin ? <NotForRole /> : null;
   return <>{children}</>;
 }

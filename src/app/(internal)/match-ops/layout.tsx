@@ -26,6 +26,18 @@ import { Suspense, useEffect, useState, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { useAuth, isCityManager } from "@/lib/useAuth";
 import { CITY_SECTIONS } from "../city/citySections";
+import NotForRole from "@/components/NotForRole";
+
+/* THE MATCH OPS PAGES A CITY MANAGER OPENS (2026-12-03): the five on their rail, the index (it
+ * redirects to Gameday Ops), and the two chat consoles, whose routes have always served a city
+ * manager's chats grant (crmAuth). Any other /match-ops page draws NotForRole instead of an empty
+ * shell over refused reads. A courtesy: the server refuses those pages' routes regardless. */
+const CM_PAGE_PREFIXES = ["/match-ops/gameday", "/match-ops/master-schedule", "/match-ops/slate-review",
+  "/match-ops/lapsed-spots", "/match-ops/match-promotion", "/match-ops/match-chats", "/match-ops/player-chats"];
+function cityManagerMayOpen(pathname: string): boolean {
+  if (pathname === "/match-ops" || pathname === "/match-ops/") return true;
+  return CM_PAGE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
+}
 import ChatsRail from "./ChatsRail";
 import { useSectionNav } from "@/components/SectionNav";
 import { visibleSections, tabForPath } from "./sections";
@@ -132,7 +144,7 @@ export default function MatchOpsLayout({
             deep-link ?threadId). Every route is a consumer; only Player Chats reads it today. */}
         <Suspense fallback={null}>
           <CrmConversationProvider>
-            {children}
+            {cmRail && !cityManagerMayOpen(pathname) ? <NotForRole /> : children}
             {/* Phase 19 Step 3a: the docked player chat, a sibling of {children} INSIDE the provider
                 so it reads the same conversations map. Hidden on Player Chats (full inbox is there). */}
             {!isPlayerChats && <CrmDock />}

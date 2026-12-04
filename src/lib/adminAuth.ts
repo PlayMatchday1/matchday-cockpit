@@ -60,7 +60,7 @@ export function isCityManagerConfined(row: AppUserRow): boolean {
 }
 
 export const CITY_MANAGER_CONFINED_ERROR =
-  "City manager accounts are scoped to their own city. Use Manager Pay, Reviews or Gameday Ops under /city.";
+  "Not available for your role. City managers have their own city's match pages (Gameday Ops, Master Schedule, Slate Review, Lapsed Spots, Match Promotion), Manager Pay and Reviews.";
 
 export function deriveMatchOpsFlags(row: AppUserRow): { canEditMatches: boolean; canManagePlayers: boolean; canManagePromos: boolean; canEditMemberships: boolean } {
   const matchops = row.can_access_matchops === true;

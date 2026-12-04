@@ -67,7 +67,7 @@ export const E2E_SERVICE_EMAIL = "clubhouse-e2e@playmatchday.com";
 export { CONFINED_ERROR };
 
 export const CITY_MANAGER_CONFINED_ERROR =
-  "City manager accounts are scoped to their own city. Use Manager Pay, Reviews or Gameday Ops under /city.";
+  "Not available for your role. City managers have their own city's match pages (Gameday Ops, Master Schedule, Slate Review, Lapsed Spots, Match Promotion), Manager Pay and Reviews.";
 
 /** A city manager is confined to /city/* regardless of which boxes their row carries. */
 /** STAFF_APP_KEY in staffAppForward.ts, restated because this module imports nothing it can avoid. */
