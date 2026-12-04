@@ -111,6 +111,11 @@ export async function assertMatchInScope(
   if (!scopeCity) return { ok: true };
   const id = Number(matchApiId);
   if (!Number.isFinite(id)) return { ok: false, status: 400, error: "match id required" };
+  /* A STAGING MATCH IS NEVER JUDGED BY THE MIRROR (2026-12-03). mdapi_matches is PRODUCTION's copy,
+   * and staging ids overlap production's: staging match N was being decided by production match N's
+   * city, which could allow it or refuse it for a city it is not in. Found driving a staging write
+   * as a city manager. Staging goes straight to the staging API, deny by default as before. */
+  if (env !== undefined && env !== "production") return liveMatchInScope(scopeCity, id, env);
   const { data, error } = await supabase
     .from("mdapi_matches")
     .select("api_id, city_identifier")

@@ -231,7 +231,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
      * GET /admin/players/{id} and carries no match history, so the union's second branch cannot be
      * answered from it. Asked only when the account is confined: an unconfined caller is allowed
      * by the first line of playerCityAllowed and must not pay for a query to prove it. */
-    const playedInScopeT = auth.confinedCity
+    const playedInScopeT = auth.confinedCity && env === "production" // the mirror is PRODUCTION's; staging ids overlap it (2026-12-03)
       ? await hasPlayedInCity(makeServerClient(), cityNameFor(auth.confinedCity) ?? "", Number(target.userId))
       : false;
     if (!playerCityAllowed(auth.confinedCity, player, playedInScopeT)) {
