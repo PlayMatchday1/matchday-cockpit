@@ -26,7 +26,29 @@ export type PromoRow = {
   createdAt: string;
   updatedAt?: string;
   deletedAt: string | null;
+  /** DETAIL ONLY: the players a SPECIFIC_USERS code is linked to (toPromoUsers). Absent on list rows. */
+  users?: PromoUser[];
 };
+
+/* ── THE LINKED PLAYERS (2026-12-05) ────────────────────────────────────────────────────────────
+ * GET /admin/promocodes/{id} returns userPromocodes[] with each player's WHOLE record nested under
+ * `user` (backend 67cb73b2 promocodes.repository getOneById: include userPromocodes.user: true):
+ * email, phone, address, lat/lng, credit balance. The detail route used to pass that straight to
+ * the browser. It now sends only these four fields; nothing else of the player leaves the server.
+ * The link's userId is the id checkout compares (promocodes.service isUserValidForPromocode). */
+export type PromoUser = { id: number; name: string; email: string; phone: string };
+export function toPromoUsers(userPromocodes: unknown): PromoUser[] {
+  if (!Array.isArray(userPromocodes)) return [];
+  const out: PromoUser[] = [];
+  for (const link of userPromocodes as Array<Record<string, unknown>>) {
+    const u = (link?.user ?? {}) as Record<string, unknown>;
+    const id = Number(link?.userId ?? u.id);
+    if (!Number.isFinite(id) || id <= 0 || out.some((x) => x.id === id)) continue;
+    const name = [u.firstName, u.lastName].filter((s) => typeof s === "string" && s.trim()).join(" ").trim();
+    out.push({ id, name: name || `User ${id}`, email: typeof u.email === "string" ? u.email : "", phone: typeof u.phoneNumber === "string" ? u.phoneNumber : "" });
+  }
+  return out;
+}
 
 export const UNCAPPED = 10000; // the "no limit" sentinel operators have typed for years
 

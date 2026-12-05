@@ -18,7 +18,7 @@ import {
   promoState, promoBucket, discountLabel, capLabel, usageLine, createSummary,
   USER_TYPE_LABEL, MATCH_TYPE_LABEL,
 } from "@/lib/promoModel";
-import { promoDiff, consequenceLine, DELETE_CONSEQUENCE, type PromoEditable } from "@/lib/promoEditModel";
+import { promoDiff, consequenceLine, DELETE_CONSEQUENCE, specificUsersRefusal, type PromoEditable } from "@/lib/promoEditModel";
 import {
   PROMO_TZ_LABEL, fmtChicagoDate, fmtChicagoDateShort, fmtChicagoTime, fmtChicagoFull, ageLabel, toChicagoInputs, fromChicagoInputs,
   nextQuarterHourUtcIso, endOfYearUtcIso, chicagoYearOf, chicagoWallToUtcIso, utcIsoToChicagoWall,
@@ -509,6 +509,15 @@ function DetailDrawer({ id, onClose, onEdit, onChanged, mayManage, noWrite }: {
               <div><dt>Discount</dt><dd>{discountLabel(p)} <small>{p.discountType}</small></dd></div>
               <div><dt>Window</dt><dd>{fmtChicagoFull(p.startDateUtc)} → {fmtChicagoFull(p.endDateUtc)}<small>{PROMO_TZ_LABEL}</small></dd></div>
               <div><dt>Audience</dt><dd>{USER_TYPE_LABEL[p.targetUserType]}</dd></div>
+              {p.targetUserType === "SPECIFIC_USERS" && (
+                <div data-testid="detail-users"><dt>Users ({p.users?.length ?? 0})</dt><dd>
+                  {(p.users?.length ?? 0) === 0
+                    ? <span className="err">No users are linked, so nobody can use this code.</span>
+                    : <ul className="dusers">{p.users!.map((u) => (
+                        <li key={u.id} data-testid={`detail-user-${u.id}`}>{u.name} <small>{[u.email, u.phone].filter(Boolean).join(" · ") || `user ${u.id}`}</small></li>
+                      ))}</ul>}
+                </dd></div>
+              )}
               <div><dt>Scope</dt><dd>{MATCH_TYPE_LABEL[p.targetMatchType]}</dd></div>
               <div><dt>Created</dt><dd>{fmtChicagoFull(p.createdAt)}</dd></div>
             </dl>
@@ -719,7 +728,7 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
   const mp1 = toChicagoInputs(editing?.matchTimePeriodEnd || endIso);
   // The form holds DOLLARS for USD (the operator's unit); the wire is cents. One ×100, at submit.
   const initialValue = editing ? (editing.discountType === "USD" ? String(editing.discountValue / 100) : String(editing.discountValue)) : "";
-  const [f, setF] = useState<Form>({ code: editing?.code ?? "", type: editing?.discountType ?? "PERCENT", value: initialValue, sD: s0.date, sT: s0.time, eD: e0.date, eT: e0.time, who: editing?.targetUserType ?? "ALL_USERS", which: editing?.targetMatchType ?? "ALL_MATCHES", uses: String(editing?.numberOfUsesPerUser ?? 1), users: [], matches: [], fields: [], mpSD: mp0.date, mpST: mp0.time, mpED: mp1.date, mpET: mp1.time });
+  const [f, setF] = useState<Form>({ code: editing?.code ?? "", type: editing?.discountType ?? "PERCENT", value: initialValue, sD: s0.date, sT: s0.time, eD: e0.date, eT: e0.time, who: editing?.targetUserType ?? "ALL_USERS", which: editing?.targetMatchType ?? "ALL_MATCHES", uses: String(editing?.numberOfUsesPerUser ?? 1), users: (editing?.users ?? []).map((u) => ({ ...u, city: "" })), matches: [], fields: [], mpSD: mp0.date, mpST: mp0.time, mpED: mp1.date, mpET: mp1.time });
   const [writeResult, setWriteResult] = useState<{ status: string; fields: { key: string; sent: unknown; got: unknown; landed: boolean }[]; notApplied: string[] } | null>(null);
   /* ── ONE NOTE PER AXIS, BECAUSE THERE ARE TWO AXES ──────────────────────────────────────────
    * This was a single `scopeNote` written by BOTH setWho and setWhich and rendered in exactly one
@@ -761,7 +770,9 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
     setWhichNote(drops.length ? `${drops.join(" and ")} deselected` : null);
     set({ which: w, ...(w === "SPECIFIC_MATCHES" ? {} : { matches: [] }), ...(w === "SPECIFIC_FIELDS" ? {} : { fields: [] }) });
   };
-  const scopeOk = (f.who !== "SPECIFIC_USERS" || f.users.length > 0)
+  // The SAME refusal the edit and create routes return, so the screen and the server never disagree.
+  const usersRefusal = specificUsersRefusal({ targetUserType: f.who, userIDs: f.users.map((u) => u.id) });
+  const scopeOk = !usersRefusal
     && (f.which !== "SPECIFIC_MATCHES" || f.matches.length > 0)
     && (f.which !== "SPECIFIC_FIELDS" || f.fields.length > 0)
     && (f.which !== "TIME_PERIOD" || !badMatchPeriod);
@@ -805,12 +816,16 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
     numberOfUsesPerUser: editing.numberOfUsesPerUser, targetUserType: editing.targetUserType,
     targetMatchType: editing.targetMatchType,
     matchTimePeriodStart: editing.matchTimePeriodStart, matchTimePeriodEnd: editing.matchTimePeriodEnd,
+    // The users the code is linked to NOW, from the detail read (toPromoUsers). Rule 4 in
+    // promoEditModel sends userIDs with targetUserType whenever this list changes.
+    userIDs: (editing.users ?? []).map((u) => u.id),
   } : null;
   const afterEditable: PromoEditable | null = beforeEditable ? {
     ...beforeEditable,
     code: f.code.trim(), startDateUtc: startUtc(), endDateUtc: endUtc(),
     discountType: f.type, discountValue: f.type === "USD" ? Math.round(valNum * 100) : valNum,
     numberOfUsesPerUser: Number(f.uses) || 1, targetUserType: f.who, targetMatchType: f.which,
+    userIDs: f.who === "SPECIFIC_USERS" ? f.users.map((u) => u.id) : [],
     ...(f.which === "TIME_PERIOD" ? { matchTimePeriodStart: mpStartUtc(), matchTimePeriodEnd: mpEndUtc() } : {}),
   } : null;
   const pendingDiff = beforeEditable && afterEditable && valOk ? promoDiff(beforeEditable, afterEditable) : null;
@@ -829,7 +844,7 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
         // in a report nobody reads.
         setWriteResult({ status: j.status, fields: j.fields ?? [], notApplied: j.notApplied ?? [] });
         setSubmitting(false);
-        if (j.status === "LANDED") onEdited?.({ ...editing, ...afterEditable } as PromoRow);
+        if (j.status === "LANDED") onEdited?.({ ...editing, ...afterEditable, users: f.who === "SPECIFIC_USERS" ? f.users.map(({ id, name, email, phone }) => ({ id, name, email, phone })) : [] } as PromoRow);
       } catch (e) { setSubmitErr(e instanceof Error ? e.message : String(e)); setSubmitting(false); }
       return;
     }
@@ -920,6 +935,7 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
             <span className="radios">{WHO_OPTS.map((v) => <button key={v} type="button" className="rad" data-testid={`f-who-${v}`} aria-pressed={f.who === v} onClick={() => setWho(v)}>{USER_TYPE_LABEL[v]}</button>)}</span>
             {whoNote && <span className="help" data-testid="f-who-note">{whoNote}.</span>}
             {f.who === "SPECIFIC_USERS" && <UserPicker selected={f.users} onChange={(users) => set({ users })} />}
+            {usersRefusal && <span className="help err" data-testid="f-users-refusal">{usersRefusal}</span>}
             <label className="fld" style={{ marginTop: 13 }}><span className="lb">USES PER {f.which === "TOTAL_USAGE" ? "CODE (TOTAL)" : "PERSON"} <span className="auto">PREFILLED 1</span></span>
               <input data-testid="f-uses" inputMode="numeric" value={f.uses} onChange={(e) => set({ uses: e.target.value })} />
               <span className="help" data-testid="f-uses-help">{f.which === "TOTAL_USAGE"
@@ -1207,6 +1223,8 @@ const CSS = `
 .promo .facts{margin:0;display:grid;gap:11px}.promo .facts div{display:grid;grid-template-columns:96px 1fr;gap:10px}
 .promo .facts dt{font-size:10px;font-weight:800;letter-spacing:.1em;color:#5c7168;padding-top:2px}
 .promo .facts dd{margin:0;font-size:13.5px;color:#0e1a13}.promo .facts small{display:block;font-size:11px;color:#5c7168}
+.promo .dusers{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto}.promo .dusers li{padding:4px 0;border-bottom:1px solid #eef2ef}.promo .dusers li:last-child{border-bottom:0}.promo .facts .err{color:#b3241f;font-weight:600}
+.promo .help.err{display:block;color:#b3241f;font-weight:600}
 .promo .tzline{display:block;padding:9px 12px;border-radius:10px;background:#e8f0fa;border:1px solid #a8c4e6;color:#123a6b;font-size:12.5px;margin-bottom:16px}.promo .tzline b{font-weight:800}
 .promo .fgrid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.promo .fgrid.one{grid-template-columns:1fr}
 .promo .fld{display:block;min-width:0}

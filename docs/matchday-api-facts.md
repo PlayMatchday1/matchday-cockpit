@@ -2156,6 +2156,35 @@ control for this reason (search-first UI instead).
 - **Code string: no constraints** (Retool validates non-empty only; no casing/regex/length/trim;
   stored exactly as typed — the caps code `MA` is real).
 
+### SPECIFIC_USERS — how the user links are written and checked (2026-12-05)
+
+Proven from the backend source at the deployed commit (Heroku v435 = `67cb73b2`) and two read-only
+production GETs (`GET /admin/promocodes/23846` and `/22956`, 2026-12-05, both HTTP 200).
+
+- **Storage:** a `userPromocodes` row per player (`id, userId, promocodeId, createdAt, updatedAt`).
+  `GET /admin/promocodes/{id}` returns them with the player's WHOLE record nested under `user`
+  (`promocodes.repository.ts getOneById`, `include: { userPromocodes: { include: { user: true } } }`):
+  email, phoneNumber, address, lat/lng, creditAmount and more. Clubhouse's detail route trims each to
+  `{ id, name, email, phone }` (`toPromoUsers`, `src/lib/promoModel.ts`) before it reaches a browser.
+- **Create** (`POST /admin/promocodes`) takes `userIDs: number[]` (`create-promocode.dto.ts`) and
+  refuses SPECIFIC_USERS with none (`promocodes.service.ts:485`). Proven landed: change_log create row
+  for SAHOST/SATXMM (2026-12-03 22:39 UTC) sent `"userIDs":[66762]`; the GET returns link 8004, userId 66762.
+- **Update** (`PATCH /admin/promocodes/{id}`) rewrites the links ONLY inside its
+  `targetUserType !== undefined` branch (`promocodes.service.ts:265`): `userIDs` sent alone changes
+  nothing, and a non-empty `userIDs` without `targetUserType: SPECIFIC_USERS` is refused 412
+  (`:572`). So **userIDs must travel with targetUserType** (promoEditModel rule 4). Switching to any
+  other audience deletes every link. **Data-loss trap:** its guard is `!userIDs`, which `[]` passes,
+  then `deleteMany(userId notIn [])` removes every link; Clubhouse refuses an empty list in the route
+  and the form (`specificUsersRefusal`, `promoBodyRefusal`).
+- **Until 2026-12-05 Clubhouse's edit body never carried userIDs** and the Edit picker opened empty,
+  so users added in Edit were dropped silently (SATXMM, 2026-12-04).
+- **Checkout** (`matches.service.ts validatePromocode`): `getActivePromocodesByCodeOrId` matches
+  `code` EXACTLY and **case-sensitively** (no `mode: 'insensitive'` on that clause,
+  `promocodes.service.ts:84`), then `isUserValidForPromocode` checks
+  `userPromocodes.find(userId)` (`:157`). The device gate applies to NEW_USERS codes only
+  (`device-integrity.service.ts:222`). Note the LIST search `?code=` IS case-insensitive (above): a
+  code that Clubhouse finds by typing it in lower case can still be refused at checkout.
+
 ### `userStatus` NONE DOMINATES historical rows — no attendance metric can trust it (Phase 18)
 
 CAUTION for any future "did they turn up" / attendance metric. On a real high-volume player

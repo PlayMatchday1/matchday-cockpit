@@ -23,7 +23,7 @@ import {
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import type { Change } from "@/lib/changeLogModel";
 import type { DiscountType, TargetMatchType, TargetUserType } from "@/lib/promoModel";
-import { promoDiff, verifyPromoWrite, type PromoEditable } from "@/lib/promoEditModel";
+import { promoDiff, verifyPromoWrite, specificUsersRefusal, promoBodyRefusal, type PromoEditable } from "@/lib/promoEditModel";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -125,9 +125,13 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     }
     if (after.targetMatchType === "SPECIFIC_FIELDS" && (after.fieldIDs?.length ?? 0) === 0) return Response.json({ error: "Pick at least one field for a Specific Fields code." }, { status: 400 });
     if (after.targetMatchType === "SPECIFIC_MATCHES" && (after.matchIDs?.length ?? 0) === 0) return Response.json({ error: "Pick at least one match for a Specific Matches code." }, { status: 400 });
-    if (after.targetUserType === "SPECIFIC_USERS" && (after.userIDs?.length ?? 0) === 0) return Response.json({ error: "Pick at least one user for a Specific Users code." }, { status: 400 });
+    const usersRefusal = specificUsersRefusal(after);
+    if (usersRefusal) return Response.json({ error: usersRefusal }, { status: 400 });
 
     const diff = promoDiff(before, after);
+    // Second line of defence, on the BODY itself: { userIDs: [] } would delete every link.
+    const bodyRefusal = promoBodyRefusal(diff.body);
+    if (bodyRefusal) return Response.json({ error: bodyRefusal }, { status: 400 });
     if (Object.keys(diff.body).length === 0) {
       return Response.json({ ok: true, noop: true, message: "Nothing changed — no request was sent." });
     }

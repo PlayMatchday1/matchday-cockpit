@@ -140,7 +140,39 @@ export function promoDiff(before: PromoEditable, after: PromoEditable): PromoDif
     }
   }
 
+  // ── RULE 4 — userIDs travel WITH targetUserType "SPECIFIC_USERS", and only with it ──
+  // From the backend source (67cb73b2, promocodes.service updatePromocode): the user links are
+  // rewritten ONLY inside its `targetUserType !== undefined` branch, so userIDs sent alone change
+  // nothing; and validatePromocodeDataForUpdate refuses a non-empty userIDs whose targetUserType
+  // (undefined when not sent) is not SPECIFIC_USERS. Clubhouse's edit body never carried userIDs
+  // before this rule, which is why players added in Edit never landed (SATXMM, 2026-12-04).
+  // Switching AWAY from SPECIFIC_USERS needs no userIDs: the backend deletes every link itself.
+  if (after.targetUserType === "SPECIFIC_USERS") {
+    if (body.userIDs !== undefined && body.targetUserType === undefined) {
+      body.targetUserType = "SPECIFIC_USERS"; pairedIn.push("targetUserType");
+    }
+    if (body.targetUserType !== undefined && body.userIDs === undefined) {
+      body.userIDs = after.userIDs ?? []; pairedIn.push("userIDs");
+    }
+  } else if (body.userIDs !== undefined) {
+    delete body.userIDs;
+    const i = changed.indexOf("userIDs"); if (i >= 0) changed.splice(i, 1);
+  }
+
   return { body, changed, pairedIn, removed };
+}
+
+/* ── AN EMPTY SPECIFIC-USERS LIST IS REFUSED, NEVER SENT (2026-12-05) ──────────────────────────
+ * The backend accepts { targetUserType: "SPECIFIC_USERS", userIDs: [] }: its guard is `!userIDs`,
+ * which an empty array passes, and it then runs deleteMany(userId notIn []) — every link gone. So
+ * the route and the form both ask this before anything is sent. Returns the refusal, or null. */
+export const EMPTY_USERS_REFUSAL = "Pick at least one user for a Specific Users code. Saving with no users would remove everyone from it.";
+export function specificUsersRefusal(after: Pick<PromoEditable, "targetUserType" | "userIDs">): string | null {
+  return after.targetUserType === "SPECIFIC_USERS" && (after.userIDs?.length ?? 0) === 0 ? EMPTY_USERS_REFUSAL : null;
+}
+export function promoBodyRefusal(body: Record<string, unknown>): string | null {
+  if (body.userIDs !== undefined && (!Array.isArray(body.userIDs) || body.userIDs.length === 0)) return EMPTY_USERS_REFUSAL;
+  return null;
 }
 
 // ── READ-BACK: what actually landed, per field ───────────────────────────────
@@ -187,7 +219,17 @@ export function consequenceLine(d: PromoDiff, before: PromoEditable, after: Prom
     const total = after.targetMatchType === "TOTAL_USAGE";
     bits.push(`the ${total ? "total" : "per-player"} cap becomes ${after.numberOfUsesPerUser} — the cap is advisory, the server does not hard-stop at it`);
   }
-  if (d.body.targetUserType !== undefined) bits.push(`who can use it becomes ${after.targetUserType.replace(/_/g, " ").toLowerCase()}`);
+  if (d.changed.includes("targetUserType")) {
+    bits.push(`who can use it becomes ${after.targetUserType.replace(/_/g, " ").toLowerCase()}`);
+    const had = before.userIDs?.length ?? 0;
+    if (before.targetUserType === "SPECIFIC_USERS" && after.targetUserType !== "SPECIFIC_USERS" && had) bits.push(`its ${had} linked user${had > 1 ? "s are" : " is"} removed`);
+  }
+  if (d.changed.includes("userIDs") || (d.pairedIn.includes("userIDs") && before.targetUserType !== "SPECIFIC_USERS")) {
+    const b = new Set(before.targetUserType === "SPECIFIC_USERS" ? before.userIDs ?? [] : []), a = new Set(after.userIDs ?? []);
+    const added = [...a].filter((x) => !b.has(x)).length, gone = [...b].filter((x) => !a.has(x)).length;
+    const parts = [added ? `${added} added` : "", gone ? `${gone} removed` : ""].filter(Boolean).join(", ");
+    bits.push(`the code works for ${a.size} user${a.size === 1 ? "" : "s"}${parts ? ` (${parts})` : ""}`);
+  }
   if (d.body.targetMatchType !== undefined) {
     bits.push(`what it applies to becomes ${after.targetMatchType.replace(/_/g, " ").toLowerCase()}`);
     if (d.removed.length) bits.push(`the previous scope's ${d.removed.join(" and ")} are cleared`);

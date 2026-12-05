@@ -3,7 +3,7 @@
 // "all-digits search = look up by ID" path (GET /admin/promocodes/{id}).
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth"; // Part D round 2 — a Match Ops READ (was is_admin + MANAGE PROMOS)
 import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
-import type { PromoRow } from "@/lib/promoModel";
+import { toPromoUsers, type PromoRow } from "@/lib/promoModel";
 import { createClient } from "@supabase/supabase-js";
 import { statsFor, type RedemptionStats } from "@/lib/promoRedemptions";
 
@@ -28,7 +28,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // MATCHDAY'S usageCount IS DROPPED (Ryan, 2026-10-04): it matched no set of bookings. REDEEMED
     // is our copy's standing bookings on played matches — lib/promoRedemptions, the one rule. A failed
     // read is reported as such, never as 0.
-    const { usageCount: _drop, ...promo } = d; void _drop;
+    // THE LINKED PLAYERS ARE TRIMMED (2026-12-05): userPromocodes carries each player's whole record
+    // (address, location, credit). Only id, name, email and phone go to the browser (toPromoUsers).
+    const { usageCount: _drop, userPromocodes, ...rest } = d as Detail & { userPromocodes?: unknown }; void _drop;
+    const promo = { ...rest, users: toPromoUsers(userPromocodes) };
     let redeemed: RedemptionStats | null = null, redeemedError: string | null = null;
     try {
       const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim(), key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();

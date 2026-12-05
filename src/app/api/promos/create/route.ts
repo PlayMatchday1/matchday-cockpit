@@ -27,6 +27,7 @@ import { authenticateCapability } from "@/lib/capabilityAuth";
 import { DRAFT_ACTION_SOURCE } from "@/lib/aiDraftAction";
 import { createPromoWrite } from "@/lib/promoWrite";
 import { discountLabel, type DiscountType, type TargetMatchType, type TargetUserType } from "@/lib/promoModel";
+import { specificUsersRefusal } from "@/lib/promoEditModel";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,7 +75,7 @@ export async function POST(req: Request) {
   if (b.which && !WHICH_ALLOWED.includes(b.which)) return Response.json({ error: `Unknown scope ${b.which}.` }, { status: 400 });
   // scope payloads — validate ONLY the one the active scope needs (D5: the rest are dropped)
   const userIDs = ints(b.userIDs), matchIDs = ints(b.matchIDs), fieldIDs = ints(b.fieldIDs);
-  if (who === "SPECIFIC_USERS" && userIDs.length === 0) return Response.json({ error: "Pick at least one user for a Specific Users code." }, { status: 400 });
+  { const r = specificUsersRefusal({ targetUserType: who, userIDs }); if (r) return Response.json({ error: r }, { status: 400 }); }
   if (which === "SPECIFIC_MATCHES" && matchIDs.length === 0) return Response.json({ error: "Pick at least one match for a Specific Matches code." }, { status: 400 });
   if (which === "SPECIFIC_FIELDS" && fieldIDs.length === 0) return Response.json({ error: "Pick at least one field for a Specific Fields code." }, { status: 400 });
   let mpStart = "", mpEnd = "";

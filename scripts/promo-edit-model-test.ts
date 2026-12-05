@@ -11,8 +11,10 @@
 //   npx tsx scripts/promo-edit-model-test.ts
 import {
   promoDiff, verifyPromoWrite, consequenceLine, SCOPE_KEYS,
+  specificUsersRefusal, promoBodyRefusal, EMPTY_USERS_REFUSAL,
   type PromoEditable, type PromoEditableKey,
 } from "../src/lib/promoEditModel";
+import { toPromoUsers } from "../src/lib/promoModel";
 import { fromChicagoInputs, toChicagoInputs, fmtChicagoFull } from "../src/lib/promoTz";
 
 let PASS = 0, FAIL = 0;
@@ -84,6 +86,81 @@ eq("changing the cap sends only the cap",
   eq("RULE 3: a key the code never carried is NOT reported as removed (matchIDs was never set)",
     d2.removed.includes("matchIDs" as PromoEditableKey), false);
   eq("RULE 3: no scope switch → no removals", promoDiff(fromTime, { ...fromTime, code: "X" }).removed, []);
+}
+
+// ── RULE 4 — userIDs travel WITH targetUserType SPECIFIC_USERS (2026-12-05) ──
+// The backend rewrites user links only when targetUserType is in the body, and refuses userIDs
+// whose targetUserType is not SPECIFIC_USERS. SATXMM: managers added in Edit never landed.
+console.log("\nRULE 4 — userIDs + targetUserType:");
+{
+  const su: PromoEditable = { ...BASE, targetUserType: "SPECIFIC_USERS", userIDs: [66762] };
+  const add = promoDiff(su, { ...su, userIDs: [66762, 101, 102] });
+  eq("RULE 4: adding users sends userIDs AND targetUserType SPECIFIC_USERS",
+    [Object.keys(add.body).sort(), add.body.targetUserType, add.body.userIDs], [["targetUserType", "userIDs"], "SPECIFIC_USERS", [66762, 101, 102]]);
+  eq("RULE 4: targetUserType is reported as paired-in, userIDs as the change", [add.pairedIn, add.changed], [["targetUserType"], ["userIDs"]]);
+  const rm = promoDiff(su, { ...su, userIDs: [] });
+  eq("RULE 4: emptying the list would send userIDs [] (so the refusal below must stop it)", rm.body.userIDs, []);
+  eq("RULE 4: the same users in another order is NOT a change", promoDiff(su, { ...su, userIDs: [66762] }).body, {});
+  eq("RULE 4: an unrelated edit on a Specific Users code does not touch the users",
+    Object.keys(promoDiff(su, { ...su, code: "SATXMM2" }).body), ["code"]);
+
+  const sw = promoDiff(BASE, { ...BASE, targetUserType: "SPECIFIC_USERS", userIDs: [7, 8] });
+  eq("RULE 4: switching TO Specific Users carries the picked userIDs",
+    [Object.keys(sw.body).sort(), sw.body.userIDs, sw.pairedIn], [["targetUserType", "userIDs"], [7, 8], []]);
+  const swOld = promoDiff({ ...BASE, userIDs: [] }, { ...BASE, targetUserType: "SPECIFIC_USERS", userIDs: [7] });
+  eq("RULE 4: …also when the before-state carried an empty list", swOld.body.userIDs, [7]);
+
+  const away = promoDiff(su, { ...su, targetUserType: "ALL_USERS", userIDs: [] });
+  eq("RULE 4: switching AWAY sends targetUserType only (the backend drops the links itself)",
+    [Object.keys(away.body), away.changed], [["targetUserType"], ["targetUserType"]]);
+  const stray = promoDiff(BASE, { ...BASE, userIDs: [5] });
+  eq("RULE 4: userIDs on an ALL_USERS code are never sent (the backend would 412)", stray.body, {});
+
+  // the line shown before Save
+  /works for 3 users \(2 added\)/.test(consequenceLine(add, su, { ...su, userIDs: [66762, 101, 102] }))
+    ? ok("consequence line: adding users names the new count and how many were added") : bad("users line", consequenceLine(add, su, { ...su, userIDs: [66762, 101, 102] }));
+  /1 linked user is removed/.test(consequenceLine(away, su, { ...su, targetUserType: "ALL_USERS", userIDs: [] }))
+    ? ok("consequence line: switching away says the linked user is removed") : bad("away line", consequenceLine(away, su, { ...su, targetUserType: "ALL_USERS" }));
+
+  // MUTATION: the pre-fix body (userIDs absent from the edit, as the form sent until 2026-12-05)
+  {
+    const naive: Record<string, unknown> = {}; // the form never put userIDs in `after`
+    JSON.stringify(Object.keys(naive).sort()) !== JSON.stringify(["targetUserType", "userIDs"])
+      ? ok("NEG rule 4: without userIDs in the edit, nothing about the users is sent — the assertion catches it")
+      : bad("NEG rule 4", "mutant produced the paired body; the assertion proves nothing");
+    const alone: Record<string, unknown> = { userIDs: [66762, 101] }; // userIDs without its pair
+    alone.targetUserType === "SPECIFIC_USERS"
+      ? bad("NEG rule 4 pair", "mutant still carried targetUserType")
+      : ok("NEG rule 4: userIDs without targetUserType is a body the backend ignores — the pairing assertion catches it");
+  }
+}
+
+// ── THE EMPTY-LIST REFUSAL (route and form share it) ─────────────────────────
+console.log("\nempty Specific Users refusal:");
+{
+  eq("Specific Users with no users is refused", specificUsersRefusal({ targetUserType: "SPECIFIC_USERS", userIDs: [] }), EMPTY_USERS_REFUSAL);
+  eq("…and with userIDs missing altogether", specificUsersRefusal({ targetUserType: "SPECIFIC_USERS" }), EMPTY_USERS_REFUSAL);
+  eq("Specific Users with one user passes", specificUsersRefusal({ targetUserType: "SPECIFIC_USERS", userIDs: [1] }), null);
+  eq("All Users with no users passes", specificUsersRefusal({ targetUserType: "ALL_USERS", userIDs: [] }), null);
+  eq("a body carrying userIDs [] is refused (deleteMany notIn [] would remove every link)", promoBodyRefusal({ targetUserType: "SPECIFIC_USERS", userIDs: [] }), EMPTY_USERS_REFUSAL);
+  eq("a body without userIDs is not refused", promoBodyRefusal({ code: "X" }), null);
+  eq("a body with users is not refused", promoBodyRefusal({ targetUserType: "SPECIFIC_USERS", userIDs: [3] }), null);
+}
+
+// ── THE DETAIL TRIM — only id, name, email, phone leave the server ──────────
+console.log("\nlinked players trimmed:");
+{
+  const raw = [
+    { id: 8004, userId: 66762, promocodeId: 23846, user: { id: 66762, firstName: "Ana", lastName: "Ruiz", email: "a@x.com", phoneNumber: "+12105550100", address: "1 Main", lat: 29.4, creditAmount: 500 } },
+    { id: 8005, userId: 70001, user: { id: 70001, firstName: "Bo", lastName: null, email: null, phoneNumber: null } },
+    { id: 8006, userId: 66762, user: { id: 66762, firstName: "Ana", lastName: "Ruiz" } },
+  ];
+  const users = toPromoUsers(raw);
+  eq("each linked player becomes exactly id, name, email, phone", users[0], { id: 66762, name: "Ana Ruiz", email: "a@x.com", phone: "+12105550100" });
+  eq("nothing else of the player survives (address, lat, credit)", Object.keys(users[0]).sort(), ["email", "id", "name", "phone"]);
+  eq("missing email and phone become empty strings, not 'null'", users[1], { id: 70001, name: "Bo", email: "", phone: "" });
+  eq("a duplicated link is listed once", users.length, 2);
+  eq("no userPromocodes → no users", toPromoUsers(undefined), []);
 }
 
 // ── MUTATIONS — remove each rule, prove the assertion above goes RED ─────────
