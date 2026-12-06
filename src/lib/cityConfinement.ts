@@ -346,6 +346,11 @@ const CONFINED_ROUTE_EXACT: readonly string[] = [
    * EXACT, NOT A PREFIX. There is nothing beneath this path today, and a prefix is a promise about
    * routes that do not exist yet. */
   "/api/match-managers",
+  /* PLAYER PROFILES (2026-12-06): a city manager's own city's Player Card picks, at /city/player-profiles.
+   * Safe because the route takes the scope from the SESSION (confinedCity), refuses a ?city= that
+   * disagrees and refuses a confined city that is not one of ours. It still needs Player Lifecycle
+   * access or the city-manager tier; being on this list grants neither. EXACT, not a prefix. */
+  "/api/lifecycle/player-profiles",
   /* LOCATIONS (the scoped tab), three EXACT reads. Safe because each one resolves the scope from the
    * session and filters in the query (marketLocationsAuth.ts, locationsLoaders.ts); no ?city= is
    * read. Exact, not "/api/matchops/", which would open /api/matchops/checkin/* wholesale for routes

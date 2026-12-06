@@ -6,6 +6,7 @@
 //                                                (~185 pages, ~5 min; the next leg on the :05 tick)
 //   08:09 (3:09)  /api/sync/player-areas/unlisted  mdapi_users rows the walk did not return, re-read one by
 //                                                one from the detail endpoint (at most 60, ~1 min)
+//   08:10 (3:10)  /api/sync/clubs                the club list from /admin/clubs → mdapi_clubs (~12 pages, ~15 s)
 //   08:12 (3:12)  /api/sync/matches/full/1      matches + EVERY roster, first 7 days of the window
 //   08:17 (3:17)  /api/sync/matches/full/2      the next 7
 //   08:22 (3:22)  /api/sync/matches/full/3      the next 7

@@ -97,6 +97,10 @@
       "schedule": "9 8 * * *"
     },
     {
+      "path": "/api/sync/clubs",
+      "schedule": "10 8 * * *"
+    },
+    {
       "path": "/api/sync/matches/full/1",
       "schedule": "12 8 * * *"
     },

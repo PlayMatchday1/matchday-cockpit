@@ -57,4 +57,12 @@ export const CITY_SECTIONS: RailItem[] = [
     desc: "Per-match ratings and manager standings for your city",
     icon: iconFor("reviews"),
   },
+  {
+    key: "city-player-profiles",
+    group: CITY,
+    label: "Player Profiles",
+    href: "/city/player-profiles",
+    desc: "Match formats, nations and clubs your city's players picked",
+    icon: iconFor("player-lookup"),
+  },
 ];

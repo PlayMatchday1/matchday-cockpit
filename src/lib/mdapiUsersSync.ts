@@ -64,6 +64,12 @@ export type ApiPlayer = {
   isFakePlayer?: boolean | null;
   isMember?: boolean | null;
   preferableCity?: { name?: string | null } | null;
+  // 1.91 Player Card, on /admin/players from hotfix/admin-players-card-fields (2026-12-06). Absent on
+  // a backend without it; mapRow then writes NULL, which the Player Profiles page reads as "not read".
+  nationCode?: string | null;
+  clubId?: number | null;
+  noClub?: boolean | null;
+  preferredMatchFormats?: string[] | null;
 };
 
 type ApiPage = {
@@ -85,6 +91,12 @@ export type DbRow = {
   preferable_city_normalized: string | null;
   is_fake_player: boolean;
   is_member: boolean;
+  // 0279. NULL = the API row did not carry the field (a backend without the card fields), never
+  // "not picked": preferred_match_formats [] and no_club false are the answered-nothing values.
+  nation_code: string | null;
+  club_id: number | null;
+  no_club: boolean | null;
+  preferred_match_formats: string[] | null;
   raw: unknown;
   synced_at: string;
 };
@@ -132,6 +144,18 @@ export function mdapiUsersLogPatch(r: MdapiUsersSyncResult): LogPatch {
     : base;
 }
 
+/** The 1.91 card fields of an /admin/players row, as 0279's columns. A field the row does not
+ *  carry is NULL; a malformed value is NULL too rather than a guess. */
+export function cardFields(r: ApiPlayer): Pick<DbRow, "nation_code" | "club_id" | "no_club" | "preferred_match_formats"> {
+  const nation = typeof r.nationCode === "string" && /^[A-Z]{3}$/.test(r.nationCode) ? r.nationCode : null;
+  const club = typeof r.clubId === "number" && Number.isInteger(r.clubId) ? r.clubId : null;
+  const noClub = typeof r.noClub === "boolean" ? r.noClub : null;
+  const formats = Array.isArray(r.preferredMatchFormats)
+    ? [...new Set(r.preferredMatchFormats.filter((f): f is string => typeof f === "string" && f.length > 0))]
+    : null;
+  return { nation_code: nation, club_id: club, no_club: noClub, preferred_match_formats: formats };
+}
+
 export function mapRow(r: ApiPlayer, syncedAt: string, unmappedSet: Set<string>): DbRow | null {
   // Required: id, email, createdAt. Anything missing those is skipped —
   // we can't key the row or join on email.
@@ -161,6 +185,7 @@ export function mapRow(r: ApiPlayer, syncedAt: string, unmappedSet: Set<string>)
     preferable_city_normalized: normalized,
     is_fake_player: r.isFakePlayer === true,
     is_member: r.isMember === true,
+    ...cardFields(r),
     raw: r,
     synced_at: syncedAt,
   };

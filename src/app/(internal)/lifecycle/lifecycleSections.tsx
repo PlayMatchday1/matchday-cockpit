@@ -72,6 +72,13 @@ export const LIFECYCLE_SECTIONS: RailItem[] = [
     desc: "Whether the automatic free first match turns into paying players",
     icon: <I><circle cx="12" cy="12" r="8.5" /><path d="M9 12.5l2 2 4-4.5" /></I>,
   },
+  /* PLAYER PROFILES (2026-12-06): what players picked on their Player Card (formats, nation, club),
+     by account city. City managers reach the same view at /city/player-profiles. */
+  {
+    key: "growth-player-profiles", group: "Reports", label: "Player Profiles", href: "/lifecycle/player-profiles",
+    desc: "Match formats, nations and clubs players picked on their Player Card",
+    icon: <I><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><circle cx="9" cy="11" r="2.2" /><path d="M5.8 16.2c.6-1.6 1.8-2.4 3.2-2.4s2.6.8 3.2 2.4M14.5 10h3.5M14.5 13.5h3.5" /></I>,
+  },
   {
     key: "growth-dataroom", group: "Reports", label: "Player Data Room", href: "/lifecycle/data-room",
     desc: "The rows behind every number on the other five",

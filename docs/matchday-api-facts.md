@@ -2678,6 +2678,33 @@ New York City 350 · El Paso 83 · **Warsaw 5**.
 **Warsaw is five people.** The city the registered-players table was built for holds five preferred-
 city rows, so a Warsaw filter returns five. That is correct, not a bug.
 
+## Player Card picks: formats, nation, club (2026-12-06)
+
+**Where they live (backend release/1.91 schema, `apps/api/prisma/schema.prisma` model User):**
+`users.preferred_match_formats` (enum array `PreferredMatchFormat`: PREMIER, OPEN, BEGINNER, SOCIAL,
+LEGENDS, FEMINE, CO_ED; any number, none is `[]`), `users.nation_code` (FIFA three-letter code,
+`varchar(3)`), `users.club_id` → `clubs.id`, and `users.no_club` ("No club, I just play"; a club and
+no_club together are refused, `users.service.ts cardFieldsData`). **FEMINE is Women's**; Clubhouse
+never shows the enum spelling.
+
+**`GET /admin/players` did NOT send any of them on 2026-12-06.** Evidence: one production read that
+day (`/admin/players?page=1&limit=1`, 200): the row's keys were address … zipCodeUpdatedAt, none of
+the four. Cause in code: `UserForResponseDto` marks all four `@Exclude()` and
+`AdminPlayerForResponseDto` extends it; `prisma.service.ts` also omits `preferredMatchFormats` and
+`noClub` from every read unless a query names them. Our mirror agreed: 0 of 40,262
+`mdapi_users.raw` rows carried any of the keys. The backend fix is `hotfix/admin-players-card-fields`
+(adds the four to the list rows only). **Until production sends them, 0279's columns stay NULL** and
+the Player Profiles page says "Waiting on backend data".
+
+**`GET /admin/clubs` exists in production (the 1.91 backend is live):** 200 on 2026-12-06,
+`{ items, totalItems }`, totalItems 560. `limit` is at most 50 (`AdminClubListQueryDto` @Max(50)),
+ordered by name, hidden clubs included (`clubs.service.ts adminList`). Mirrored nightly at 08:10 UTC
+into `mdapi_clubs` (`src/lib/mdapiClubsSync.ts`).
+
+**Nation names are not served by any admin endpoint**: the backend keeps the 211 FIFA associations in
+code (`core/nations/nations.ts`). Clubhouse carries a copy in `src/lib/nations.ts`. One name there is
+double-quoted (`CIV`, Côte d'Ivoire) — a copier matching single quotes only gets 210.
+
 ## A CAPABILITY GATE IS NOT A BOUNDARY (2026-08-22)
 
 Twice in one night the only thing between a confined account and an unscoped route was a permission

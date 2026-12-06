@@ -20,7 +20,7 @@ export const WATCHED_SOURCES: SourceName[] = [
   "stripe-api", "google-calendar", "mdapi-users", "telnyx-sms",
   "mdapi-subscriptions", "mdapi-subscriptions-current", "membership-snapshots", "membership-prices", "mdapi-promocodes",
   "mdapi-matches", "mdapi-reviews", "firstmatch-ledger", "manager-pay-recompute",
-  "play-installs", "app-store-installs", "mdapi-users-full", "meta-ad-spend", "wp-submissions",
+  "play-installs", "app-store-installs", "mdapi-users-full", "mdapi-clubs", "meta-ad-spend", "wp-submissions",
   "stripe-txn", "stripe-customers", "stripe-member-invoices", "gsc-pages", "ga4-web", "ga4-app", "asc-analytics",
 ];
 export const STALE_MS = 2 * 24 * 3_600_000;
