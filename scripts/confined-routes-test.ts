@@ -42,6 +42,12 @@ const KNOWN_REFUSED: Record<string, string> = {
   /* ── FIELDS: the venue and cost half. fin_venues is US finance data (rates, costs, the mapping to
    * revenue). FieldsView does not request it for a confined account (loadVenue returns at once) and
    * does not draw the Venue and cost section, the Venue column or the Unmapped chip. */
+  /* ── FINANCE'S CANCEL REASONS (2026-12-07). useFinanceData asks which cancelled matches a field
+   * charges for. Finance is outside the boundary and the read is not city-scoped, so the route
+   * answers a confined account with an empty set (route.ts: isConfined) and its loader completes. */
+  "/api/finance/cancel-charges":
+    "Finance loader's cancel reasons: answers a confined account with an empty set, by design. "
+    + "No Finance page is inside the boundary.",
   "/api/venues":
     "Venue and cost (fin_venues): US finance data. Not requested and not drawn for a confined "
     + "account; the field record itself is scoped and served by /api/fields.",

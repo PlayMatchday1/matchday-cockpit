@@ -328,7 +328,10 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
     // on the matchops CAPABILITY while its own header claims authenticateAdmin. Copying that would
     // have made the visible gate a courtesy: matchops is held by non-admin operators, any of whom
     // could have deleted another city's check-in through the API with the button hidden from them.
-    "city-check-ins/[id]/route.ts"].sort());
+    "city-check-ins/[id]/route.ts",
+    // +1 admin/finance/cancel-charge (2026-12-07): Field Costs' per-match "Field didn't charge this
+    // one" one-off. is_admin, like every other Field Costs write.
+    "admin/finance/cancel-charge/route.ts"].sort());
 /* THE FIRST authenticateAdmin ROUTE OUTSIDE admin/, AND IT IS NAMED RATHER THAN WAIVED. The
  * original assertion was "every one of those is under admin/". That was true until this route, and
  * the property is worth keeping teeth on: it is what lets a reader assume an admin-only route is

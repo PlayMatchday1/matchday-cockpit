@@ -56,6 +56,9 @@ function tableLabel(t: AuditTable): string {
 }
 
 function summarize(entry: ChangeLogEntry): string {
+  // A cancelled match marked charged / not charged on Field Costs: the note is the whole sentence
+  // (venue, match, what was set, the reason), written by /api/admin/finance/cancel-charge.
+  if (entry.table_name === "fin_match_charge_overrides" && entry.note) return entry.note;
   const lbl = tableLabel(entry.table_name);
   if (entry.action === "insert" && entry.after_json) {
     const r = entry.after_json;
@@ -202,6 +205,7 @@ export default function ChangeLogView() {
             <option value="ALL">All</option>
             <option value="fin_revenue">fin_revenue</option>
             <option value="fin_expenses">fin_expenses</option>
+            <option value="fin_match_charge_overrides">Field Costs: cancelled match charge</option>
           </select>
         </Filter>
         <Filter label="Action">

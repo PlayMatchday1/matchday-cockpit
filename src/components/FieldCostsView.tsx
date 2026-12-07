@@ -9,6 +9,7 @@ import { logChange } from "@/lib/financeAudit";
 import {
   capacitySplitOf,
   fieldCostMatchLines,
+  fieldCostUnchargedLines,
   fieldCostSplit,
   fieldCostSplitText,
   fieldCostsFor,
@@ -22,6 +23,8 @@ import {
   type FieldCostSplit,
 } from "@/lib/financeCosts";
 import { hasKickedOff } from "@/lib/fieldEconomics";
+import { chargeReasonProblem, CHARGE_REASON_MAX, type CancelChargeInfo } from "@/lib/cancelCharge";
+import { REASON_LABEL } from "@/lib/cancelReasons";
 import { fieldCostTotals, inactiveFieldCostKeys } from "@/lib/fieldCostActivity";
 import { isSoccerCentralTwoPitch } from "@/lib/soccerCentralTwoPitch";
 import { useFinancePeriod } from "@/lib/financePeriodContext";
@@ -219,7 +222,7 @@ export default function FieldCostsView() {
   /* THE LINKS A VENUE IS MADE OF — counted and excluded — for the Fields checkboxes. */
   const fieldTitleById = useMemo(() => {
     const m = new Map<number, string>();
-    for (const r of [...(data?.masterSchedule ?? []), ...(data?.cancelledSchedule ?? [])]) {
+    for (const r of [...(data?.masterSchedule ?? []), ...(data?.cancelledSchedule ?? []), ...(data?.cancelledUncharged ?? [])]) {
       if (r.mdapi_field_id != null && r.field_title && !m.has(r.mdapi_field_id)) {
         m.set(r.mdapi_field_id, r.field_title);
       }
@@ -797,6 +800,9 @@ export default function FieldCostsView() {
                           fields={fieldsFor(row)}
                           error={[row.primaryVenueId, ...row.secondaryVenueIds].map(errorFor).find((e) => e != null) ?? null}
                           scheduleRows={fieldCostMatchLines(data, row, month)}
+                          unchargedRows={fieldCostUnchargedLines(data, row, month)}
+                          cancelCharges={data.cancelCharges ?? {}}
+                          canSetCharge={data.cancelOverridesAvailable === true}
                           split={fieldCostSplit(data, row, month, kickedAt(nowMs))}
                           nowMs={nowMs}
                           onPatch={(patch, field) => void saveVenuePatch(row.primaryVenueId, patch, field)}
@@ -1261,6 +1267,9 @@ function VenuePanel({
   fields,
   error,
   scheduleRows,
+  unchargedRows,
+  cancelCharges,
+  canSetCharge,
   split,
   nowMs,
   onPatch,
@@ -1277,6 +1286,11 @@ function VenuePanel({
   fields: FieldBox[];
   error: string | null;
   scheduleRows: FieldCostMatchLine[];
+  /** Cancelled matches the field does not charge for: listed under the charged ones, cost $0. */
+  unchargedRows: FieldCostMatchLine[];
+  cancelCharges: Record<string, CancelChargeInfo>;
+  /** False until the database has migration 0280: the one-off buttons are disabled and say why. */
+  canSetCharge: boolean;
   /** The computed figure split at now (financeCosts.fieldCostSplit). */
   split: FieldCostSplit;
   nowMs: number;
@@ -1651,7 +1665,7 @@ function VenuePanel({
         </div>
         {model === "match" && row.legs.length > 0 && (
           <div className="matches">
-            <PerMatchExpand scheduleRows={scheduleRows} computed={comp} nowMs={nowMs} />
+            <PerMatchExpand scheduleRows={scheduleRows} unchargedRows={unchargedRows} cancelCharges={cancelCharges} canSetCharge={canSetCharge} computed={comp} nowMs={nowMs} />
           </div>
         )}
       </td>
@@ -1663,25 +1677,66 @@ function VenuePanel({
  *  Cost page and the Match panel use. A null instant reads as not yet. */
 const kickedAt = (nowMs: number) => (s: FinMasterSchedule) => hasKickedOff({ startUtcMs: s.start_utc_ms }, nowMs);
 
-/** The status a line reads. A label only: every one of these is in the month's cost. */
+/** The status a line reads. Every line is in the month's cost except "cancelled, not charged". */
 function matchStatus(it: FieldCostMatchLine, nowMs: number): string {
   const past = hasKickedOff({ startUtcMs: it.startUtcMs }, nowMs);
+  if (it.uncharged) return "cancelled, not charged";
   if (it.cancelled) return past ? "cancelled, charged" : "cancelled, will be charged";
   return past ? "ran" : "scheduled";
 }
 
+/** Why a cancelled line is or is not charged, in a few words. */
+function chargeWhy(info: CancelChargeInfo | undefined): string {
+  if (!info) return "cancel reason not loaded";
+  if (info.override) return `one-off: ${info.override.reason}`;
+  if (info.reason === "unknown") return "no cancel reason";
+  if (info.reason === "players") return info.stored ? "Not enough players" : "Not enough players (auto-cancel)";
+  return info.stored ? REASON_LABEL[info.reason] : `${REASON_LABEL[info.reason]} (worked out, none saved)`;
+}
+
+/** Save or clear one cancelled match's one-off (POST /api/admin/finance/cancel-charge). LANDED or an error. */
+async function postMatchCharge(matchId: string, charged: boolean | null, reason: string): Promise<void> {
+  const { data: sess } = await supabase.auth.getSession();
+  const token = sess.session?.access_token;
+  if (!token) throw new Error("Not signed in.");
+  const res = await fetch("/api/admin/finance/cancel-charge", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ matchId: Number(matchId), charged, reason }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
+  if (j.verdict !== "LANDED") throw new Error(`${j.verdict}: refresh and check before clicking again.`);
+  if (j.noop !== true && j.finLogRecorded !== true) throw new Error("Saved, but the Change Log entry was not written. Tell Ryan.");
+}
+
 /** The matches behind a per-match venue's computed figure, each at the rate it is charged. The
- *  total line is Σ cost, which is the computed figure (financeCosts.fieldCostMatchLines). */
+ *  total line is Σ cost, which is the computed figure (financeCosts.fieldCostMatchLines).
+ *
+ *  CANCELLED MATCHES (Ryan, 2026-12-07). A cancelled match is charged only when its cancel reason is
+ *  Not enough players, at a venue that bills cancelled matches; the rest are listed as "cancelled,
+ *  not charged" at $0 and are outside the total. Each cancelled line carries a one-off: "Field didn't
+ *  charge this one" or "Field charged this one", with a reason, logged in the Change Log. */
 function PerMatchExpand({
   scheduleRows,
+  unchargedRows,
+  cancelCharges,
+  canSetCharge,
   computed,
   nowMs,
 }: {
   scheduleRows: FieldCostMatchLine[];
+  unchargedRows: FieldCostMatchLine[];
+  cancelCharges: Record<string, CancelChargeInfo>;
+  canSetCharge: boolean;
   computed: number;
   nowMs: number;
 }) {
-  if (scheduleRows.length === 0) {
+  const [editing, setEditing] = useState<{ id: string; charged: boolean } | null>(null);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<{ id: string; text: string } | null>(null);
+  if (scheduleRows.length === 0 && unchargedRows.length === 0) {
     return (
       <div className="text-xs italic text-deep-green/55">
         No matches for this month.
@@ -1689,6 +1744,22 @@ function PerMatchExpand({
     );
   }
   const total = r2(scheduleRows.reduce((a, s) => a + s.cost, 0));
+  const save = async (id: string, charged: boolean | null, why: string) => {
+    if (charged !== null) {
+      const problem = chargeReasonProblem(why);
+      if (problem) { setErr({ id, text: problem }); return; }
+    }
+    setBusy(id); setErr(null);
+    try {
+      await postMatchCharge(id, charged, why.trim());
+      setEditing(null); setReason("");
+      await refetchFinanceData();
+    } catch (e) {
+      setErr({ id, text: `Not saved: ${e instanceof Error ? e.message : String(e)}` });
+    } finally { setBusy(null); }
+  };
+  const off = canSetCharge ? undefined : "Not available yet: the database needs migration 0280.";
+  const linkBtn = "underline decoration-deep-green/30 hover:decoration-deep-green disabled:cursor-not-allowed disabled:no-underline disabled:opacity-40";
   return (
     <div>
       <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-deep-green/55">
@@ -1705,16 +1776,51 @@ function PerMatchExpand({
           </tr>
         </thead>
         <tbody>
-          {[...scheduleRows]
-            .sort((a, b) => a.date.localeCompare(b.date))
-            .map((s, i) => (
-              <tr key={i} className="border-t border-cream-line/40" data-rate={s.rate} data-cost={s.cost} data-date={s.date}>
-                <td className="py-1 pr-3 text-deep-green">{s.date}</td>
+          {[...scheduleRows, ...unchargedRows]
+            .sort((a, b) => a.date.localeCompare(b.date) || (a.startUtcMs ?? 0) - (b.startUtcMs ?? 0) || a.id.localeCompare(b.id))
+            .map((s) => {
+              const info = s.cancelled ? cancelCharges[s.id] : undefined;
+              const isEditing = editing?.id === s.id;
+              return (
+              <tr key={s.id} className="border-t border-cream-line/40 align-top" data-rate={s.rate} data-cost={s.cost} data-date={s.date}
+                data-match-id={s.id} data-uncharged={s.uncharged ? "true" : undefined}>
+                <td className="py-1 pr-3 text-deep-green" title={`Match ${s.id}`}>{s.date}<span className="text-deep-green/45"> {s.time}</span></td>
                 <td className="py-1 pr-3 text-deep-green/65">{s.venue}</td>
                 <td
-                  className={`py-1 pr-3 ${s.cancelled ? "text-[#9a6a00]" : "text-deep-green/45"}`}
+                  className={`py-1 pr-3 ${s.uncharged ? "text-deep-green/55" : s.cancelled ? "text-[#9a6a00]" : "text-deep-green/45"}`}
                 >
                   {matchStatus(s, nowMs)}
+                  {s.cancelled && (
+                    <>
+                      <span className="text-deep-green/55" data-testid="charge-why"
+                        title={info?.override ? `Set by ${info.override.by} on ${info.override.at.slice(0, 10)}` : info?.note ?? undefined}> · {chargeWhy(info)}</span>
+                      {!isEditing && (
+                        <span className="ml-2 text-deep-green/70">
+                          {info?.override ? (
+                            <button type="button" className={linkBtn} data-testid="charge-undo" disabled={!canSetCharge || busy === s.id} title={off ?? "Remove the one-off and go back to the rule"}
+                              onClick={() => void save(s.id, null, "")}>{busy === s.id ? "Saving…" : "Undo one-off"}</button>
+                          ) : (
+                            <button type="button" className={linkBtn} data-testid="charge-toggle" disabled={!canSetCharge || busy === s.id} title={off}
+                              onClick={() => { setEditing({ id: s.id, charged: !!s.uncharged }); setReason(""); setErr(null); }}>
+                              {s.uncharged ? "Field charged this one" : "Field didn't charge this one"}
+                            </button>
+                          )}
+                        </span>
+                      )}
+                      {isEditing && editing && (
+                        <div className="mt-1 flex flex-wrap items-center gap-2 font-sans text-deep-green" data-testid="charge-editor">
+                          <span>{editing.charged ? "Field charged this one. Reason:" : "Field didn't charge this one. Reason:"}</span>
+                          <input className="min-w-[180px] flex-1 rounded border border-cream-line bg-white px-2 py-0.5" data-testid="charge-reason" autoFocus
+                            maxLength={CHARGE_REASON_MAX} value={reason} placeholder="Required, goes in the Change Log"
+                            onChange={(e) => setReason(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === "Enter") void save(s.id, editing.charged, reason); if (e.key === "Escape") setEditing(null); }} />
+                          <button type="button" className={linkBtn} data-testid="charge-save" disabled={busy === s.id} onClick={() => void save(s.id, editing.charged, reason)}>{busy === s.id ? "Saving…" : "Save"}</button>
+                          <button type="button" className={linkBtn} disabled={busy === s.id} onClick={() => { setEditing(null); setErr(null); }}>Cancel</button>
+                        </div>
+                      )}
+                      {err?.id === s.id && <div className="mt-1 font-sans text-coral" data-testid="charge-error">{err.text}</div>}
+                    </>
+                  )}
                 </td>
                 <td className="py-1 pr-3 text-right tabular-nums text-deep-green/55">
                   {fmtMoney(s.rate, true)}
@@ -1730,12 +1836,16 @@ function PerMatchExpand({
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
         </tbody>
         <tfoot>
           <tr className="border-t border-cream-line" data-testid="match-lines-total" data-total={total}>
             <td className="py-1 pr-3 font-bold text-deep-green" colSpan={4}>
               {scheduleRows.length} {scheduleRows.length === 1 ? "match" : "matches"}
+              {unchargedRows.length > 0 && (
+                <span className="ml-2 font-normal text-deep-green/55">plus {unchargedRows.length} cancelled, not charged</span>
+              )}
               {Math.abs(total - computed) >= 0.005 && (
                 <span className="ml-2 font-normal text-coral">does not match the computed {fmtMoney(computed, true)}</span>
               )}

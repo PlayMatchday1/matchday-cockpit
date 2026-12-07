@@ -69,6 +69,9 @@ export function mergeFinanceDataByMonth(
     managerPay: pickRows(primary.managerPay, secondary.managerPay, secondaryMonths),
     masterSchedule: pickRows(primary.masterSchedule, secondary.masterSchedule, secondaryMonths),
     cancelledSchedule: pickRows(primary.cancelledSchedule, secondary.cancelledSchedule, secondaryMonths),
+    cancelledUncharged: pickRows(primary.cancelledUncharged ?? [], secondary.cancelledUncharged ?? [], secondaryMonths),
+    cancelCharges: { ...(primary.cancelCharges ?? {}), ...(secondary.cancelCharges ?? {}) },
+    cancelOverridesAvailable: primary.cancelOverridesAvailable !== false && secondary.cancelOverridesAvailable !== false,
     memberSpots: pickRows(primary.memberSpots, secondary.memberSpots, secondaryMonths),
     overrides: pickRows(primary.overrides, secondary.overrides, secondaryMonths),
     partnerPayoutsByVenueMonth: pickMap(

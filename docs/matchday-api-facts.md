@@ -10041,3 +10041,63 @@ scan cannot tie to a table and the file is not in its reviewed list. 222 paged r
 Taking `.order("api_id")` back out of the Finance loader fails it with the two lines named.
 **What it cannot see:** whether a listed key is really unique (that list is maintained by hand), a
 query whose `.range()` is more than 40 lines below its `.from()`, and the nine reviewed entries.
+
+## Field Costs charges a cancelled match only for low players (2026-12-07)
+
+**The rule (Ryan).** A cancelled match counts in Field Costs only when its cancel reason is Not
+enough players AND its venue bills cancelled matches (`fin_venues.charge_on_cancel`). Slate change,
+Weather, Facility, Manager, Other and Unknown are never charged. Code: `src/lib/cancelCharge.ts`
+(`cancelIsCharged`), applied once in `useFinanceData` (`splitCancelled`): `FinanceData.cancelledSchedule`
+now holds charged cancels only, `cancelledUncharged` the rest. Every cost function still gates on
+the venue flag, so no cost call site changed. The reason is `cancelReasonFor` (saved reason first,
+then worked out), served by `GET /api/finance/cancel-charges` because the browser cannot read
+`match_cancel_reasons` or `change_log`. If that read fails, the Finance load fails.
+
+**Why.** Round Rock 20642 (Fri Nov 13 2026, 8:00 PM): saved reason `slate_change` (Staff app,
+2026-11-13 22:16 UTC, `match_cancel_reasons`), never billed by the field, shown as "cancelled,
+charged" $77.
+
+**Every cancel reason that exists, counted** (`mdapi_matches` cancelled and not deleted, synced
+2026-12-07 18:43 UTC, 2,573 matches; saved reasons from `match_cancel_reasons`, 229 production rows
+of which 98 are on these matches; staff could not save a reason before 2026-11-01):
+
+| Reason | Saved by staff | Worked out | 
+| --- | --- | --- |
+| Not enough players | 16 | 727 (MatchDay auto-cancel) |
+| Slate change | 51 | 516 (cancelled more than 24h before kickoff) |
+| Facility | 18 | none |
+| Weather | 12 | none |
+| Other | 1 | none |
+| Manager | 0 | none |
+| Unknown (no reason saved, none worked out) | none | 1,232 (445 of them in 2026) |
+
+**What moved (2026, venues that bill cancels, events excluded).** 157 venue-months had a charged
+cancel; 113 change; 325 cancelled matches stop being charged. Dollars move only where the month has
+no hand-set amount: Aug -$135, Sep -$720, Nov -$4,268, Dec -$1,362.50, total -$6,485.50. Jan to Jul
+and Oct are all hand-set (loaded invoice) months: the match count drops, the cost shown does not.
+Computed by a one-off script over the mirror with `rateForYmd`; per-reservation (Westlake) and
+split venues were priced per match, so those rows are approximate.
+
+**The one-off.** `fin_match_charge_overrides` (migration 0280): one row per match, `charged` plus a
+required reason, wins over the rule either way; deleting it returns the match to the rule. Written
+only by `POST /api/admin/finance/cancel-charge` (admins), logged to `change_log` (verdict) and
+`fin_change_log` (the Finance Change Log, with venue, match and reason in the note). Until 0280 is
+applied the read reports `overridesAvailable: false` and the buttons are disabled. LIMITS: only
+cancelled matches (a match that ran has no one-off); a "Field charged this one" at a venue that
+does not bill cancels is not offered, because every cost function gates on the venue flag.
+
+## MatchDay refuses to delete a match that still has any user-match row (2026-12-07)
+
+`DELETE /admin/matches/20642` twice on 2026-12-07 (18:42 and 18:43 UTC, `change_log`, source
+"Master Schedule · delete cancelled match"): **HTTP 403 `USER_ALREADY_JOINED_MATCH`**, write did not
+land. The Clubhouse's own pre-check passed (it counts `rosterRowCounts` rows, 0 here), so the
+refusal is MatchDay's. The two rows left on the match (`mdapi_match_players`, synced 2026-11-27):
+358646 `PAID`, `refunded: true` (refunded by the cancel at 22:16:03), and 358663 `paidStatus:
+"WAITING"`, created 22:01:13, `refunded: false`, not cancelled, with a payment intent that has no
+charge in `fin_txn`. So: the backend's delete guard counts refunded and WAITING rows, which ours
+does not. **A cancel does not clear a WAITING row** (same family as 17516's 18 WAITING rows). The
+Stripe-side state of that unpaid intent is UNKNOWN (not read).
+
+Also: the cancel's log line "2 player(s) credited 2400¢" is the Clubhouse's own estimate
+(`creditView`: non-fake, non-cancelled rows × `registrationPrice`), and it counted the WAITING row.
+What MatchDay actually credited the unpaid player is UNKNOWN; its row reads `refunded: false`.

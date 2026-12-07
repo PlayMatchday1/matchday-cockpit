@@ -9,7 +9,9 @@ export type AuditTable =
   // constraint refuses any table_name not listed there, so the two must move together.
   | "fin_venue_fields"
   // Added by 0202 (OpEx projections), with the same widening of fin_change_log's allowlist.
-  | "opex_projections";
+  | "opex_projections"
+  // Added by 0280 (Field Costs: what the field did for one cancelled match), same widening.
+  | "fin_match_charge_overrides";
 export type AuditAction = "insert" | "update" | "delete";
 
 type LogChangeOpts = {

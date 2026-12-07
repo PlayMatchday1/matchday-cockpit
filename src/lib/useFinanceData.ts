@@ -35,6 +35,7 @@ import {
   type QuarterInfo,
 } from "./quarters";
 import { resolveSplitRateVenueId } from "./venueGroups";
+import { splitCancelled, type CancelChargeInfo } from "./cancelCharge";
 import { matchStartMs } from "./matchTime";
 
 // Pad the quarter window by 14d on each side so MTD-vs-prior-month
@@ -286,7 +287,18 @@ export type FinanceData = {
   // each row can be conditionally counted at cost time based on the
   // venue's charge_on_cancel flag. The Matches column also reads the
   // cancelled-charged count from here to render its "+N cxl" badge.
+  //
+  // CHARGED ONLY, SINCE 2026-12-07 (src/lib/cancelCharge.ts). This holds the cancelled matches the
+  // field charges for: cancel reason Not enough players, or a one-off saying the field charged it.
+  // Every cost function still gates on the venue's charge_on_cancel as before, so the two together
+  // are the rule. The rest of the cancelled matches are in cancelledUncharged.
   cancelledSchedule: FinMasterSchedule[];
+  /** Cancelled matches the rule (or a one-off) does not charge. In no cost; listed on Field Costs. */
+  cancelledUncharged?: FinMasterSchedule[];
+  /** Why each cancelled match was cancelled and any one-off, by match id. */
+  cancelCharges?: Record<string, CancelChargeInfo>;
+  /** False when the database has not run 0280 yet: the rule works, the per-match toggle is off. */
+  cancelOverridesAvailable?: boolean;
   venues: FinVenue[];
   memberSpots: FinMemberSpotsRow[];
   members: FinMember[];
@@ -433,6 +445,16 @@ function monthFromMatchDate(dateStr: string): string {
 // no double-count. Replaces schedule_master as the billing source on
 // 2026-06-01 (schedule_master was a stale manual snapshot that diverged
 // from the live platform; it stays for the Master Schedule admin only).
+async function fetchCancelCharges(from: string, to: string): Promise<{ charges: Record<string, CancelChargeInfo>; overridesAvailable: boolean }> {
+  const { data: sess } = await supabase.auth.getSession();
+  const token = sess.session?.access_token;
+  if (!token) throw new Error("Not signed in.");
+  const res = await fetch(`/api/finance/cancel-charges?from=${from}&to=${to}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Cancel reasons not loaded: ${j.error ?? `HTTP ${res.status}`}`);
+  return { charges: (j.charges ?? {}) as Record<string, CancelChargeInfo>, overridesAvailable: j.overridesAvailable === true };
+}
+
 function mapMdapiRowToSchedule(
   r: Record<string, unknown>,
   venueFields: Map<number, number>,
@@ -561,6 +583,13 @@ async function load(quarter: QuarterInfo): Promise<void> {
     ReturnType<typeof fetchLegacyMatchRegistrations>
   >;
   const smBounds = quarterFetchBounds(quarter);
+  /* WHICH CANCELLED MATCHES ARE CHARGED (cancelCharge.ts), from the server: the browser cannot read
+   * the saved cancel reasons. Same window as the cancelled read below. A failure fails the load,
+   * loudly: charging every cancel or none without saying so would be a wrong cost on every page. */
+  let cancelCharges: Record<string, CancelChargeInfo>;
+  let cancelOverridesAvailable: boolean;
+  const chargesPromise = fetchCancelCharges(smBounds.fromDate, smBounds.toDate);
+  chargesPromise.catch(() => {}); // awaited below; this only stops an unhandled-rejection warning
   try {
     [
       revenueRows,
@@ -738,6 +767,7 @@ async function load(quarter: QuarterInfo): Promise<void> {
         ];
       }),
     ]);
+    ({ charges: cancelCharges, overridesAvailable: cancelOverridesAvailable } = await chargesPromise);
   } catch (e) {
     publish(key, {
       data: null,
@@ -985,9 +1015,12 @@ async function load(quarter: QuarterInfo): Promise<void> {
   // venue's charge_on_cancel is true. Disjoint from masterSchedule
   // (alive) by construction, so no match is counted twice.
   const cmsCounters = { unresolved: 0, specialEvent: 0 };
-  const cancelledSchedule: FinMasterSchedule[] = cmsRows.map((r) =>
+  const allCancelled: FinMasterSchedule[] = cmsRows.map((r) =>
     mapMdapiRowToSchedule(r, venueFields, venues, cmsCounters, countsAsRegular),
   );
+  // Charged = cancel reason Not enough players, or a one-off (cancelCharge.ts). The venue's own
+  // charge_on_cancel is applied where cost is counted, as it always was.
+  const { charged: cancelledSchedule, uncharged: cancelledUncharged } = splitCancelled(allCancelled, cancelCharges);
   if (cmsCounters.unresolved > 0 && typeof console !== "undefined") {
     console.warn(
       `[useFinanceData] ${cmsCounters.unresolved} cancelled mdapi_matches row(s) in the quarter window have no resolvable venue_id — excluded from charge-on-cancel cost. Check fin_venue_fields links.`,
@@ -1115,6 +1148,9 @@ async function load(quarter: QuarterInfo): Promise<void> {
       managerPay,
       masterSchedule,
       cancelledSchedule,
+      cancelledUncharged,
+      cancelCharges,
+      cancelOverridesAvailable,
       venues,
       memberSpots,
       members,

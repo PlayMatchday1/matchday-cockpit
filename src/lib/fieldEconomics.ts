@@ -250,6 +250,7 @@ function eventMatchIds(data: FinanceData): Set<string> {
   const s = new Set<string>();
   for (const r of data.masterSchedule) if (isEventSchedule(r)) s.add(r.id);
   for (const r of data.cancelledSchedule) if (isEventSchedule(r)) s.add(r.id);
+  for (const r of data.cancelledUncharged ?? []) if (isEventSchedule(r)) s.add(r.id);
   return s;
 }
 

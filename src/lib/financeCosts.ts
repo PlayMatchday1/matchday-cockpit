@@ -800,6 +800,12 @@ export function fieldCostSplitText(split: FieldCostSplit, computed: number): str
  * read $0 "same slot". So Σ cost over the lines === autoAmount for every per-match row
  * (scripts/field-cost-split-test.ts). Not built for payout venues: they have no price per match. */
 export type FieldCostMatchLine = {
+  /** The match's id (mdapi api_id as a string). */
+  id: string;
+  /** Wall-clock kickoff, "8:00 PM". */
+  time: string;
+  /** A cancelled match the field does not charge for (cancelCharge.ts): listed, never in the cost. */
+  uncharged?: boolean;
   date: string;
   /** Pre-alias leg name, for a combined row's Leg column. */
   venue: string;
@@ -829,7 +835,7 @@ export function fieldCostMatchLines(data: FinanceData, row: FieldCostRow, month:
         sameSlot = slots.has(key);
         slots.add(key);
       }
-      out.push({ date: s.match_date, venue: label, rate, cost: sameSlot ? 0 : rate, cancelled, sameSlot, startUtcMs: s.start_utc_ms });
+      out.push({ id: s.id, time: s.match_time.split(" - ")[0] ?? "", date: s.match_date, venue: label, rate, cost: sameSlot ? 0 : rate, cancelled, sameSlot, startUtcMs: s.start_utc_ms });
     };
     for (const s of data.masterSchedule) {
       if (isEventSchedule(s)) continue;
@@ -840,6 +846,26 @@ export function fieldCostMatchLines(data: FinanceData, row: FieldCostRow, month:
         if (isEventSchedule(s)) continue;
         if (s.venue_id === venue.id && s.month === month) take(s, true);
       }
+    }
+  }
+  return out;
+}
+
+/** The cancelled matches at this row's per-match legs that the field does NOT charge for: a cancel
+ *  reason other than Not enough players, or a one-off (cancelCharge.ts). For the list only, so the
+ *  one-off toggle has a row to sit on; cost is always 0 and nothing sums these. Only at legs that
+ *  bill cancelled matches: elsewhere no cancelled match is listed, as before. */
+export function fieldCostUnchargedLines(data: FinanceData, row: FieldCostRow, month: Q2Month): FieldCostMatchLine[] {
+  const out: FieldCostMatchLine[] = [];
+  for (const leg of row.legs) {
+    const venue = data.venues.find((v) => v.id === leg.venueId);
+    if (!venue || venue.billing_type !== "per_match" || !venue.charge_on_cancel) continue;
+    const label = leg.rawVenueName || leg.venueName;
+    for (const s of data.cancelledUncharged ?? []) {
+      if (isEventSchedule(s)) continue;
+      if (s.venue_id !== venue.id || s.month !== month) continue;
+      const rate = venue.rate_days ? rateForYmd(venue.rate_days, venue.per_match_rate, s.match_date) : (venue.per_match_rate ?? 0);
+      out.push({ id: s.id, time: s.match_time.split(" - ")[0] ?? "", date: s.match_date, venue: label, rate, cost: 0, cancelled: true, uncharged: true, sameSlot: false, startUtcMs: s.start_utc_ms });
     }
   }
   return out;
