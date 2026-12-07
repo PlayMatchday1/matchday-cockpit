@@ -29,6 +29,11 @@ import { iconFor, type RailItem } from "../match-ops/sections";
  * the menu. Two groups now, so the headings earn their place. */
 const MATCHES = "Matches";
 const CITY = "Your city";
+/* CHATS (2026-12-07). Every city manager holds Chats and Send messages (cityManagerPreset.ts) and the
+ * chat routes have always served that grant scoped to their city (crmAuth), and the Match Ops layout
+ * lets them open both consoles, but this list never linked to either, so on a phone there was no way
+ * to reach them. */
+const CHATS = "Chats";
 
 export const CITY_SECTIONS: RailItem[] = [
   { key: "city-mo-gameday", group: MATCHES, label: "Gameday Ops", href: "/match-ops/gameday",
@@ -41,6 +46,10 @@ export const CITY_SECTIONS: RailItem[] = [
     desc: "Free future spots held by someone who is no longer a member", icon: iconFor("lapsed-spots") },
   { key: "city-mo-match-promotion", group: MATCHES, label: "Match Promotion", href: "/match-ops/match-promotion",
     desc: "Weekly push plan for your city's matches", icon: iconFor("match-promotion") },
+  { key: "city-mo-player-chats", group: CHATS, label: "Player Chats", href: "/match-ops/player-chats",
+    desc: "1:1 threads with your city's players", icon: iconFor("player-chats") },
+  { key: "city-mo-match-chats", group: CHATS, label: "Match Chats", href: "/match-ops/match-chats",
+    desc: "One in-app chat per match in your city", icon: iconFor("match-chats") },
   {
     key: "city-manager-pay",
     group: CITY,
