@@ -346,6 +346,7 @@ export async function fieldInventoryByCity(
       .is("deleted_at", null)
       .gte("start_date_utc", since90)
       .lte("start_date_utc", nowIso)
+      .order("api_id")   // paged: a unique sort, or a page break can skip one row and repeat another
       .range(from, from + 999);
     if (res.error) throw new Error(`field inventory query failed: ${res.error.message}`);
     const page = (res.data ?? []) as typeof rows;

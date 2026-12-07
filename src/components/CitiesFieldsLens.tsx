@@ -204,6 +204,7 @@ export default function CitiesFieldsLens() {
           .gte("start_date_utc", new Date(windowStart).toISOString())
           .lte("start_date_utc", new Date(windowEnd).toISOString())
           .is("deleted_at", null)
+          .order("api_id")   // paged: a unique sort, or a page break can skip one row and repeat another
           .range(from, from + 999);
         if (r.error) throw r.error;
         const page = (r.data ?? []) as M[];
@@ -225,6 +226,7 @@ export default function CitiesFieldsLens() {
             .eq("user_type", "PLAYER")
             .eq("is_cancelled", false)
             .eq("user_is_fake_player", false) // the fake-player filter — is_fake_player = false
+            .order("api_id")   // paged: unique sort
             .range(from, from + 999);
           if (r.error) throw r.error;
           const page = (r.data ?? []) as { match_api_id: number }[];

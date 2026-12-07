@@ -9963,3 +9963,43 @@ Read-only probes of our copy (`mdapi_reviews`, `review_replies`, service key, sc
 - **`review_replies` held 188 rows** on 2026-12-03, so the Pulse route reads it whole on every request.
 - **Reviews carry a manager NAME only.** The manager's email comes from `mdapi_matches.manager_email`
   for matches with that first and last name in the period.
+
+## A paged read sorted on a non-unique column skips one row and repeats another (2026-12-07)
+
+**Field Costs showed Keswick Park at 16 matches for November 2026; the mirror holds 17.** Not a field
+id, link, date, status or sync problem: field 1717 has one link (venue 66), and `mdapi_matches` holds
+17 rows for it in November (13 ran, 4 cancelled, venue charges on cancel), all `deleted_at` null.
+
+**Cause.** `useFinanceData` read `mdapi_matches` through `selectAll` (pages of 1,000) with
+`.order("start_date")` only. `start_date` is not unique. In the Q4 2026 window (2026-09-01 →
+2027-01-14, `is_cancelled=false`, 1,778 rows) rows 1000 and 1001 both carry
+`2026-11-13T20:00:00+00:00`, and Postgres ordered that tie differently for each page.
+
+Evidence, the loader's own query run three times against the same query ordered by `api_id`
+(2026-12-07, mirror last synced 15:51 UTC), identical on all three runs:
+
+    rows 1778, distinct 1777
+    missing     20925  field 1717  Keswick Park (Chamblee)          2026-11-13 20:00  ran 13/18
+    read twice  20659  field 1486  LBJ Early College High School    2026-11-13 20:00  ran 12/18
+
+The row total is unchanged, so nothing signals it. The cancelled read (499 rows, one page) was whole.
+
+**Every venue, October and November 2026**, Field Costs' rule (not an event, cancelled only where the
+venue charges on cancel) against all rows the Master Schedule source holds: 57 venue-months, 55
+identical; the two that differ are the two above (Keswick 16 vs 17, LBJ 30 vs 29). With
+`.order("start_date").order("api_id")` all 57 are identical. Fields 1684 and 2146 (Warsaw) have no
+venue link and are on neither count.
+
+**Fix.** Both reads in `src/lib/useFinanceData.ts` now sort `start_date, api_id`. The same one-line
+tiebreak went onto the other paged `mdapi_matches` / `mdapi_match_players` reads that had a
+non-unique sort or none: `matchPnL.ts`, `managerYearReport.ts`, `homeStats.ts`, `communityData.ts`,
+`CitiesFieldsLens.tsx`, `api/veo/reconcile`, `api/growth/competitors`, `api/players/registered`.
+
+**NOT CHANGED, same flaw, other tables** (paged with a non-unique sort or none; none proven wrong,
+none proven right): `crm_messages` by `sent_at` (crm/metrics, crm/threads, crm/agent-scoreboard),
+`crm_thread_status_log` by `performed_at`, `change_log` by `created_at` (changeLogQuery,
+fakeLadderHandEdits, creditsReportLoad), `fin_meta_adset_daily` / `fin_meta_adset_market_daily` /
+`fin_meta_ad_spend_daily` by `spend_date`, `fin_meta_install_observations` by `observed_at`,
+`growth_acquisition_daily` by `signup_date`, and unsorted reads of `mdapi_users` (fake ids),
+`mdapi_subscriptions` (lapsed-spots), `crm_ai_drafts`, `growth_cohort_matrix`, `player_match_mv`.
+A read under 1,000 rows is unaffected.

@@ -78,6 +78,7 @@ export async function GET(req: Request) {
       .is("deleted_at", null).eq("is_cancelled", false)
       .gte("start_date", today)
       .order("start_date", { ascending: true })
+      .order("api_id", { ascending: true })   // unique tiebreak: start_date ties across a page break skip and repeat rows
       .range(from, from + 999);
     if (error) return Response.json({ error: error.message }, { status: 500 });
     rows.push(...(data ?? []));

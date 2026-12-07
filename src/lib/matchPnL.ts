@@ -336,7 +336,9 @@ export async function fetchWeekMatchPnL(
       .from("mdapi_matches")
       .select("field_id, start_date, max_player_count, field_title")
       .gte("start_date", `${ymd(weekStart)}T00:00:00Z`)
-      .lte("start_date", `${ymd(weekEnd)}T23:59:59Z`),
+      .lte("start_date", `${ymd(weekEnd)}T23:59:59Z`)
+      // Paged read: needs a unique sort or a page break can skip one row and repeat another.
+      .order("api_id"),
   );
   /* FROM data.venueFieldLinks, WHICH THIS FUNCTION ALREADY RECEIVES. Not a new field on
    * FinanceData and not a second query: the links are loaded once in useFinanceData and carry

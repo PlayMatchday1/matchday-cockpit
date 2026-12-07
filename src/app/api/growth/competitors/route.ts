@@ -65,6 +65,7 @@ async function ourSupplyForWindow(
         .select("api_id, field_id, max_player_count, registration_price")
         .eq("is_cancelled", false).is("deleted_at", null)
         .gte("start_date", `${startIso}T00:00:00Z`).lte("start_date", `${endIso}T23:59:59Z`)
+        .order("api_id")   // paged: a unique sort, or a page break can skip one row and repeat another
         .range(off, off + 999);
       if (error) throw new Error(`mdapi_matches: ${error.message}`);
       out.push(...(data ?? []));

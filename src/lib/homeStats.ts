@@ -152,6 +152,7 @@ async function fetchActiveFields(): Promise<{ mapped: number; unmapped: number }
           .is("deleted_at", null)
           .gte("start_date", monthStartISO())
           .lte("start_date", todayEndISO())
+          .order("api_id")   // paged: a unique sort, or a page break can skip one row and repeat another
           .range(from, to),
       ),
       pageAll<{ mdapi_field_id: number | null }>((from, to) =>

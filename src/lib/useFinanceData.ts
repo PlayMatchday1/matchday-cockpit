@@ -599,6 +599,13 @@ async function load(quarter: QuarterInfo): Promise<void> {
       selectAll<Record<string, unknown>>(() =>
         supabase.from("fin_config").select("*").order("key"),
       ),
+      /* BOTH MATCH READS SORT BY start_date THEN api_id, AND THE SECOND KEY IS NOT OPTIONAL.
+       * These reads are paged 1,000 rows at a time and start_date alone is not unique: dozens of
+       * matches share Friday 8:00 PM. When a page break lands inside such a tie Postgres may order
+       * the tied rows differently for each page, so one match is read twice and another not at all,
+       * with the row total unchanged. Proven 2026-12-07 on Q4 2026: row 1000/1001 fell inside
+       * 2026-11-13 20:00, Keswick Park's match 20925 was never read (16 matches, not 17) and LBJ
+       * Early College's 20659 was read twice (30, not 29). api_id is unique, so the order is total. */
       // ALIVE mdapi_matches in the quarter ±14d window — the billing
       // source of truth (2026-06-01). Was schedule_master, a stale
       // manual snapshot that double-counted now-cancelled matches and
@@ -620,7 +627,8 @@ async function load(quarter: QuarterInfo): Promise<void> {
           .is("deleted_at", null)
           .gte("start_date", `${smBounds.fromDate}T00:00:00Z`)
           .lte("start_date", `${smBounds.toDate}T23:59:59Z`)
-          .order("start_date"),
+          .order("start_date")
+          .order("api_id"),
       ),
       // Cancelled mdapi_matches in the same window — counted at cost
       // time only when the resolved venue's charge_on_cancel is true.
@@ -641,7 +649,8 @@ async function load(quarter: QuarterInfo): Promise<void> {
           .is("deleted_at", null)
           .gte("start_date", `${smBounds.fromDate}T00:00:00Z`)
           .lte("start_date", `${smBounds.toDate}T23:59:59Z`)
-          .order("start_date"),
+          .order("start_date")
+          .order("api_id"),
       ),
       selectAll<Record<string, unknown>>(() =>
         supabase.from("fin_venues").select("*").order("id"),

@@ -164,7 +164,7 @@ export async function buildYearReport(sb: SupabaseClient, managerEmail: string, 
   const orParts = [`manager_email.ilike.${email}`];
   if (myIds.length) orParts.push(`second_manager_id.in.(${myIds.join(",")})`);
   const all = await selectAll<MatchRow>(() =>
-    sb.from("mdapi_matches").select(MATCH_COLS).is("deleted_at", null).gte("start_date", from).lt("start_date", to).or(orParts.join(",")).order("start_date"),
+    sb.from("mdapi_matches").select(MATCH_COLS).is("deleted_at", null).gte("start_date", from).lt("start_date", to).or(orParts.join(",")).order("start_date").order("api_id"),
   );
   const secondIds = [...new Set(all.map((m) => m.second_manager_id).filter((x): x is number => x != null))];
   const byId = await usersById(sb, secondIds);

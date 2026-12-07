@@ -150,6 +150,7 @@ export async function GET(req: Request) {
           .from("mdapi_match_players")
           .select("user_id, match_api_id")
           .in("user_id", pageIds)
+          .order("api_id")   // paged: unique sort
           .range(f, t),
       );
       const matchIds = [...new Set(mp.map((r) => Number(r.match_api_id)))];
