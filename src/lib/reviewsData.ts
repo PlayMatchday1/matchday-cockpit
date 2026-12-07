@@ -48,6 +48,7 @@ async function loadFakeIds(): Promise<Set<string>> {
         .from("mdapi_users")
         .select("id")
         .eq("is_fake_player", true)
+        .order("id")
         .range(from, from + 999);
       if (error || !data) break; // fail toward the email signal below, never throw
       for (const r of data) ids.add(String(r.id));

@@ -55,7 +55,7 @@ async function loadRows(req: Request, sb: Awaited<ReturnType<typeof resolveSessi
   // The fake-player ids, as reviewsData.loadFakeIds: fail toward the email signal, never throw.
   const fakes = new Set<string>();
   for (let p = 0; ; p += 1000) {
-    const { data, error } = await sb.supabase.from("mdapi_users").select("id").eq("is_fake_player", true).range(p, p + 999);
+    const { data, error } = await sb.supabase.from("mdapi_users").select("id").eq("is_fake_player", true).order("id").range(p, p + 999);
     if (error || !data) break;
     for (const r of data) fakes.add(String(r.id));
     if (data.length < 1000) break;
@@ -120,7 +120,7 @@ export async function GET(req: Request) {
   // Reply marks, fresh: the whole table is small (188 rows on 2026-12-03), so read it, not a list of ids.
   const resolved = new Set<number>();
   for (let p = 0; ; p += 1000) {
-    const { data, error } = await sess.supabase.from("review_replies").select("review_id").range(p, p + 999);
+    const { data, error } = await sess.supabase.from("review_replies").select("review_id").order("review_id").range(p, p + 999);
     if (error || !data) break;   // reply tracking unreadable: everything owed reads as due, as before
     for (const x of data) resolved.add(Number(x.review_id));
     if (data.length < 1000) break;

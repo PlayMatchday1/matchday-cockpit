@@ -95,11 +95,11 @@ export async function acquisitionResponse(auth: { supabase: import("@supabase/su
       selectAll<PageMapRow>(() => sb.from("acq_page_map").select("match_kind, pattern, market_key, page_kind, label, sort_order").order("id")),
       selectAll<GscRow>(() => sb.from("acq_gsc_page_daily").select("day, page_url, clicks, impressions, position_x_impressions").gte("day", from).lte("day", to).order("day").order("page_url")),
       selectAll<WebRow>(() => sb.from("acq_web_page_daily").select("day, page_path, sessions").gte("day", from).lte("day", to).order("day").order("page_path")),
-      selectAll<ClickRow>(() => sb.from("acq_web_store_click_daily").select("day, page_path, method, clicks").eq("method", "outbound_link").gte("day", from).lte("day", to).order("day").order("page_path")),
-      metaFrom ? selectAll<GeoRow>(() => sb.from("fin_meta_adset_market_daily").select("spend_date, adset_id, market_raw, market_key, spend_cents, clicks").gte("spend_date", metaFrom).lte("spend_date", until).order("spend_date")) : none<GeoRow>(),
-      metaFrom ? selectAll<FlatRow & { campaign_id: string | null }>(() => sb.from("fin_meta_adset_daily").select("spend_date, adset_id, campaign_id, spend_cents, installs, clicks, registrations").gte("spend_date", metaFrom).lte("spend_date", until).order("spend_date")) : none<FlatRow & { campaign_id: string | null }>(),
-      selectAll<DimRow & { campaign_id: string | null }>(() => sb.from("fin_meta_adset").select("adset_id, campaign_id, adset_name, campaign_name, market_key, market_raw, market_confidence, optimization_goal, attribution_spec").order("adset_id")),
-      selectAll<AcqRow>(() => sb.from("growth_acquisition_daily").select("signup_date, declared_city_raw, registrations, became_players, played_within_7d, played_within_30d").gte("signup_date", oursFrom).lte("signup_date", until).order("signup_date")),
+      selectAll<ClickRow>(() => sb.from("acq_web_store_click_daily").select("day, page_path, method, clicks").eq("method", "outbound_link").gte("day", from).lte("day", to).order("day").order("page_path").order("method").order("store").order("tag")),
+      metaFrom ? selectAll<GeoRow>(() => sb.from("fin_meta_adset_market_daily").select("spend_date, adset_id, market_raw, market_key, spend_cents, clicks").gte("spend_date", metaFrom).lte("spend_date", until).order("spend_date").order("ad_account_id").order("adset_id").order("market_raw")) : none<GeoRow>(),
+      metaFrom ? selectAll<FlatRow & { campaign_id: string | null }>(() => sb.from("fin_meta_adset_daily").select("spend_date, adset_id, campaign_id, spend_cents, installs, clicks, registrations").gte("spend_date", metaFrom).lte("spend_date", until).order("spend_date").order("ad_account_id").order("adset_id")) : none<FlatRow & { campaign_id: string | null }>(),
+      selectAll<DimRow & { campaign_id: string | null }>(() => sb.from("fin_meta_adset").select("adset_id, campaign_id, adset_name, campaign_name, market_key, market_raw, market_confidence, optimization_goal, attribution_spec").order("ad_account_id").order("adset_id")),
+      selectAll<AcqRow>(() => sb.from("growth_acquisition_daily").select("signup_date, declared_city_raw, registrations, became_players, played_within_7d, played_within_30d").gte("signup_date", oursFrom).lte("signup_date", until).order("signup_date").order("declared_city_raw")),
       // GOOGLE RANK (0209): only the "pickup soccer …" / "pick up soccer …" queries are read; the
       // model picks each market's exact set out of them (lib/acquisitionModel.rankQueriesFor).
       /* BEFORE 0209 IS APPLIED the table does not exist: that ONE read falls back to no ranks
@@ -114,12 +114,12 @@ export async function acquisitionResponse(auth: { supabase: import("@supabase/su
       appleThrough ? selectAll<DlRow>(() => sb.from("acq_asc_downloads_daily")
         .select("day, report, download_type, source_type, source_info, campaign, territory, counts, page_type, page_title")
         .eq("download_type", FIRST_TIME).gte("day", from).lte("day", to)
-        .order("day").order("report").order("source_type").order("source_info").order("campaign").order("territory").order("page_type").order("page_title"))
+        .order("day").order("report").order("download_type").order("source_type").order("source_info").order("campaign").order("territory").order("page_type").order("page_title"))
         .catch((e: unknown) => {
           if (!/page_type|page_title/.test(String((e as Error)?.message))) throw e;
           return selectAll<DlRow>(() => sb.from("acq_asc_downloads_daily").select("day, report, download_type, source_type, source_info, campaign, territory, counts")
             .eq("download_type", FIRST_TIME).gte("day", from).lte("day", to)
-            .order("day").order("report").order("source_type").order("source_info").order("campaign").order("territory"));
+            .order("day").order("report").order("download_type").order("source_type").order("source_info").order("campaign").order("territory"));
         }) : none<DlRow>(),
     ]);
     const ranksC = pageRanks(gscQ, windows.gsc.cur, map);

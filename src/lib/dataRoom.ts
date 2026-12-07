@@ -230,7 +230,9 @@ async function selectAll<T>(sb: SupabaseClient, table: string, cols: string, ord
     for (;;) {
       const p = next++;
       if (p >= pages) return;
-      const { data, error } = await sb.from(table).select(cols).order(order, { ascending: true }).range(p * PAGE, p * PAGE + PAGE - 1);
+      let q = sb.from(table).select(cols);
+      for (const k of order.split(",")) q = q.order(k.trim(), { ascending: true });   // the table's unique key: paged-read-order-test checks each caller
+      const { data, error } = await q.range(p * PAGE, p * PAGE + PAGE - 1);
       if (error) throw new Error(`${table} p${p}: ${error.message}`);
       const rows = (data ?? []) as unknown as T[];
       for (let i = 0; i < rows.length; i++) out[p * PAGE + i] = rows[i];

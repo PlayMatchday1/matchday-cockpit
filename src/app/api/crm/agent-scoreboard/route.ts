@@ -23,7 +23,7 @@ async function getRoute(req: Request) {
   const msgs: ScoreMsg[] = [];
   for (let from = 0; ; from += PAGE) {
     const r = await supabase.from("crm_messages").select("id, thread_id, direction, sent_at, body, is_auto_reply, auto_sent_draft_id, sent_by_user_id, media_kind")
-      .gte("sent_at", since).order("sent_at", { ascending: true }).range(from, from + PAGE - 1);
+      .gte("sent_at", since).order("sent_at", { ascending: true }).order("id", { ascending: true }).range(from, from + PAGE - 1);
     if (r.error) return Response.json({ error: "Couldn't read the messages." }, { status: 500 });
     msgs.push(...((r.data ?? []) as ScoreMsg[]));
     if ((r.data ?? []).length < PAGE) break;
@@ -42,7 +42,7 @@ async function getRoute(req: Request) {
   }
   const sent = new Set<string>();
   for (let from = 0; ; from += PAGE) {
-    const d = await supabase.from("crm_ai_drafts").select("sent_message_id").gte("created_at", since).not("sent_message_id", "is", null).range(from, from + PAGE - 1);
+    const d = await supabase.from("crm_ai_drafts").select("sent_message_id").gte("created_at", since).not("sent_message_id", "is", null).order("id").range(from, from + PAGE - 1);
     if (d.error) return Response.json({ error: "Couldn't read the drafts." }, { status: 500 });
     for (const x of d.data ?? []) sent.add(x.sent_message_id as string);
     if ((d.data ?? []).length < PAGE) break;

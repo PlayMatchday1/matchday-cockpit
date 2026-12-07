@@ -130,7 +130,8 @@ export async function GET(req: Request) {
   let query = supabase
     .from("telnyx_sms_log")
     .select(ROW_COLUMNS, { count: "exact" })
-    .order("sent_at", { ascending: false, nullsFirst: false });
+    .order("sent_at", { ascending: false, nullsFirst: false })
+    .order("id", { ascending: false });
 
   if (sourceTypes.length > 0) query = query.in("source_type", sourceTypes);
   if (city) query = query.eq("recipient_city", city);

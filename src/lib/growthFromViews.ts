@@ -16,6 +16,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { canonicalVenueName, venueCategory } from "./venueResolver";
+import { pagedRpc } from "./pagedRpc";
 import {
   type GrowthData,
   type BehaviorPoint,
@@ -846,7 +847,9 @@ async function selectAll<T>(sb: SupabaseClient, table: string, cols: string, ord
       const p = next++;
       if (p >= pageCount) return;
       const from = p * PAGE;
-      const { data, error } = await sb.from(table).select(cols).order(order, { ascending: true }).range(from, from + PAGE - 1);
+      let q = sb.from(table).select(cols);
+      for (const k of order.split(",")) q = q.order(k.trim(), { ascending: true });   // the table's unique key: paged-read-order-test checks each caller
+      const { data, error } = await q.range(from, from + PAGE - 1);
       if (error) throw new Error(`${table} page ${p}: ${error.message}`);
       const rows = (data ?? []) as unknown as T[];
       for (let i = 0; i < rows.length; i++) out[from + i] = rows[i];
@@ -875,15 +878,9 @@ export async function readFinTxnAsRevenue(sb: SupabaseClient, now: string): Prom
   const { RATES_FOR_SQL } = await import("./revenueTxn");
   const end = new Date(now);
   const to = `${end.getUTCFullYear()}-${String(end.getUTCMonth() + 1).padStart(2, "0")}-28`;
-  const rows: Record<string, unknown>[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await sb.rpc("fin_txn_sums", {
+  const rows = await pagedRpc<Record<string, unknown>>(sb, "fin_txn_sums", {
       p_from: "2020-01-01", p_to: to, p_grain: "month", p_by_venue: true, p_venue_id: null, ...RATES_FOR_SQL,
-    }).range(from, from + PAGE - 1);
-    if (error) throw new Error(`fin_txn_sums: ${error.message}`);
-    rows.push(...((data ?? []) as Record<string, unknown>[]));
-    if ((data ?? []).length < PAGE) break;
-  }
+    });
   const { data: venues, error: vErr } = await sb.from("fin_venues").select("id, venue_name");
   if (vErr) throw new Error(`fin_venues: ${vErr.message}`);
   const venueName = new Map((venues ?? []).map((v) => [Number(v.id), String(v.venue_name ?? "")]));
@@ -921,7 +918,7 @@ export async function readGrowthFromViews(
       "user_id, first_match_date, first_match_month, first_match_city, first_match_field_title, first_match_field_id, last_match_date, last_match_city, last_match_field_title, last_match_field_id, matches_played, city_counts, ev",
       "user_id",
     ),
-    selectAll<PlayDimRow>(sb, "growth_play_dims", "match_month, city_identifier, field_title, field_id, spots, amount", "match_month"),
+    selectAll<PlayDimRow>(sb, "growth_play_dims", "match_month, city_identifier, field_title, field_id, spots, amount", "match_month,city_identifier,field_title,field_id"),
     selectAll<RegistrationRow>(sb, "growth_registration", "user_id, completed, signup_month, declared_city_raw, lifetime_matches", "user_id"),
     selectAll<RawSubscription>(sb, "mdapi_subscriptions", "user_id, city_identifier, activation_date, canceled_at, price, status, member_email", "membership_id"),
     selectAll<DownloadMonthRow>(sb, "growth_downloads_month", "month, count", "month"),

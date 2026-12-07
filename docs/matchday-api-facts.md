@@ -9995,11 +9995,33 @@ tiebreak went onto the other paged `mdapi_matches` / `mdapi_match_players` reads
 non-unique sort or none: `matchPnL.ts`, `managerYearReport.ts`, `homeStats.ts`, `communityData.ts`,
 `CitiesFieldsLens.tsx`, `api/veo/reconcile`, `api/growth/competitors`, `api/players/registered`.
 
-**NOT CHANGED, same flaw, other tables** (paged with a non-unique sort or none; none proven wrong,
-none proven right): `crm_messages` by `sent_at` (crm/metrics, crm/threads, crm/agent-scoreboard),
-`crm_thread_status_log` by `performed_at`, `change_log` by `created_at` (changeLogQuery,
-fakeLadderHandEdits, creditsReportLoad), `fin_meta_adset_daily` / `fin_meta_adset_market_daily` /
-`fin_meta_ad_spend_daily` by `spend_date`, `fin_meta_install_observations` by `observed_at`,
-`growth_acquisition_daily` by `signup_date`, and unsorted reads of `mdapi_users` (fake ids),
-`mdapi_subscriptions` (lapsed-spots), `crm_ai_drafts`, `growth_cohort_matrix`, `player_match_mv`.
-A read under 1,000 rows is unaffected.
+**THE REST, FIXED THE SAME DAY (second pass).** Every other paged read in `src/` with a non-unique
+sort or none now sorts on a unique key: chat messages, threads, the status log and AI drafts (`id`
+after the time column), the change log (`created_at, id`), the SMS log, Meta ad spend and ad sets
+(their full primary keys), the acquisition daily view (`signup_date, declared_city_raw`, its GROUP
+BY), the cohort matrix, `player_match_mv` (`spot_api_id`), fake-player id reads, lapsed-spots,
+review replies, and the registered-players list (the chosen sort column, then `id`).
+
+**Database functions are paged too.** `fin_txn_sums`, `fin_txn_match_sums` and
+`fin_member_spots_by_venue_month` were read with `.range()` and no sort. All such reads now go
+through `src/lib/pagedRpc.ts`, which sorts on the function's GROUP BY columns (`RPC_ORDER`) and
+throws for a function with no entry. Evidence (2026-12-07, service role): each function read
+through `pagedRpc` returned rows whose count equals the distinct count on its key (fin_txn_sums by
+month and by day with venue, fin_txn_match_sums, member spots).
+
+**Keys with no constraint in `supabase/migrations`** (the older `fin_*` tables, three growth views)
+were checked on the live database the same day: row count = distinct count on the listed column(s)
+for `fin_revenue`, `fin_expenses`, `fin_manager_pay`, `fin_member_spots`, `fin_pricing`,
+`fin_venues`, `fin_venue_cost_overrides` (`id`), `fin_venue_aliases` (`alias`), `fin_config` (`key`),
+`fin_change_log` (`id`), `growth_acquisition_daily`, `growth_downloads_month`,
+`growth_internal_account`. Every other key is a primary key or unique index, named with its
+migration in `scripts/paged-read-order-test.ts`.
+
+**THE GUARD.** `scripts/paged-read-order-test.ts` (in `npm run verify`) scans `src/` for paged reads
+(a chain that calls `.range()`, a query handed to `selectAll` / `selectAllParallel` / `allRows`, a
+call to a string-argument helper, a `pagedRpc` call) and fails when one does not sort on a whole
+unique key of its table, when its table has no listed key, or when a `.range()` sits on a query the
+scan cannot tie to a table and the file is not in its reviewed list. 222 paged reads on 2026-12-07.
+Taking `.order("api_id")` back out of the Finance loader fails it with the two lines named.
+**What it cannot see:** whether a listed key is really unique (that list is maintained by hand), a
+query whose `.range()` is more than 40 lines below its `.from()`, and the nine reviewed entries.

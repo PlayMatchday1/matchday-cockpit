@@ -188,7 +188,7 @@ export async function loadCreditsReport(sb: SupabaseClient) {
   })).sort((a, b) => a.cents - b.cents);
 
   const creditAll = (await selectAll<CreditAllIn & { env: string; outcome: string }>(() => sb.from("change_log")
-    .select("match_id, endpoint, changes, created_at, env, outcome").like("source", "%credit everyone%").order("created_at")))
+    .select("match_id, endpoint, changes, created_at, env, outcome").like("source", "%credit everyone%").order("created_at").order("id")))
     .filter((r) => r.env === "production" && r.outcome === "landed");
   const caMatchIds = [...new Set(creditAll.map((r) => r.match_id).filter((x): x is number => x != null))];
   const caMatches = new Map<number, MatchIn>();

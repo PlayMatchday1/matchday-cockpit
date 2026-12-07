@@ -12,21 +12,12 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/useAuth";
 import { RATES_FOR_SQL, type RollupRow } from "@/lib/revenueTxn";
 import { venueCategory } from "@/lib/venueResolver";
+import { pagedRpc as pagedRpcOn } from "@/lib/pagedRpc";
 
-const PAGE = 1000;
 const CACHE = new Map<string, Promise<unknown>>();
 
-async function pagedRpc<T>(fn: string, args: Record<string, unknown>): Promise<T[]> {
-  const acc: T[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase.rpc(fn, args).range(from, from + PAGE - 1);
-    if (error) throw new Error(`${fn}: ${error.message}`);
-    const page = (data ?? []) as T[];
-    acc.push(...page);
-    if (page.length < PAGE) break;
-  }
-  return acc;
-}
+/* Sorted on each function's unique key (lib/pagedRpc): an unsorted paged read can skip and repeat rows. */
+const pagedRpc = <T,>(fn: string, args: Record<string, unknown>): Promise<T[]> => pagedRpcOn<T>(supabase, fn, args);
 
 function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
   const hit = CACHE.get(key);

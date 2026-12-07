@@ -86,6 +86,7 @@ export async function resolveMatchNotifyRecipients(
       .or("is_absent.is.null,is_absent.eq.false")
       .or("paid_status.is.null,paid_status.neq.WAITING")
       .order("user_id", { ascending: true })
+      .order("api_id", { ascending: true })
       .range(from, from + PAGE - 1);
     if (error) {
       throw new Error(`match notify: recipient query failed: ${error.message}`);

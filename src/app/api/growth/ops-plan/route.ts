@@ -58,7 +58,7 @@ export async function GET(req: Request) {
     const [regions, hires, plans, rows, targets, setting, links, venues] = await Promise.all([
       sb.from("plan_regions").select("*").order("sort_order"),
       sb.from("plan_hires").select("*").eq("plan_year", PLAN_YEAR).order("hire_month").order("sort_order"),
-      selectAll<Row>(() => sb.from("field_goal_plan").select("*").eq("plan_year", PLAN_YEAR).order("row_id") as never),
+      selectAll<Row>(() => sb.from("field_goal_plan").select("*").eq("plan_year", PLAN_YEAR).order("row_id").order("plan_year") as never),
       selectAll<Row>(() => sb.from("field_goal_rows").select("*").order("id") as never),
       selectAll<{ row_id: string; month: string; goal_spots: number | string }>(() => sb.from("field_goal_targets")
         .select("row_id, month, goal_spots").not("goal_spots", "is", null)

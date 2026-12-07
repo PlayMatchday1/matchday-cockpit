@@ -330,7 +330,7 @@ export async function syncMetaAdSpend(sb: SupabaseClient, todayYmd: string, opts
       sb.from("fin_meta_install_observations")
         .select("spend_date, adset_id, installs, observed_at")
         .gte("spend_date", adsetSince).lte("spend_date", until)
-        .order("observed_at"),
+        .order("observed_at").order("spend_date").order("ad_account_id").order("adset_id"),
     );
     const lastKnown = new Map<string, number>();
     for (const o of priorObs) lastKnown.set(observationKey(o.spend_date, o.adset_id), o.installs);
@@ -523,7 +523,7 @@ export async function syncMetaAdSpend(sb: SupabaseClient, todayYmd: string, opts
     sb.from("fin_meta_ad_spend_daily")
       .select("spend_date, market_key, spend_cents")
       .gte("spend_date", META_EXPENSE_FLOOR_YMD)
-      .order("spend_date"),
+      .order("spend_date").order("market_raw").order("ad_account_id"),
   );
   const ledgerSource: LedgerSourceRow[] = stored.map((r) => ({
     date: r.spend_date, marketKey: r.market_key, spendCents: r.spend_cents,

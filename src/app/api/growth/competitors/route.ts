@@ -35,10 +35,10 @@ type CaptureRow = {
   captured_at: string; captured_by: string;
 };
 
-async function selectAll<T>(sb: SupabaseClient, table: string, sel: string): Promise<T[]> {
+async function selectAll<T>(sb: SupabaseClient, table: string, sel: string, order: string): Promise<T[]> {
   const out: T[] = [];
   for (let off = 0; ; off += 1000) {
-    const { data, error } = await sb.from(table).select(sel).range(off, off + 999);
+    const { data, error } = await sb.from(table).select(sel).order(order).range(off, off + 999);   // the table's unique key
     if (error) throw new Error(`${table}: ${error.message}`);
     out.push(...((data ?? []) as T[]));
     if ((data ?? []).length < 1000) break;
@@ -102,9 +102,9 @@ export async function GET(req: Request) {
 
   try {
     const venues = await selectAll<{ id: number; venue_name: string; city: string }>(
-      sb, "fin_venues", "id, venue_name, city");
+      sb, "fin_venues", "id, venue_name, city", "id");
     const links = await selectAll<{ mdapi_field_id: number; fin_venue_id: number }>(
-      sb, "fin_venue_fields", "mdapi_field_id, fin_venue_id");
+      sb, "fin_venue_fields", "mdapi_field_id, fin_venue_id", "mdapi_field_id");
     const venueFields = new Map<number, number>();
     for (const l of links) if (l.mdapi_field_id != null) venueFields.set(Number(l.mdapi_field_id), Number(l.fin_venue_id));
 
@@ -113,9 +113,9 @@ export async function GET(req: Request) {
     let matches: Record<string, unknown>[] = [];
     let tableReady = true;
     try {
-      captures = await selectAll<CaptureRow>(sb, CAPTURES, "*");
-      supply = await selectAll<Record<string, unknown>>(sb, SUPPLY, "*");
-      matches = await selectAll<Record<string, unknown>>(sb, MATCHES, "*");
+      captures = await selectAll<CaptureRow>(sb, CAPTURES, "*", "id");
+      supply = await selectAll<Record<string, unknown>>(sb, SUPPLY, "*", "id");
+      matches = await selectAll<Record<string, unknown>>(sb, MATCHES, "*", "id");
     } catch {
       /* THE TABLES MAY NOT EXIST YET. Code deploys before a migration applies; degrade to "no
        * captures", which the page renders as "nothing has been captured", and say so. */

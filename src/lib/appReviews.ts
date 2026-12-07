@@ -52,7 +52,7 @@ export async function loadReviewRows(req: Request, sb: SupabaseClient, from: str
   if (!c.ok || !c.json) return { error: String(c.json?.error ?? `HTTP ${c.status}`), status: c.status };
   const fakes = new Set<string>();
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await sb.from("mdapi_users").select("id").eq("is_fake_player", true).range(from, from + 999);
+    const { data, error } = await sb.from("mdapi_users").select("id").eq("is_fake_player", true).order("id").range(from, from + 999);
     if (error || !data) break;   // as the desktop: fall toward the email signal, never throw
     for (const r of data) fakes.add(String(r.id));
     if (data.length < 1000) break;

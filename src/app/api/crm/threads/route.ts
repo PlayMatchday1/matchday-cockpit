@@ -161,7 +161,7 @@ async function getRoute(req: Request) {
         .eq("status", "open")
         .eq("last_message_direction", "inbound");
       scan = scopeThreads(scan, scopeCity);
-      const r = await scan.range(from, from + INDEX_PAGE - 1);
+      const r = await scan.order("id").range(from, from + INDEX_PAGE - 1);
       if (r.error) {
         console.error("[crm:threads.list] awaiting count scan error", r.error);
         break;
@@ -417,6 +417,7 @@ async function getRoute(req: Request) {
         .select("thread_id, direction, sent_at, is_auto_reply")
         .in("thread_id", awaitingIds)
         .order("sent_at", { ascending: true })
+        .order("id", { ascending: true })
         .range(mFrom, mFrom + INDEX_PAGE - 1);
       if (mr.error) {
         console.error("[crm:threads.list] message lookup error", mr.error);

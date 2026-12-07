@@ -56,7 +56,9 @@ export async function fetchCohortMatrix(sb: SupabaseClient, cityAbbr: string | n
     sb
       .from("growth_cohort_matrix")
       .select("first_match_month, age, players")
-      .order("first_match_month", { ascending: true });
+      .order("first_match_month", { ascending: true })
+      .order("age", { ascending: true })
+      .order("city", { ascending: true });
   const rows = await selectAllRange<{ first_match_month: string; age: number; players: number }>((from, to) => {
     let q = base().range(from, to);
     q = cityAbbr == null ? q.is("city", null) : q.eq("city", cityAbbr);
@@ -66,7 +68,7 @@ export async function fetchCohortMatrix(sb: SupabaseClient, cityAbbr: string | n
   const monthsSet = new Set<string>();
   for (const r of rows) monthsSet.add(r.first_match_month);
   const cityRows = await selectAllRange<{ city: string | null }>((from, to) =>
-    sb.from("growth_cohort_matrix").select("city").not("city", "is", null).eq("age", 0).range(from, to),
+    sb.from("growth_cohort_matrix").select("city").not("city", "is", null).eq("age", 0).order("first_match_month").order("age").order("city").range(from, to),
   );
   const cities = [...new Set(cityRows.map((r) => cityDisplay(r.city)))].sort((a, b) => a.localeCompare(b));
   return {
@@ -87,6 +89,7 @@ export async function fetchCohortCities(sb: SupabaseClient, cohort: string) {
       .select("age, city, players")
       .eq("first_match_month", cohort)
       .lte("age", 12)
+      .order("first_match_month").order("age").order("city")
       .range(from, to),
   );
   const nowMonth = new Date().toISOString().slice(0, 7);

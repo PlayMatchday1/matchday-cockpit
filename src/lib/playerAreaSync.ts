@@ -528,7 +528,7 @@ async function upsertUsers(sb: SupabaseClient, rows: ApiPlayer[], syncedAt: stri
 async function completePass(sb: SupabaseClient, runId: number, totalItems: number, geom: string,
   cities: AreaCity[], markets: Set<number>, t: { areas: number; inserted: number; updated: number; internal: number; apiCalls: number }): Promise<void> {
   const seenRows = await selectAll<{ player_id: number; has_area: boolean }>(() =>
-    sb.from("player_area_pass_seen").select("player_id,has_area").eq("run_id", runId).order("player_id"));
+    sb.from("player_area_pass_seen").select("player_id,has_area").eq("run_id", runId).order("run_id").order("player_id"));
   const distinct = seenRows.length;
   const complete = distinct >= totalItems;
   const base = { players_total: distinct, players_internal: t.internal, areas_seen: t.areas, api_calls: t.apiCalls };

@@ -52,7 +52,7 @@ async function getRoute(req: Request) {
         .eq("status", "open")
         .eq("last_message_direction", "inbound");
       q = scopeThreads(q, scopeCity);
-      const r = await q.range(from, from + PAGE - 1);
+      const r = await q.order("id").range(from, from + PAGE - 1);
       if (r.error) {
         console.error("[crm:awaiting-count] scan error", r.error);
         return Response.json({ count: 0 }, { status: 200 });

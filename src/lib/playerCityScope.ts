@@ -106,6 +106,7 @@ export async function playerIdsWhoPlayedIn(sb: SupabaseClient, cityName: string)
       .from("player_match_mv")
       .select("user_id")
       .eq("city_name", cityName)
+      .order("spot_api_id")
       .range(from, from + 999);
     if (error) throw new Error(`city scope lookup failed: ${error.message}`);
     for (const r of data ?? []) {
@@ -152,7 +153,7 @@ export async function nameMatchesInCity(
   // is paged until a short page, the chunks side by side.
   await Promise.all(chunks.map(async (ids) => {
     for (let from = 0; ; from += 1000) {
-      const a = await sb.from("player_match_mv").select("user_id").eq("city_name", cityName).in("user_id", ids).order("user_id").range(from, from + 999);
+      const a = await sb.from("player_match_mv").select("user_id").eq("city_name", cityName).in("user_id", ids).order("user_id").order("spot_api_id").range(from, from + 999);
       if (a.error) throw new Error(`city scope lookup failed: ${a.error.message}`);
       for (const r of a.data ?? []) played.add(Number((r as { user_id: unknown }).user_id));
       if ((a.data ?? []).length < 1000) break;

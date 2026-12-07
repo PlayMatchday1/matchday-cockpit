@@ -18,7 +18,7 @@ export async function handEditsFor(
     for (let from = 0; ; from += 1000) {
       const { data, error } = await supabase.from("change_log")
         .select("match_id, source, method, endpoint, outcome, request_body, created_at")
-        .eq("env", env).in("match_id", chunk).order("created_at", { ascending: false }).range(from, from + 999);
+        .eq("env", env).in("match_id", chunk).order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, from + 999);
       if (error) return { ok: false, error: error.message };
       for (const r of (data ?? []) as (ChangeLogRow & { created_at: string })[]) {
         if (r.match_id == null || !isHandLadderEdit(r)) continue;

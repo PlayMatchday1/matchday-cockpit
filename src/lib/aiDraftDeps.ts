@@ -133,7 +133,7 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       // Every row since the month began, including failed drafts: a failed call still cost money.
       let total = 0;
       for (let from = 0; ; from += 1000) {
-        const r = await supabase.from("crm_ai_drafts").select("cost_usd").gte("created_at", sinceIso).range(from, from + 999);
+        const r = await supabase.from("crm_ai_drafts").select("cost_usd").gte("created_at", sinceIso).order("id").range(from, from + 999);
         if (r.error) throw new Error(r.error.message);
         const rows = (r.data ?? []) as { cost_usd: number | string | null }[];
         for (const x of rows) total += Number(x.cost_usd ?? 0);

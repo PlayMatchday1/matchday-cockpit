@@ -44,7 +44,7 @@ const MAX_ROWS = 30_000;
 async function loadRows(sb: SupabaseClient, from: string | null): Promise<LogRow[]> {
   const rows: LogRow[] = [];
   for (let off = 0; off < MAX_ROWS; off += 1000) {
-    let q = sb.from("change_log").select(COLS).order("created_at", { ascending: false }).range(off, off + 999);
+    let q = sb.from("change_log").select(COLS).order("created_at", { ascending: false }).order("id", { ascending: false }).range(off, off + 999);
     if (from) q = q.gte("created_at", from);
     const { data, error } = await q;
     if (error) throw new Error(error.message);

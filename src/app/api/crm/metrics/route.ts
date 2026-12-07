@@ -121,6 +121,7 @@ async function getRoute(req: Request) {
     q = scopeThreads(q, scoped);
     const { data, error } = await q
       .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, to);
     return { data: data as ThreadScanRow[] | null, error };
   });
@@ -190,6 +191,7 @@ async function getRoute(req: Request) {
       .select("thread_id, direction, sent_at, is_auto_reply")
       .gte("sent_at", lowerBoundIso)
       .order("sent_at", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, to);
     return { data: data as MessageScanRow[] | null, error };
   });
@@ -220,6 +222,7 @@ async function getRoute(req: Request) {
         .select("thread_id, performed_at")
         .eq("action", "close")
         .order("performed_at", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, to);
       return {
         data: data as { thread_id: string; performed_at: string }[] | null,

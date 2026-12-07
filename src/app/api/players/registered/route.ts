@@ -132,6 +132,7 @@ export async function GET(req: Request) {
     if (cityName) q = q.eq("preferable_city_name", cityName);
     const { data, count, error } = await q
       .order(col, { ascending: dir === "asc" })
+      .order("id", { ascending: true })   // ties on the chosen column must not move between pages
       .range(from, from + size - 1);
     if (error) throw new Error(error.message);
     const rows = (data ?? []) as unknown as UserRow[];

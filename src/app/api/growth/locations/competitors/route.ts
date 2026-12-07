@@ -41,10 +41,10 @@ type VenueRow = {
 };
 type ListingRow = { id: number; venue_id: number; source: "plei" | "goodrec"; city_label: string; facility: string; source_url: string | null; confidence: string | null; notes: string | null };
 
-async function all<T>(sb: SupabaseClient, table: string, sel: string): Promise<T[]> {
+async function all<T>(sb: SupabaseClient, table: string, sel: string, order: string): Promise<T[]> {
   const out: T[] = [];
   for (let off = 0; ; off += 1000) {
-    const { data, error } = await sb.from(table).select(sel).order("id").range(off, off + 999);
+    const { data, error } = await sb.from(table).select(sel).order(order).range(off, off + 999);   // the table's unique key
     if (error) throw new Error(`${table}: ${error.message}`);
     out.push(...((data ?? []) as T[]));
     if ((data ?? []).length < 1000) break;
@@ -61,20 +61,20 @@ export async function GET(req: Request) {
    * the checkbox disabled and says why, rather than an empty map that reads as "no competitors". */
   let venues: VenueRow[], listings: ListingRow[];
   try {
-    venues = await all<VenueRow>(sb, "competitor_venues", "*");
-    listings = await all<ListingRow>(sb, "competitor_venue_listings", "*");
+    venues = await all<VenueRow>(sb, "competitor_venues", "*", "id");
+    listings = await all<ListingRow>(sb, "competitor_venue_listings", "*", "id");
   } catch (e) {
     return Response.json({ ready: false, reason: e instanceof Error ? e.message : String(e), venues: [], offMap: [], shared: [], canEdit: auth.isAdmin }, { headers: { "Cache-Control": "no-store" } });
   }
 
   try {
-    const captures = await all<{ id: number; source: string; city_label: string; window_start: string; window_end: string; captured_at: string }>(sb, "competitor_captures", "id,source,city_label,window_start,window_end,captured_at");
-    const supply = await all<Record<string, unknown>>(sb, "competitor_facility_supply", "*");
-    const finVenues = await all<{ id: number; venue_name: string; city: string }>(sb, "fin_venues", "id, venue_name, city");
+    const captures = await all<{ id: number; source: string; city_label: string; window_start: string; window_end: string; captured_at: string }>(sb, "competitor_captures", "id,source,city_label,window_start,window_end,captured_at", "id");
+    const supply = await all<Record<string, unknown>>(sb, "competitor_facility_supply", "*", "id");
+    const finVenues = await all<{ id: number; venue_name: string; city: string }>(sb, "fin_venues", "id, venue_name, city", "id");
     const links = await (async () => {
       const out: { mdapi_field_id: number; fin_venue_id: number }[] = [];
       for (let off = 0; ; off += 1000) {
-        const { data, error } = await sb.from("fin_venue_fields").select("mdapi_field_id, fin_venue_id").range(off, off + 999);
+        const { data, error } = await sb.from("fin_venue_fields").select("mdapi_field_id, fin_venue_id").order("mdapi_field_id").range(off, off + 999);
         if (error) throw new Error(`fin_venue_fields: ${error.message}`);
         out.push(...((data ?? []) as typeof out));
         if ((data ?? []).length < 1000) break;

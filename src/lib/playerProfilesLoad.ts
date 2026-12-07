@@ -39,7 +39,7 @@ type UserRow = {
   club_id: number | null; no_club: boolean | null; preferred_match_formats: string[] | null; synced_at: string | null;
 };
 
-async function all<T>(make: () => { range: (a: number, b: number) => PromiseLike<{ data: unknown; error: { message: string } | null }> }, what: string): Promise<T[]> {
+async function allRows<T>(make: () => { range: (a: number, b: number) => PromiseLike<{ data: unknown; error: { message: string } | null }> }, what: string): Promise<T[]> {
   const out: T[] = [];
   for (let f = 0; ; f += 1000) {
     const { data, error } = await make().range(f, f + 999);
@@ -85,17 +85,17 @@ export async function loadBase(sb: SupabaseClient, cities: readonly string[], ac
   Promise<Omit<ProfilesData, "ready" | "cardsReadAt">> {
   const cols = "id,first_name,last_name,email,preferable_city_normalized,is_fake_player,nation_code,club_id,no_club,preferred_match_formats,synced_at";
   const [users, unread] = await Promise.all([
-    all<UserRow>(() => sb.from("mdapi_users").select(cols)
+    allRows<UserRow>(() => sb.from("mdapi_users").select(cols)
       .in("preferable_city_normalized", [...cities]).not("preferred_match_formats", "is", null).order("id"), "mdapi_users"),
-    all<Pick<UserRow, "email" | "is_fake_player">>(() => sb.from("mdapi_users").select("email,is_fake_player")
+    allRows<Pick<UserRow, "email" | "is_fake_player">>(() => sb.from("mdapi_users").select("email,is_fake_player")
       .in("preferable_city_normalized", [...cities]).is("preferred_match_formats", null).order("id"), "mdapi_users unread"),
   ]);
 
   const [links, played, clubs] = await Promise.all([
-    all<{ account_id: number; person_id: number }>(() => sb.from("growth_person_link").select("account_id,person_id").order("account_id"), "growth_person_link"),
-    all<{ person_id: number; refreshed_at: string }>(() => sb.from("churn_player_field").select("person_id,refreshed_at")
+    allRows<{ account_id: number; person_id: number }>(() => sb.from("growth_person_link").select("account_id,person_id").order("account_id"), "growth_person_link"),
+    allRows<{ person_id: number; refreshed_at: string }>(() => sb.from("churn_player_field").select("person_id,refreshed_at")
       .gte("last_played", activeCutoff).order("person_id").order("venue_key"), "churn_player_field"),
-    all<{ id: number; name: string; short_name: string | null }>(() => sb.from("mdapi_clubs").select("id,name,short_name").order("id"), "mdapi_clubs"),
+    allRows<{ id: number; name: string; short_name: string | null }>(() => sb.from("mdapi_clubs").select("id,name,short_name").order("id"), "mdapi_clubs"),
   ]);
   const personOf = new Map(links.map((l) => [l.account_id, l.person_id]));
   const activePersons = new Set(played.map((r) => r.person_id));

@@ -50,23 +50,23 @@ export async function GET(req: Request) {
     const [geo, flat, dim, acqAll] = await Promise.all([
       !metaCovered ? none<GeoRow>() : selectAll<GeoRow>(() => sb.from("fin_meta_adset_market_daily")
         .select("spend_date, adset_id, market_raw, market_key, spend_cents, clicks")
-        .gte("spend_date", since).lte("spend_date", until).order("spend_date")),
+        .gte("spend_date", since).lte("spend_date", until).order("spend_date").order("ad_account_id").order("adset_id").order("market_raw")),
       !metaCovered ? none<FlatRow>() : selectAll<FlatRow>(() => sb.from("fin_meta_adset_daily")
         .select("spend_date, adset_id, spend_cents, installs, clicks, registrations")
-        .gte("spend_date", since).lte("spend_date", until).order("spend_date")),
+        .gte("spend_date", since).lte("spend_date", until).order("spend_date").order("ad_account_id").order("adset_id")),
       selectAll<DimRow>(() => sb.from("fin_meta_adset")
         /* optimization_goal IDENTIFIES A REGISTRATION-OPTIMIZED AD SET (with the date rule in
          * registrationRebuildStart); attribution_spec is shown in the expansion because the
          * Atlanta Android ad set carries three windows where its six neighbours carry one, so its
          * cost per registration sits on a looser basis and must not be read like theirs. */
         .select("adset_id, adset_name, campaign_name, market_key, market_raw, market_confidence, optimization_goal, attribution_spec")
-        .order("adset_id")),
+        .order("ad_account_id").order("adset_id")),
       /* THE PLAYER SIDE IS ALREADY ON AMERICA/CHICAGO (0185), which is the same wall clock as
        * Meta's America/Bogota from March to November and one hour off the rest of the year. On UTC
        * it would be five to six hours out, and 24.9% of signups fall on a different day. */
       selectAll<AcqRow>(() => sb.from("growth_acquisition_daily")
         .select("signup_date, declared_city_raw, registrations, became_players, played_within_7d, played_within_30d")
-        .gte("signup_date", requested).lte("signup_date", until).order("signup_date")),
+        .gte("signup_date", requested).lte("signup_date", until).order("signup_date").order("declared_city_raw")),
     ]);
 
     const acq = acqAll.filter((r) => r.signup_date >= since);

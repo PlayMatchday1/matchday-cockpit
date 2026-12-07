@@ -5,6 +5,7 @@
 
 import { supabase } from "@/lib/supabase";
 import { RATES_FOR_SQL, type RollupRow } from "@/lib/revenueTxn";
+import { pagedRpc } from "@/lib/pagedRpc";
 import { countActiveMembers } from "@/lib/membershipStats";
 
 const SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -71,12 +72,13 @@ async function pageAll<T>(build: (from: number, to: number) => PromiseLike<{ dat
 async function fetchRevenueGross(now = new Date()): Promise<number | null> {
   const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(now);
   const from = `${ymd.slice(0, 7)}-01`;
-  const { data, error } = await supabase.rpc("fin_txn_sums", {
+  let data: RollupRow[];
+  try { data = await pagedRpc<RollupRow>(supabase, "fin_txn_sums", {
     p_from: from, p_to: ymd, p_grain: "month", p_by_venue: false, p_venue_id: null, ...RATES_FOR_SQL,
-  }).range(0, 999);
-  if (error) return null;
+  }); }
+  catch { return null; }
   let cents = 0;
-  for (const r of (data ?? []) as RollupRow[]) if (!r.excluded && (r.kind === "charge" || r.kind === "manual")) cents += r.gross_cents;
+  for (const r of data) if (!r.excluded && (r.kind === "charge" || r.kind === "manual")) cents += r.gross_cents;
   return cents / 100;
 }
 
@@ -156,7 +158,7 @@ async function fetchActiveFields(): Promise<{ mapped: number; unmapped: number }
           .range(from, to),
       ),
       pageAll<{ mdapi_field_id: number | null }>((from, to) =>
-        supabase.from("fin_venue_fields").select("mdapi_field_id").range(from, to),
+        supabase.from("fin_venue_fields").select("mdapi_field_id").order("mdapi_field_id").range(from, to),
       ),
     ]);
     const linked = new Set<number>();

@@ -23,6 +23,7 @@ import { makeServerClient } from "@/lib/supabaseServer";
 import { fetchLegacyMatchRegistrations, loadMembershipWindowsByUserId } from "@/lib/mdapiMatchesRead";
 import { classify, CHURN_DAYS, type SpotRow, type MonthKey, monthsFrom, buildMemberShare, MONTHS_SHORT } from "@/lib/membershipModel";
 import { selectAll } from "@/lib/supabasePagination";
+import { pagedRpc } from "@/lib/pagedRpc";
 import { RATES_FOR_SQL, taxCentsOf, type RollupRow } from "@/lib/revenueTxn";
 
 export const runtime = "nodejs";
@@ -112,15 +113,9 @@ export async function GET(req: Request) {
      * fin_txn_sums rows the Finance page sums, with the same rates. October 2026: membership
      * $17,223.01 gross became $16,390.33 net; total $94,369.34 became $87,043.26. Month and city
      * keep the shapes the page already uses (the month label, the display city). */
-    const rev: RollupRow[] = [];
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await sb.rpc("fin_txn_sums", {
+    const rev = await pagedRpc<RollupRow>(sb, "fin_txn_sums", {
         p_from: "2020-01-01", p_to: new Date().toISOString().slice(0, 10), p_grain: "month", p_by_venue: false, p_venue_id: null, ...RATES_FOR_SQL,
-      }).range(from, from + 999);
-      if (error) throw new Error(`fin_txn_sums read failed: ${error.message}`);
-      rev.push(...((data ?? []) as RollupRow[]));
-      if ((data ?? []).length < 1000) break;
-    }
+      });
     const MONEY = new Set(["charge", "refund", "failed", "dispute", "manual"]);
     const revByMonth = new Map<string, number>();
     const shareRevByMonth = new Map<string, { membership: number; total: number }>();
