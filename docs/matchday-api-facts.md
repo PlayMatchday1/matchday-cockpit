@@ -2849,6 +2849,22 @@ No `fin_venues` row (San Antonio holds only `Soccer Central`, `Soccer Central To
 and zero `fin_schedule` rows matching `/braunfels/i` anywhere in the table. A field marked locked
 that Finance has never heard of. Not a data-model defect — an operational gap for Ryan.
 
+**SUPERSEDED (2026-12-07).** Finance has the venue: `fin_venues` id 64, San Antonio, created
+2026-08-24, linked to field 1618 "Zipp Family Sports Park" (`fin_venue_fields`, not excluded). It
+was named `New Braunfels`; Ryan had it renamed to `Zipp Family Sports Park (New Braunfels)` on
+2026-12-07 by direct update (not in the Finance Change Log): `fin_venues.venue_name` 1 row,
+`schedule_master.venue` 36 rows (all carry `mdapi_field_id` 1618, so they resolve by field id, not
+by name), `churn_player_field.venue_label` 160 rows (rebuilt nightly from the venue name anyway),
+and the field pipeline card `kanban_cards` 827c4da8 (`venue_id` 64). Read back after the write: 0
+rows left with the old name in each. `neighborhood` stays `New Braunfels`. Evidence for "one Zipp
+field": `mdapi_matches` (synced 2026-12-07 18:43 UTC) has no other `field_title` matching
+zipp/braunfels and no other `field_address` in New Braunfels.
+
+**Fields with matches and no venue link (same read, 12,381 matches).** Only two have 2026 matches:
+Warsaw 1684 "Hala Piłkarska Bemowo" (46 ran, 1 cancelled) and 2146 "Centrum Futbolu Warszawianka"
+(6 ran). Ryan, 2026-12-07: leave them unlinked; Warsaw is the licensee and its field costs are not
+ours. 28 older unlinked fields last played in 2025 or earlier and stay as they are.
+
 ## AUSTIN IS THE DEGENERATE CITY — a fixture that is Austin cannot see a name bug (2026-08-23)
 
 **`cityScope`'s platform label and `cityMap`'s cockpit name are the same string in Austin, and only

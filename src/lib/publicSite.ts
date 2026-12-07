@@ -306,7 +306,7 @@ export function buildSitePayload(inp: BuildInput): SitePayload {
       const future = ms.filter((m) => Date.parse(m.start_date_utc) > nowMs);
       const status: SiteField["status"] = kicked.length > 0 ? "live" : "upcoming";
       /* THE PUBLIC NAME. One field record: the app's own title, which is what a player sees ("The Hattrick L.",
-       * "Zipp Family Sports Park"); fin_venues names are internal ("Hattrick", "New Braunfels", "KISC (Katy Intl)").
+       * "Zipp Family Sports Park"); fin_venues names are internal ("Hattrick", "KISC (Katy Intl)").
        * Several records: the venue name, because the records are product listings ("Tourney at Soccer Central",
        * "NEMP Discounted") and none of them names the place. */
       const ids = u.fields.map((f) => f.id).sort((a, b) => a - b);
