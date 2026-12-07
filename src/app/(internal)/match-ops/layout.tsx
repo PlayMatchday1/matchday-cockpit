@@ -33,7 +33,12 @@ import NotForRole from "@/components/NotForRole";
  * manager's chats grant (crmAuth). Any other /match-ops page draws NotForRole instead of an empty
  * shell over refused reads. A courtesy: the server refuses those pages' routes regardless. */
 const CM_PAGE_PREFIXES = ["/match-ops/gameday", "/match-ops/master-schedule", "/match-ops/slate-review",
-  "/match-ops/lapsed-spots", "/match-ops/match-promotion", "/match-ops/match-chats", "/match-ops/player-chats"];
+  "/match-ops/lapsed-spots", "/match-ops/match-promotion", "/match-ops/match-chats", "/match-ops/player-chats",
+  /* THE MATCH EDITOR AND THE MATCH PANEL PAGE (2026-12-07). Master Schedule's create, copy and edit
+   * all navigate to /match-ops/matches/..., and chat and change-log links open /match-ops/match-panel/...
+   * Their routes are on CITY_MANAGER_MATCH_ROUTES and serve a city manager, but the list above left
+   * the pages out, so a manager who clicked through from Master Schedule got NotForRole. */
+  "/match-ops/matches", "/match-ops/match-panel"];
 function cityManagerMayOpen(pathname: string): boolean {
   if (pathname === "/match-ops" || pathname === "/match-ops/") return true;
   return CM_PAGE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
