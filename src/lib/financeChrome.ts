@@ -15,6 +15,8 @@
 // (FinancePageBar), with their own City (and, on Cost, Field) selects (Ryan).
 // Staff Credits joined on 2026-10-21: it has its own From / To range, so the shell's period bar would
 // be a control that does nothing there. Credits (which absorbed it, 2026-11-10) has months of its own.
-export const OWN_HEADER_SECTIONS: ReadonlySet<string> = new Set(["/admin/finance/opex", "/admin/finance/ledger/expenses", "/admin/finance/revenue", "/admin/finance/cost", "/admin/finance/cities", "/admin/finance/staff-credits", "/admin/finance/credits"]);
+// Change Log joined on 2026-12-07: it has its own From / To dates (the last 30 days by default) and
+// never read the period bar, so the bar there was a control that did nothing (Ryan).
+export const OWN_HEADER_SECTIONS: ReadonlySet<string> = new Set(["/admin/finance/change-log", "/admin/finance/opex", "/admin/finance/ledger/expenses", "/admin/finance/revenue", "/admin/finance/cost", "/admin/finance/cities", "/admin/finance/staff-credits", "/admin/finance/credits"]);
 
 export const drawsOwnHeader = (pathname: string): boolean => OWN_HEADER_SECTIONS.has(pathname);

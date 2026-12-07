@@ -8,11 +8,7 @@ import RevenueRowEditor, {
   type RevenueDraft,
 } from "@/components/RevenueRowEditor";
 import { logChange } from "@/lib/financeAudit";
-import { useFinanceQuarter } from "@/lib/financeQuarter";
-import {
-  getCurrentMonthInQuarter,
-  type Q2Month,
-} from "@/lib/financeStats";
+import { useFinancePeriod } from "@/lib/financePeriodContext";
 import { supabase } from "@/lib/supabase";
 import { selectAll } from "@/lib/supabasePagination";
 import { useAuth } from "@/lib/useAuth";
@@ -26,7 +22,6 @@ import {
 type SortKey = "date" | "city" | "source" | "type" | "gross" | "fees" | "net";
 type SortDir = "asc" | "desc";
 
-type MonthFilter = Q2Month | "ALL" | "RANGE";
 
 const ALL = "All";
 // THE DEFAULT VIEW. This table is for inspecting and adding revenue that is NOT automatic —
@@ -78,15 +73,10 @@ const shownCity = (c: string) => (c === "Deleted Account Revenue" ? "Unassigned"
 export default function RevenueAdminView() {
   const { data, loading } = useFinanceData();
   const { appUser } = useAuth();
-  const quarter = useFinanceQuarter();
-
-  const [monthFilter, setMonthFilter] = useState<MonthFilter>(
-    () =>
-      getCurrentMonthInQuarter(quarter, new Date()) ??
-      quarter.months[quarter.months.length - 1].key,
-  );
-  const [rangeFrom, setRangeFrom] = useState("");
-  const [rangeTo, setRangeTo] = useState("");
+  /* THE PERIOD BAR IS THE ONLY DATE CONTROL (Ryan, 2026-12-07). The Month dropdown this page had
+   * (All months / a month of the quarter / Custom range) kept its own state and did not follow the
+   * bar. The rows listed are the bar's period: a month, a quarter or a year. */
+  const { period } = useFinancePeriod();
   const [cityFilter, setCityFilter] = useState<string>(ALL);
   const [sourceFilter, setSourceFilter] = useState<string>(NON_STRIPE);
 
@@ -140,20 +130,13 @@ export default function RevenueAdminView() {
 
   const filtered = useMemo(() => {
     let rows = allRows.slice();
-    if (monthFilter === "RANGE") {
-      if (rangeFrom) rows = rows.filter((r) => r.date && r.date >= rangeFrom);
-      if (rangeTo) rows = rows.filter((r) => r.date && r.date <= rangeTo);
-    } else if (monthFilter !== "ALL") {
-      rows = rows.filter((r) => r.month === monthFilter);
-    } else {
-      const monthSet = new Set(quarter.months.map((m) => m.key));
-      rows = rows.filter((r) => monthSet.has(r.month));
-    }
+    const monthSet = new Set<string>(period.months);
+    rows = rows.filter((r) => monthSet.has(r.month));
     if (cityFilter !== ALL) rows = rows.filter((r) => r.city === cityFilter);
     if (sourceFilter === NON_STRIPE) rows = rows.filter((r) => r.source !== STRIPE);
     else if (sourceFilter !== ALL) rows = rows.filter((r) => r.source === sourceFilter);
     return rows;
-  }, [allRows, monthFilter, rangeFrom, rangeTo, cityFilter, sourceFilter, quarter]);
+  }, [allRows, period, cityFilter, sourceFilter]);
 
   const sorted = useMemo(() => {
     const rows = filtered.slice();
@@ -315,43 +298,6 @@ export default function RevenueAdminView() {
       </div>
 
       <div className="mb-5 flex flex-wrap items-end gap-3 rounded-2xl border-[1.5px] border-cream-line bg-white p-4 shadow-md shadow-deep-green/10">
-        <Filter label="Month">
-          <select
-            value={monthFilter}
-            onChange={(e) => setMonthFilter(e.target.value as MonthFilter)}
-            className="rounded-md border border-cream-line bg-cream-soft px-3 py-1.5 text-sm font-bold text-deep-green focus:border-deep-green focus:outline-none"
-          >
-            <option value="ALL">All months</option>
-            {quarter.months.map((m) => (
-              <option key={m.key} value={m.key}>
-                {m.key}
-              </option>
-            ))}
-            <option value="RANGE">Custom range</option>
-          </select>
-        </Filter>
-
-        {monthFilter === "RANGE" && (
-          <>
-            <Filter label="From">
-              <input
-                type="date"
-                value={rangeFrom}
-                onChange={(e) => setRangeFrom(e.target.value)}
-                className="rounded-md border border-cream-line bg-cream-soft px-3 py-1.5 text-sm text-deep-green focus:border-deep-green focus:outline-none"
-              />
-            </Filter>
-            <Filter label="To">
-              <input
-                type="date"
-                value={rangeTo}
-                onChange={(e) => setRangeTo(e.target.value)}
-                className="rounded-md border border-cream-line bg-cream-soft px-3 py-1.5 text-sm text-deep-green focus:border-deep-green focus:outline-none"
-              />
-            </Filter>
-          </>
-        )}
-
         <Filter label="City">
           <select
             value={cityFilter}

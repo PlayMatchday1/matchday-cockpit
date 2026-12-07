@@ -7,7 +7,6 @@ import AddVenueDialog, { type AddVenueDraft } from "@/components/AddVenueDialog"
 import { insertFinVenue } from "@/lib/venueCreate";
 import { logChange } from "@/lib/financeAudit";
 import {
-  buildFieldCostRows,
   capacitySplitOf,
   fieldCostMatchLines,
   fieldCostSplit,
@@ -25,7 +24,16 @@ import {
 import { hasKickedOff } from "@/lib/fieldEconomics";
 import { fieldCostTotals, inactiveFieldCostKeys } from "@/lib/fieldCostActivity";
 import { isSoccerCentralTwoPitch } from "@/lib/soccerCentralTwoPitch";
-import { useFinanceQuarter } from "@/lib/financeQuarter";
+import { useFinancePeriod } from "@/lib/financePeriodContext";
+import { useFinancePeriodData } from "@/lib/useFinancePeriodData";
+import { periodFor } from "@/lib/financePeriod";
+import {
+  buildFieldCostPeriodRows,
+  monthKeyParts,
+  paysOnPeriodText,
+  periodShortLabel,
+  type FieldCostPeriodRow,
+} from "@/lib/fieldCostPeriod";
 import {
   ALL_DAYS,
   DAY_CHIP,
@@ -41,17 +49,13 @@ import {
   type DayRate,
   type PaySchedule,
 } from "@/lib/venuePay";
-import {
-  getCurrentMonthInQuarter,
-  type Q2Month,
-} from "@/lib/financeStats";
+import type { Q2Month } from "@/lib/financeStats";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/useAuth";
 import {
   patchOverrideOptimistic,
   patchVenueOptimistic,
   refetchFinanceData,
-  useFinanceData,
   type FinanceData,
   type FinMasterSchedule,
   type FinVenue,
@@ -111,23 +115,19 @@ function fmtMoney(n: number, signZero = false): string {
 }
 
 export default function FieldCostsView() {
-  const { data, loading } = useFinanceData();
+  /* THE PERIOD BAR IS THE ONLY DATE CONTROL (Ryan, 2026-12-07). This page had a Month dropdown of
+   * its own, holding its own state: it only followed the bar when the bar left the quarter, so the
+   * bar on November and the table on December was the ordinary case. There is no month state here
+   * now. A month renders the editable page; a quarter or a year renders the same month rows added
+   * up per venue (lib/fieldCostPeriod), read-only, with each month one click away. */
+  const { period, now: periodNow, setPeriod } = useFinancePeriod();
+  const { data, loading } = useFinancePeriodData(period);
   const { appUser } = useAuth();
-  const quarter = useFinanceQuarter();
-
-  const [month, setMonth] = useState<Q2Month>(
-    () =>
-      getCurrentMonthInQuarter(quarter, new Date()) ??
-      quarter.months[quarter.months.length - 1].key,
-  );
-  useEffect(() => {
-    if (!quarter.months.some((m) => m.key === month)) {
-      setMonth(
-        getCurrentMonthInQuarter(quarter, new Date()) ??
-          quarter.months[quarter.months.length - 1].key,
-      );
-    }
-  }, [quarter, month]);
+  const months = period.months;
+  const multi = period.grain !== "month";
+  // The one month of a Month period. In a quarter or a year nothing below writes with it.
+  const month: Q2Month = months[months.length - 1] ?? "";
+  const short = periodShortLabel(period);
   const [cityFilter, setCityFilter] = useState<string>(ALL);
   const [billingFilter, setBillingFilter] = useState<BillingFilter>("ALL");
 
@@ -390,10 +390,11 @@ export default function FieldCostsView() {
     }
   }
 
-  const allRows: FieldCostRow[] = useMemo(() => {
-    if (!data) return [];
-    return buildFieldCostRows(data, month);
-  }, [data, month]);
+  // One entry per venue, holding its row for every month of the period. A Month period has one.
+  const periodRows: FieldCostPeriodRow[] = useMemo(
+    () => (data ? buildFieldCostPeriodRows(data, months) : []),
+    [data, months],
+  );
 
   /* ── SLOT COUNT: THE DISPLAYED MATCH COUNT, AND NOTHING ELSE ─────────────────────────────────
    * Slate Review counts a Soccer Central two-pitch match as 2 — it occupies both 9v9 pitches, so
@@ -409,14 +410,17 @@ export default function FieldCostsView() {
    * formula line renders `autoFormula`, which financeCosts builds per leg from each leg's own
    * charged count. The number this map produces is read by ONE cell. */
   const slotCountByVenue = useMemo(() => {
-    const m = new Map<number, { extra: number; twoPitch: number }>();
+    // Keyed venue|month, so a quarter's row and each month under it count from the same map.
+    const m = new Map<string, { extra: number; twoPitch: number }>();
     if (!data) return m;
+    const inPeriod = new Set<string>(months);
     const add = (s: { venue_id: number | null; mdapi_field_id: number | null; max_spots: number; month: string }) => {
-      if (s.month !== month || s.venue_id == null) return;
+      if (!inPeriod.has(s.month) || s.venue_id == null) return;
       if (!isSoccerCentralTwoPitch(s.mdapi_field_id, s.max_spots)) return;
-      const e = m.get(s.venue_id) ?? { extra: 0, twoPitch: 0 };
+      const k = `${s.venue_id}|${s.month}`;
+      const e = m.get(k) ?? { extra: 0, twoPitch: 0 };
       e.extra += 1; e.twoPitch += 1;      // one EXTRA unit each: 1 charged, 2 counted
-      m.set(s.venue_id, e);
+      m.set(k, e);
     };
     for (const s of data.masterSchedule) add(s);
     for (const s of data.cancelledSchedule) {
@@ -424,42 +428,59 @@ export default function FieldCostsView() {
       if (v?.charge_on_cancel) add(s);    // counted exactly where it is charged
     }
     return m;
-  }, [data, month]);
+  }, [data, months]);
 
   /* Both legs of a combined group land on the same displayed row, so the extras are summed across
    * every leg the row covers rather than looked up on the primary alone. */
-  const slotExtraFor = (row: FieldCostRow): { extra: number; twoPitch: number } =>
-    (row.legs ?? []).reduce((acc, l) => {
-      const e = slotCountByVenue.get(l.venueId);
-      return e ? { extra: acc.extra + e.extra, twoPitch: acc.twoPitch + e.twoPitch } : acc;
-    }, { extra: 0, twoPitch: 0 });
+  const slotExtraFor = (row: FieldCostRow, forMonths: readonly Q2Month[]): { extra: number; twoPitch: number } => {
+    const acc = { extra: 0, twoPitch: 0 };
+    for (const l of row.legs ?? []) {
+      for (const mo of forMonths) {
+        const e = slotCountByVenue.get(`${l.venueId}|${mo}`);
+        if (e) { acc.extra += e.extra; acc.twoPitch += e.twoPitch; }
+      }
+    }
+    return acc;
+  };
 
   const cityOptions = useMemo(() => {
     const set = new Set<string>();
-    for (const r of allRows) set.add(r.city);
+    for (const p of periodRows) set.add(p.row.city);
     return [ALL, ...[...set].sort()];
-  }, [allRows]);
+  }, [periodRows]);
 
-  const filtered = useMemo(() => {
-    let rows = allRows.slice();
-    if (cityFilter !== ALL) rows = rows.filter((r) => r.city === cityFilter);
-    if (billingFilter !== "ALL") rows = rows.filter((r) => modelOf(r) === billingFilter);
-    return rows.sort((a, b) => a.displayName.localeCompare(b.displayName));
-  }, [allRows, cityFilter, billingFilter]);
+  const filteredP = useMemo(() => {
+    let rows = periodRows.slice();
+    if (cityFilter !== ALL) rows = rows.filter((p) => p.row.city === cityFilter);
+    if (billingFilter !== "ALL") rows = rows.filter((p) => modelOf(p.row) === billingFilter);
+    return rows.sort((a, b) => a.row.displayName.localeCompare(b.row.displayName));
+  }, [periodRows, cityFilter, billingFilter]);
+  // Every month row behind the venues the filters keep: what the totals sum.
+  const allMonthRows = useMemo(() => periodRows.flatMap((p) => p.byMonth.map((b) => b.row)), [periodRows]);
+  const filteredMonthRows = useMemo(() => filteredP.flatMap((p) => p.byMonth.map((b) => b.row)), [filteredP]);
 
-  /* INACTIVE VENUES ARE HIDDEN BY DEFAULT — display only. `filtered` is still every row the filters
+  /* INACTIVE VENUES ARE HIDDEN BY DEFAULT — display only. `filteredP` is still every row the filters
    * keep and every total below sums it, so a hidden row can never move a figure (it has no matches
    * and $0 by definition; scripts/field-cost-activity-test.ts). The toggle is not persisted. */
   const [showInactive, setShowInactive] = useState(false);
-  const inactiveKeys = useMemo(
-    () => (data ? inactiveFieldCostKeys(data, filtered, month, new Date(nowMs)) : new Set<string>()),
-    [data, filtered, month, nowMs],
-  );
+  /* Over a quarter or a year a venue is inactive only when it is inactive in EVERY month of it: the
+   * month rule (lib/fieldCostActivity) is asked once per month and the answers are intersected. */
+  const inactiveKeys = useMemo(() => {
+    let out: Set<string> | null = null;
+    if (!data) return new Set<string>();
+    for (const mo of months) {
+      const rowsOfMonth = filteredP.flatMap((p) => p.byMonth.filter((b) => b.month === mo).map((b) => b.row));
+      const idle = inactiveFieldCostKeys(data, rowsOfMonth, mo, new Date(nowMs));
+      if (out == null) out = idle;
+      else for (const k of [...out]) if (!idle.has(k)) out.delete(k);
+    }
+    return out ?? new Set<string>();
+  }, [data, filteredP, months, nowMs]);
   const shown = useMemo(
-    () => (showInactive ? filtered : filtered.filter((r) => !inactiveKeys.has(r.key))),
-    [filtered, inactiveKeys, showInactive],
+    () => (showInactive ? filteredP : filteredP.filter((p) => !inactiveKeys.has(p.key))),
+    [filteredP, inactiveKeys, showInactive],
   );
-  const totals = fieldCostTotals(filtered);
+  const totals = fieldCostTotals(filteredMonthRows);
 
   // Reconciliation: fieldCostsFor is now the canonical Cash Flow line, so
   // its sum always matches the per-row total here by construction. We
@@ -468,16 +489,18 @@ export default function FieldCostsView() {
   // the same place Cash Flow renders.
   const recon = useMemo(() => {
     if (!data) return null;
-    const fieldTotal = allRows.reduce((s, r) => s + r.amount, 0);
-    const cashFlowTotal = fieldCostsFor(data, month);
-    const filteredTotal = filtered.reduce((s, r) => s + r.amount, 0);
-    const perMatch = perMatchTotalFor(data, month);
-    const overrideInfo = totalOverrideAmountFor(data, month);
-    const overrideRaw = overrideOnlyTotalFor(data, month);
+    // Each figure is the month figure summed over the period's months; one month is one term.
+    const over = (f: (mo: Q2Month) => number) => months.reduce((s, mo) => s + f(mo), 0);
+    const fieldTotal = allMonthRows.reduce((s, r) => s + r.amount, 0);
+    const cashFlowTotal = over((mo) => fieldCostsFor(data, mo));
+    const filteredTotal = filteredMonthRows.reduce((s, r) => s + r.amount, 0);
+    const perMatch = over((mo) => perMatchTotalFor(data, mo));
+    const overrideInfo = { venueCount: over((mo) => totalOverrideAmountFor(data, mo).venueCount) };
+    const overrideRaw = over((mo) => overrideOnlyTotalFor(data, mo));
     const perMatchVenueCount = data.venues.filter(
       (v) => v.billing_type === "per_match",
     ).length;
-    const totalMatchCount = allRows.reduce((s, r) => s + r.matchCount, 0);
+    const totalMatchCount = allMonthRows.reduce((s, r) => s + r.matchCount, 0);
     return {
       fieldTotal,
       cashFlowTotal,
@@ -489,7 +512,7 @@ export default function FieldCostsView() {
       perMatchVenueCount,
       totalMatchCount,
     };
-  }, [allRows, filtered, data, month]);
+  }, [allMonthRows, filteredMonthRows, data, months]);
 
   async function handleSubmitAddVenue(draft: AddVenueDraft) {
     const email = appUser?.email;
@@ -601,19 +624,6 @@ export default function FieldCostsView() {
       </div>
 
       <div className="mb-5 flex flex-wrap items-end gap-3 rounded-2xl border-[1.5px] border-cream-line bg-white p-4 shadow-md shadow-deep-green/10">
-        <Filter label="Month">
-          <select
-            value={month}
-            onChange={(e) => setMonth(e.target.value as Q2Month)}
-            className="rounded-md border border-cream-line bg-cream-soft px-3 py-1.5 text-sm font-bold text-deep-green focus:border-deep-green focus:outline-none"
-          >
-            {quarter.months.map((m) => (
-              <option key={m.key} value={m.key}>
-                {m.key}
-              </option>
-            ))}
-          </select>
-        </Filter>
         <Filter label="City">
           <select
             value={cityFilter}
@@ -638,7 +648,7 @@ export default function FieldCostsView() {
             <option value="share">Profit share</option>
           </select>
         </Filter>
-        <label className="mb-1.5 flex cursor-pointer items-center gap-2 self-end text-sm font-bold text-deep-green/75" title="Venues with no matches, no cost, nothing set by hand and no payment leaving this month">
+        <label className="mb-1.5 flex cursor-pointer items-center gap-2 self-end text-sm font-bold text-deep-green/75" title={`Venues with no matches, no cost, nothing set by hand and no payment leaving in ${period.label}`}>
           <input
             type="checkbox"
             data-testid="show-inactive"
@@ -689,7 +699,7 @@ export default function FieldCostsView() {
         <div className="mb-4 rounded-md border border-coral/40 bg-coral-soft/40 px-4 py-3 text-sm text-coral">
           <strong>⚠️ Field Costs total ({fmtMoney(recon.fieldTotal, true)})</strong>{" "}
           doesn't match Monthly Cash Flow venue costs (
-          {fmtMoney(recon.cashFlowTotal, true)}) for {month}. Difference:{" "}
+          {fmtMoney(recon.cashFlowTotal, true)}) for {period.label}. Difference:{" "}
           {fmtMoney(recon.diff, true)}. Investigate before publishing reports.
         </div>
       )}
@@ -702,8 +712,8 @@ export default function FieldCostsView() {
               <tr>
                 <th>Venue</th>
                 <th>Billing</th>
-                <th className="r">{`${monthShort(month)} matches`}</th>
-                <th className="r">{`${monthShort(month)} cost`}</th>
+                <th className="r" data-testid="col-matches">{`${short} matches`}</th>
+                <th className="r" data-testid="col-cost">{`${short} cost`}</th>
                 <th>
                   Pays on{" "}
                   <small style={{ textTransform: "none", letterSpacing: 0, fontWeight: 500 }}>when the money leaves</small>
@@ -712,31 +722,63 @@ export default function FieldCostsView() {
               </tr>
             </thead>
             <tbody>
-              {loading && filtered.length === 0 ? (
+              {loading && filteredP.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="text-center text-sm text-deep-green/55">Loading field costs…</td>
                 </tr>
               ) : shown.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="text-center text-sm text-deep-green/55">
-                    {filtered.length === 0
+                    {filteredP.length === 0
                       ? "No venues match these filters."
-                      : `Every venue here is inactive this month (${filtered.length}). Tick “Show inactive” to see them.`}
+                      : `Every venue here is inactive in ${period.label} (${filteredP.length}). Tick “Show inactive” to see them.`}
                   </td>
                 </tr>
               ) : (
-                shown.map((row, i) => {
+                shown.map((pr, i) => {
+                  const row = pr.row;
                   const expanded = expandedKey === row.key;
                   const venue = venueById.get(row.primaryVenueId) ?? null;
-                  const md = data ? matchDaysOf(data, row, month) : [];
                   const cap = data ? capacitySplitOf(data, row) : null;
+                  if (multi) {
+                    return (
+                      <Fragment key={row.key}>
+                        <FieldCostPeriodTableRow
+                          index={i}
+                          pr={pr}
+                          venue={venue}
+                          slotExtra={slotExtraFor(row, months)}
+                          expanded={expanded}
+                          onToggle={() => setExpandedKey(expanded ? null : row.key)}
+                          inactive={inactiveKeys.has(row.key)}
+                          cap={cap}
+                          label={short}
+                          longLabel={period.label}
+                        />
+                        {expanded && (
+                          <FieldCostPeriodPanel
+                            index={i}
+                            pr={pr}
+                            venue={venue}
+                            longLabel={period.label}
+                            extraFor={(mo) => slotExtraFor(row, [mo]).extra}
+                            onOpenMonth={(mo) => {
+                              const mp = monthKeyParts(mo);
+                              if (mp) setPeriod(periodFor("month", new Date(mp.year, mp.month0, 1), periodNow));
+                            }}
+                          />
+                        )}
+                      </Fragment>
+                    );
+                  }
+                  const md = pr.byMonth[0]?.matchDays ?? [];
                   return (
                     <Fragment key={row.key}>
                       <FieldCostTableRow
                         index={i}
                         row={row}
                         venue={venue}
-                        slotExtra={slotExtraFor(row)}
+                        slotExtra={slotExtraFor(row, [month])}
                         expanded={expanded}
                         highlight={lastAdded?.venueId === row.primaryVenueId}
                         onToggle={() => setExpandedKey(expanded ? null : row.key)}
@@ -771,7 +813,7 @@ export default function FieldCostsView() {
             </tbody>
             <tfoot>
               <tr>
-                <td>{monthFull(month)}</td>
+                <td data-testid="total-label">{multi ? period.label : monthFull(month)}</td>
                 <td />
                 {/* EVERY ROW THE FILTERS KEEP, hidden inactive ones included (they add 0 and $0), so the
                     footer reads the same with "Show inactive" on or off. Same sum as the headline. */}
@@ -791,14 +833,14 @@ export default function FieldCostsView() {
                 <span className="font-mono font-bold tabular-nums text-deep-green">
                   {fmtMoney(recon.filteredTotal, true)}
                 </span>
-                {filtered.length !== allRows.length && (
+                {filteredP.length !== periodRows.length && (
                   <span className="ml-2 text-[10px] text-deep-green/55">
-                    · Month total: {fmtMoney(recon.fieldTotal, true)}
+                    · {multi ? `${short} total` : "Month total"}: {fmtMoney(recon.fieldTotal, true)}
                   </span>
                 )}
               </div>
               <div className="text-[10px]">
-                Cash Flow Field Costs ({month}):{" "}
+                Cash Flow Field Costs ({multi ? period.label : month}):{" "}
                 <span className="font-mono">
                   {fmtMoney(recon.cashFlowTotal, true)}
                 </span>
@@ -821,12 +863,12 @@ export default function FieldCostsView() {
               </li>
               <li className="flex items-baseline gap-2">
                 <span className="text-deep-green/55">•</span>
-                <span>Hand-entered month values ({month}):</span>
+                <span>Hand-entered month values ({multi ? period.label : month}):</span>
                 <span className="font-mono font-bold tabular-nums text-deep-green">
                   {fmtMoney(recon.overrideRaw, true)}
                 </span>
                 <span className="text-deep-green/55">
-                  ({recon.overrideInfo.venueCount} venues)
+                  ({recon.overrideInfo.venueCount} {multi ? "venue months" : "venues"})
                 </span>
               </li>
             </ul>
@@ -946,10 +988,147 @@ function calcText(row: FieldCostRow): string {
   return row.autoFormula.replace(/(\d+) (?:matches|match|reservations|reservation) × /g, "$1 × ");
 }
 
-/** The days of the cost month that carry a match, with each one's cost — for the calendar's
- *  underline and for "each match" cash. Charged cancellations count; they are paid. */
-function matchDaysOf(data: FinanceData, row: FieldCostRow, month: Q2Month): { d: number; amount: number }[] {
-  return fieldCostMatchLines(data, row, month).map((it) => ({ d: Number(it.date.slice(8, 10)), amount: it.rate }));
+/* ── A QUARTER OR A YEAR: THE SAME MONTHS, ADDED UP ────────────────────────────────────────────
+ * Read-only. Every figure is a sum of the month rows the Month view shows (lib/fieldCostPeriod).
+ * The rate, the pay schedule and a month's hand-set amount belong to a venue or to ONE month, so
+ * they are edited in Month view; the panel lists the months and opens the one you click. */
+function FieldCostPeriodTableRow({
+  index, pr, venue, slotExtra, expanded, onToggle, inactive, cap, label, longLabel,
+}: {
+  index: number;
+  pr: FieldCostPeriodRow;
+  venue: FinVenue | null;
+  slotExtra: { extra: number; twoPitch: number };
+  expanded: boolean;
+  onToggle: () => void;
+  inactive: boolean;
+  cap: CapacityPart[] | null;
+  /** "Q4" or "2026". */
+  label: string;
+  /** "Q4 2026" or "2026". */
+  longLabel: string;
+}) {
+  const row = pr.row;
+  const model = modelOf(row);
+  const when = paysOnPeriodText(venue?.pay_schedule ?? null, pr.byMonth, label);
+  const shownMatches = pr.matchCount + slotExtra.extra;
+  return (
+    <tr
+      className={`row${inactive ? " inactive" : ""}`}
+      data-testid={`row-${index}`}
+      data-inactive={inactive || undefined}
+      aria-expanded={expanded}
+      onClick={onToggle}
+    >
+      <td className="v">
+        <b>{row.displayName}</b>
+        <span>{row.city}{inactive ? ` · inactive in ${longLabel}` : ""}</span>
+      </td>
+      <td>
+        <span className={`tag${model === "share" ? " share" : ""}`} data-testid={`tag-${index}`}>
+          {model === "share"
+            ? "Profit share"
+            : cap
+              ? cap.map((c) => `${money0(c.rate ?? 0)} ${c.label.toLowerCase()}`).join(" · ")
+              : `Per match · ${rateLabel(venue?.rate_days ?? null, venue?.per_match_rate ?? 0)}`}
+        </span>
+      </td>
+      <td className="r">
+        {shownMatches}
+        {slotExtra.twoPitch > 0 && (
+          <small
+            data-testid="fc-two-pitch-period"
+            className="block text-[10.5px] text-deep-green/50"
+            title={`${slotExtra.twoPitch} match${slotExtra.twoPitch === 1 ? "" : "es"} occupied both 9v9 pitches and counts as two. Cost is unaffected.`}
+          >
+            {pr.matchCount - slotExtra.twoPitch}+{slotExtra.twoPitch}×2
+          </small>
+        )}
+      </td>
+      <td className="r cost" data-cost={r2(pr.amount)}>
+        <b>{money0(pr.amount)}</b>
+        {pr.handSetMonths > 0 ? (
+          <small className="ov">{pr.handSetMonths} of {pr.byMonth.length} months set by hand</small>
+        ) : model === "share" ? (
+          <small>partner payout</small>
+        ) : null}
+        {hasNoRate(row, venue) && <small className="norate">no rate</small>}
+      </td>
+      <td className="when" data-testid={`when-${index}`} title={when.all || undefined}>
+        <b>{when.b}</b>
+        <span>{when.s}</span>
+      </td>
+      <td className="chev">{expanded ? "▾" : "▸"}</td>
+    </tr>
+  );
+}
+
+function FieldCostPeriodPanel({
+  index, pr, venue, longLabel, extraFor, onOpenMonth,
+}: {
+  index: number;
+  pr: FieldCostPeriodRow;
+  venue: FinVenue | null;
+  longLabel: string;
+  /** The two-pitch extras to add to one month's displayed match count. */
+  extraFor: (month: Q2Month) => number;
+  onOpenMonth: (month: Q2Month) => void;
+}) {
+  return (
+    <tr className="panel" data-testid={`panel-${index}`}>
+      <td colSpan={6}>
+        <div className="matches">
+          <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-deep-green/55">
+            {longLabel} · month by month
+          </div>
+          <table className="w-full text-[12.5px]" data-testid="period-months">
+            <thead className="text-[10px] font-bold uppercase tracking-wider text-deep-green/55">
+              <tr>
+                <th className="py-1 text-left">Month</th>
+                <th className="py-1 text-right">Matches</th>
+                <th className="py-1 text-right">Cost</th>
+                <th className="py-1 pl-6 text-left">Pays on</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {pr.byMonth.map((b) => {
+                const mp = monthKeyParts(b.month);
+                const when = mp
+                  ? paysOnText(venue?.pay_schedule ?? null, mp.year, mp.month0, b.row.amount, b.row.matchCount, b.matchDays)
+                  : { b: "—", s: "" };
+                return (
+                  <tr key={b.month} className="border-t border-cream-line/40" data-month={b.month} data-cost={r2(b.row.amount)}>
+                    <td className="py-1 font-bold text-deep-green">{monthFull(b.month)}</td>
+                    <td className="py-1 text-right tabular-nums">{b.row.matchCount + extraFor(b.month)}</td>
+                    <td className="py-1 text-right font-bold tabular-nums text-deep-green">
+                      {money0(b.row.amount)}
+                      {b.row.override != null && <span className="ml-1 font-normal text-[#8a6d00]">set by hand</span>}
+                    </td>
+                    <td className="py-1 pl-6 text-deep-green/75">{when.b}{when.s ? ` · ${when.s}` : ""}</td>
+                    <td className="py-1 text-right">
+                      <button
+                        type="button"
+                        className="lnk"
+                        style={{ border: 0, background: "transparent", padding: 0 }}
+                        data-testid={`open-${b.month.replace(" ", "-")}`}
+                        onClick={(e) => { e.stopPropagation(); onOpenMonth(b.month); }}
+                      >
+                        Open {monthFull(b.month)}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="u" style={{ marginTop: 8 }}>
+            Rates, the pay schedule and a month&apos;s amount are edited in Month view. Open a month to change them.
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
 }
 
 function FieldCostTableRow({
