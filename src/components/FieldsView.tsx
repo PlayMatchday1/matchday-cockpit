@@ -730,7 +730,16 @@ export default function FieldsView() {
                 : "The player app maps from lat/long, not from the address text."}
             </div>
             {pinLat != null && pinLng != null && Math.abs(pinLat) <= 90 && Math.abs(pinLng) <= 180 && (
-              <div className="fv-map" data-testid="fv-map"><FieldPinMap lat={pinLat} lng={pinLng} /></div>
+              <>
+                {/* DRAGGING IS TYPING. The drop writes Latitude and Longitude into the draft at 6
+                    decimals, so it shows as a pending change and saves only on Save, through the same
+                    diff. Allowed for a confined account too: it needs no route. */}
+                <div className="fv-map" data-testid="fv-map">
+                  <FieldPinMap lat={pinLat} lng={pinLng}
+                    onMove={(la, ln) => setDraft((d) => ({ ...d, lat: la.toFixed(6), lng: ln.toFixed(6) }))} />
+                </div>
+                <p className="fv-hint" data-testid="fv-map-hint">Drag the pin to the field entrance or parking lot. Directions go here.</p>
+              </>
             )}
           </Sect>
 
@@ -1410,6 +1419,7 @@ const CSS = `
 .fv-geohit b{font-size:13.5px;color:#10231A}
 .fv-geohit span{font-size:11.5px;color:#6E8076}
 .fv-geoclose{border:0;background:#F7FAF8;padding:7px 12px;font:inherit;font-size:12px;font-weight:700;color:#3C4F44;cursor:pointer;text-align:left}
+.fv-pin-drag{cursor:grab}
 .fv-map{margin-top:12px;border:1px solid #E4EAE5;border-radius:8px;overflow:hidden}
 .fv-map-ph{height:200px;display:flex;align-items:center;justify-content:center;color:#6E8076;font-size:12.5px;background:#F7FAF8}
 .fv-hint{font-size:11.5px;color:#6E8076;margin:8px 0 0}
