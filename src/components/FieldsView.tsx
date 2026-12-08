@@ -16,8 +16,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { supabase } from "@/lib/supabase";
 import { useAuth, canAccess } from "@/lib/useAuth";
+import { hasTownAfterStreet, type FieldGeocodeHit } from "@/lib/fieldAddress";
 import { isConfined } from "@/lib/cityConfinement";
 import FieldCoversSection from "@/components/covers/FieldCoversSection";
 import { useCoversStatus } from "@/components/covers/coversClient";
@@ -69,6 +71,17 @@ function seedOf(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+/* Leaflet touches window on import, so the pin preview loads in the browser only. */
+const FieldPinMap = dynamic(() => import("@/components/FieldPinMap"), {
+  ssr: false, loading: () => <div className="fv-map-ph">Loading map…</div>,
+});
+
+/** A finite number from a draft value, or null — "" and "abc" are not coordinates. */
+const coord = (v: unknown): number | null => {
+  if (v == null || (typeof v === "string" && v.trim() === "")) return null;
+  const n = Number(v); return Number.isFinite(n) ? n : null;
+};
+
 export default function FieldsView() {
   const coversStatus = useCoversStatus();
   const coversOn = coversStatus?.available === true;
@@ -107,6 +120,12 @@ export default function FieldsView() {
 
   const [orig, setOrig] = useState<Draft>(blank());
   const [draft, setDraft] = useState<Draft>(blank());
+  /* THE ADDRESS SEARCH. Kept OUT of the draft, so it can never reach the save payload. Lat, lng and
+   * zipcode change only when a result is PICKED (or typed by hand); opening and saving the drawer
+   * leaves them as stored, because the save sends only the keys that differ from orig. */
+  const [geo, setGeo] = useState<
+    { state: "idle" } | { state: "busy" } | { state: "error"; error: string } | { state: "ok"; hits: FieldGeocodeHit[] }
+  >({ state: "idle" });
   const [pitches, setPitches] = useState(1);
   const [phones, setPhones] = useState<Phone[]>([]);
   const [phoneIn, setPhoneIn] = useState("");
@@ -246,12 +265,13 @@ export default function FieldsView() {
   const openNew = () => {
     setMode("new"); setCurId(null); setOrig(blank()); setDraft(blank());
     setPitches(1); setPhones([]); setPhoneIn(""); setResult(null); setConfirming(false); setRetireCheck(null); void loadVenue(null);
+    setGeo({ state: "idle" });
     setOpen(true);
   };
   const openEdit = (f: Field) => {
     setMode("edit"); setCurId(f.id ?? null); setOrig(draftOf(f)); setDraft(draftOf(f));
     setPitches(1); setPhoneIn(""); setResult(null); setConfirming(false); setRetireCheck(null);
-    setPhones([]); void loadPhones(f.id); void loadVenue(f.id ?? null);
+    setGeo({ state: "idle" }); setPhones([]); void loadPhones(f.id); void loadVenue(f.id ?? null);
     setOpen(true);
   };
   const close = () => { setOpen(false); setCurId(null); setResult(null); };
@@ -270,6 +290,36 @@ export default function FieldsView() {
   }, [data]);
 
   const set = (k: string, v: unknown) => setDraft((d) => ({ ...d, [k]: v }));
+
+  /* ONE NOMINATIM REQUEST PER SEARCH: only on Enter or the Search button, never while typing, and
+   * not again while one is in flight. No retry; a failure says so and the fields stay typeable. */
+  const searchAddress = async () => {
+    const q = String(draft.address ?? "").trim();
+    if (confined || geo.state === "busy") return;
+    if (q.length < 3) { setGeo({ state: "error", error: "Type at least 3 characters of the address, then search." }); return; }
+    setGeo({ state: "busy" });
+    const h = await headers();
+    if (!h) { setGeo({ state: "error", error: "Not signed in." }); return; }
+    try {
+      const r = await fetch(`/api/fields/geocode?q=${encodeURIComponent(q)}`, { headers: h, cache: "no-store" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setGeo({ state: "error", error: j.error ?? `HTTP ${r.status}` }); return; }
+      setGeo({ state: "ok", hits: (j.hits ?? []) as FieldGeocodeHit[] });
+    } catch (e) {
+      setGeo({ state: "error", error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+  /* PICKING fills Address, Latitude, Longitude, and Zipcode when OSM has one (with none, the zip
+   * box is left as it is rather than cleared). City is never touched: the market is its own choice. */
+  const pickAddress = (hit: FieldGeocodeHit) => {
+    setDraft((d) => ({
+      ...d, address: hit.address, lat: String(hit.lat), lng: String(hit.lng),
+      ...(hit.zip ? { zipcode: hit.zip } : {}),
+    }));
+    setGeo({ state: "idle" });
+  };
+  const pinLat = coord(draft.lat), pinLng = coord(draft.lng);
+  const addrText = String(draft.address ?? "").trim();
 
   const missing = useMemo(() => missingRequired(draft), [draft]);
   const diff = useMemo(() => (mode === "edit" ? updateBody(orig, draft) : {}), [mode, orig, draft]);
@@ -635,8 +685,38 @@ export default function FieldsView() {
 
           <Sect title="Where it is">
             <F label="Address" req>
-              <input data-testid="fv-address" value={String(draft.address ?? "")} onChange={(e) => set("address", e.target.value)} placeholder="13000 Harris Ridge Blvd" />
+              <div className="fv-addrsearch">
+                <input data-testid="fv-address" value={String(draft.address ?? "")} onChange={(e) => set("address", e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !confined) { e.preventDefault(); void searchAddress(); } }}
+                  placeholder="13000 Harris Ridge Blvd, Austin" />
+                {/* NOT DRAWN FOR A CONFINED ACCOUNT: the search is US-only OpenStreetMap and its route
+                    refuses the confined market (confined-routes-test KNOWN_REFUSED). */}
+                {!confined && (
+                  <button type="button" className="fv-secondary fv-addrbtn" data-testid="fv-address-search"
+                    disabled={geo.state === "busy"} onClick={(e) => { e.preventDefault(); void searchAddress(); }}>
+                    {geo.state === "busy" ? "Searching…" : "Search"}
+                  </button>
+                )}
+              </div>
             </F>
+            {confined && <p className="fv-hint">Address search covers US addresses only. Type Address, Zipcode, Latitude and Longitude by hand.</p>}
+            {!confined && geo.state === "idle" && <p className="fv-hint">Press Enter or Search to look the address up on OpenStreetMap. Picking a result fills Address, Zipcode, Latitude and Longitude; City stays as you set it.</p>}
+            {geo.state === "error" && <p className="fv-hint fv-bad" data-testid="fv-address-err">Address search failed: {geo.error}</p>}
+            {geo.state === "ok" && (geo.hits.length === 0
+              ? <p className="fv-hint" data-testid="fv-address-none">No results. Try fewer words, or type the fields by hand.</p>
+              : <div className="fv-geohits" data-testid="fv-address-hits">
+                  {geo.hits.map((h, i) => (
+                    <button type="button" key={i} className="fv-geohit" data-testid="fv-address-hit" onClick={() => pickAddress(h)}>
+                      <b>{h.address}</b>
+                      <span>{h.label}</span>
+                      <span>{h.zip ? `Zip ${h.zip}` : "No zip in OpenStreetMap"} · {h.lat.toFixed(6)}, {h.lng.toFixed(6)}{h.town ? "" : " · no town in OpenStreetMap"}</span>
+                    </button>
+                  ))}
+                  <button type="button" className="fv-geoclose" onClick={() => setGeo({ state: "idle" })}>Close results</button>
+                </div>)}
+            {addrText !== "" && !hasTownAfterStreet(addrText) && (
+              <p className="fv-hint fv-bad" data-testid="fv-address-notown">No town after the street. Add it after a comma, e.g. &ldquo;1655 W Klein Rd, New Braunfels&rdquo;.</p>
+            )}
             <div className="fv-g3" style={{ marginTop: 12 }}>
               {/* ZIPCODE IS A NUMBER IN THE API. We send digits and show what is stored — Warsaw's
                   01-452 is already 1452 upstream and we do not re-pad it back into something the
@@ -649,6 +729,9 @@ export default function FieldsView() {
               {draft.lat && draft.lng ? <>Pin drops at <b>{String(draft.lat)}, {String(draft.lng)}</b></>
                 : "The player app maps from lat/long, not from the address text."}
             </div>
+            {pinLat != null && pinLng != null && Math.abs(pinLat) <= 90 && Math.abs(pinLng) <= 180 && (
+              <div className="fv-map" data-testid="fv-map"><FieldPinMap lat={pinLat} lng={pinLng} /></div>
+            )}
           </Sect>
 
           <Sect title="Play">
@@ -1318,6 +1401,17 @@ const CSS = `
 .fv-en.off{color:#B8730B}
 .fv-rm{margin-left:auto;border:1px solid #E4EAE5;background:#fff;color:#E8492A;border-radius:7px;padding:4px 10px;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer}
 .fv-addrow{display:flex;gap:9px}
+.fv-addrsearch{display:flex;gap:8px;align-items:stretch}
+.fv-addrbtn{padding:8px 16px;white-space:nowrap}
+.fv-addrbtn:disabled{opacity:.6;cursor:default}
+.fv-geohits{display:flex;flex-direction:column;border:1px solid #E4EAE5;border-radius:8px;margin-top:8px;overflow:hidden;background:#fff}
+.fv-geohit{display:flex;flex-direction:column;gap:2px;text-align:left;border:0;border-bottom:1px solid #EEF2EF;background:#fff;padding:9px 12px;font:inherit;cursor:pointer}
+.fv-geohit:hover{background:#F2F8F4}
+.fv-geohit b{font-size:13.5px;color:#10231A}
+.fv-geohit span{font-size:11.5px;color:#6E8076}
+.fv-geoclose{border:0;background:#F7FAF8;padding:7px 12px;font:inherit;font-size:12px;font-weight:700;color:#3C4F44;cursor:pointer;text-align:left}
+.fv-map{margin-top:12px;border:1px solid #E4EAE5;border-radius:8px;overflow:hidden}
+.fv-map-ph{height:200px;display:flex;align-items:center;justify-content:center;color:#6E8076;font-size:12.5px;background:#F7FAF8}
 .fv-hint{font-size:11.5px;color:#6E8076;margin:8px 0 0}
 .fv-imgs{display:flex;gap:12px;flex-wrap:wrap}
 .fv-thumb{width:132px;height:88px;border-radius:8px;border:1px solid #E4EAE5;position:relative;overflow:hidden;background:#0F3323}

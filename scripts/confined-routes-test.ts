@@ -48,6 +48,12 @@ const KNOWN_REFUSED: Record<string, string> = {
   "/api/finance/cancel-charges":
     "Finance loader's cancel reasons: answers a confined account with an empty set, by design. "
     + "No Finance page is inside the boundary.",
+  /* ── FIELDS: the address search (2026-12-08). OpenStreetMap lookup with countrycodes=us, so it
+   * cannot find a Warsaw address. FieldsView does not draw the Search button for a confined account
+   * and says to type the fields by hand; the route itself is left refused. */
+  "/api/fields/geocode":
+    "Field form address search: US-only OpenStreetMap lookup, useless for the confined market. "
+    + "Not drawn for a confined account; the fields stay typeable by hand.",
   "/api/venues":
     "Venue and cost (fin_venues): US finance data. Not requested and not drawn for a confined "
     + "account; the field record itself is scoped and served by /api/fields.",

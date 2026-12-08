@@ -168,6 +168,10 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", imp
   // FIELD PHOTOS. The upload (POST /files + a presigned S3 PUT) and the gallery delete. Same gate
   // as the rest of the fields surface: a field's photos are what a player sees before they pay.
   "fields/photos/route.ts",
+  // FIELD ADDRESS SEARCH (2026-12-08). GET only: one OpenStreetMap (Nominatim) lookup per search for
+  // the field form's Address box. No MatchDay call, no write, nothing about a person. Same gate as the
+  // form it serves. Refused to a confined account (confined-routes-test KNOWN_REFUSED): US-only.
+  "fields/geocode/route.ts",
   // LAPSED-MEMBER SPOTS — a read-only list of free future spots and their holders' membership
   // state. Same Match Ops gate as the rest: it names players and the matches they are on.
   "lapsed-spots/route.ts",
