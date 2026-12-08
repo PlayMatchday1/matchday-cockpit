@@ -2696,6 +2696,15 @@ the four. Cause in code: `UserForResponseDto` marks all four `@Exclude()` and
 (adds the four to the list rows only). **Until production sends them, 0279's columns stay NULL** and
 the Player Profiles page says "Waiting on backend data".
 
+**LIVE 2026-12-07: production `GET /admin/players` sends all four.** Backend 4a44bd81 (one commit on
+54fa8ff4, heroku-prod release v442). One read the same day, `page=1&limit=25&sortColumn=createdAt&
+sortDirection=desc`: 25 of 25 rows carry `nationCode` (string or null), `clubId` (number or null),
+`noClub` (boolean) and `preferredMatchFormats` (array); 5 with a nation, 5 with a club, 24 with at least
+one format; `showSeasonRecord` still absent. `email=appreview` returned 0 rows (the App Review demo
+accounts stay hidden). Only this list sends them: the backend sets them after the transform
+(`adminPlayersResponse`), because an ancestor DTO's `@Exclude()` beats a subclass `@Expose()` in
+class-transformer. The mirror's columns fill at the next complete 3 AM full pass.
+
 **`GET /admin/clubs` exists in production (the 1.91 backend is live):** 200 on 2026-12-06,
 `{ items, totalItems }`, totalItems 560. `limit` is at most 50 (`AdminClubListQueryDto` @Max(50)),
 ordered by name, hidden clubs included (`clubs.service.ts adminList`). Mirrored nightly at 08:10 UTC
