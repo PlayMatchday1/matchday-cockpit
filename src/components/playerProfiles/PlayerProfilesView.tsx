@@ -99,7 +99,7 @@ export default function PlayerProfilesView() {
   const open = useCallback<Open>((i) => setInfo({ ...i, line: baseLine(i.city) }), [baseLine]);
 
   return (
-    <div className={styles.dash} data-testid="player-profiles" style={{ background: C.page }}>
+    <div className={styles.dash} data-testid="player-profiles">
       <div className="flex flex-wrap items-center gap-4">
         <h1 className="m-0 text-[36px] font-bold leading-tight" style={{ color: C.ink }}>Player Profiles</h1>
         <div className="flex-1" />
@@ -249,7 +249,10 @@ function Formats({ data, sel, cityCode, label, open, pickCity }: {
   // line up from city to city.
   const bars = [...sel.formats].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   const columns = [...data.total!.formats].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-  const rows = cityCode ? data.cities.filter((c) => c.code === cityCode) : data.cities;
+  // Cities with answers A to Z (the server's order), then those with none, as the design lists them
+  const rows = (cityCode ? data.cities.filter((c) => c.code === cityCode) : data.cities)
+    .map((c, i) => ({ c, i })).sort((a, b) => Number(a.c.formatAnswered === 0) - Number(b.c.formatAnswered === 0) || a.i - b.i)
+    .map(({ c }) => c);
   const fmt = (s: Summary, key: string) => s.formats.find((f) => f.key === key)?.count ?? 0;
 
   return (
