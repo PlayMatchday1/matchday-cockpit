@@ -26,7 +26,7 @@ export const maxDuration = 60;
 
 const TTL_MS = 5 * 60_000;
 const cache = new Map<string, { at: number; data: ProfilesData }>();
-const METRICS: readonly Metric[] = ["players", "format", "nationPicked", "nation", "clubPicked", "noClub", "club"];
+const METRICS: readonly Metric[] = ["players", "formatAnswered", "format", "nationPicked", "nation", "clubPicked", "noClub", "club"];
 
 export async function GET(req: Request) {
   const sess = await resolveSessionUser(req);

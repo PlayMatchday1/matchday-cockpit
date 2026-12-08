@@ -1,4 +1,4 @@
-// GET /api/sync/clubs — night pass, 08:10 UTC: the club list from /admin/clubs into mdapi_clubs
+// GET /api/sync/clubs — night pass, 08:40 UTC: the club list from /admin/clubs into mdapi_clubs
 // (syncMdapiClubs, mdapiClubsSync.ts). ~12 paced requests. CRON ONLY. Stands down while the night's
 // full player pass is still reading, so only one full read talks to MatchDay at a time. Logged as
 // 'mdapi-clubs' (0279 added it to fin_sync_log's CHECK).

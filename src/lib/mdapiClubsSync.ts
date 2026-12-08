@@ -1,4 +1,4 @@
-// Sync GET /admin/clubs → mdapi_clubs (0279). Server-only. NIGHT PASS, 08:10 UTC (nightPass.ts).
+// Sync GET /admin/clubs → mdapi_clubs (0279). Server-only. NIGHT PASS, 08:40 UTC (nightPass.ts).
 //
 // The club list a player picks the club they support from (1.91 Player Card). The Player Profiles
 // page needs it only for names: mdapi_users.club_id is the backend's clubs.id.

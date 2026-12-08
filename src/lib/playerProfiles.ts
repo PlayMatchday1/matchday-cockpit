@@ -14,8 +14,9 @@
 // ONE PREDICATE PER NUMBER. summarize() counts with matches(), and the info box's rows come from
 // selectRows() with the SAME matches(), so a number and the rows behind it cannot disagree.
 //
-// FORMATS ARE NOT SHARES. A player can pick several, so each option is a count and a % of the city's
-// players; the percentages do not add up to 100. "None picked" is an empty list.
+// FORMATS ARE NOT SHARES. A player can pick several, so the percentages do not add up to 100. Each
+// option's % is out of the players who picked at least one format (formatAnswered, Ryan 2026-12-08),
+// not out of every account: most accounts were made before the Player Card and have an empty list.
 
 import { nationName } from "./nations";
 
@@ -47,12 +48,13 @@ export function formatLabel(key: string): string {
   return words.map((w, i) => (i === 0 ? w[0].toUpperCase() + w.slice(1) : w)).join("-") || key;
 }
 
-export type Metric = "players" | "format" | "nationPicked" | "nation" | "clubPicked" | "noClub" | "club";
+export type Metric = "players" | "formatAnswered" | "format" | "nationPicked" | "nation" | "clubPicked" | "noClub" | "club";
 
 /** THE predicate behind every number on the page. */
 export function matches(p: ProfilePlayer, metric: Metric, value?: string | null): boolean {
   switch (metric) {
     case "players": return true;
+    case "formatAnswered": return p.formats.length > 0;
     case "format": return value === NONE_PICKED ? p.formats.length === 0 : !!value && p.formats.includes(value);
     case "nationPicked": return p.nation !== null;
     case "nation": return !!value && p.nation === value;
@@ -66,7 +68,8 @@ export type Count = { key: string; label: string; count: number };
 
 export type Summary = {
   players: number;
-  formats: Count[];             // every option in FORMAT_ORDER, then any other value seen, then None picked
+  formatAnswered: number;       // picked at least one format: the base of every format %
+  formats: Count[];             // every option in FORMAT_ORDER, then any other value seen
   nationPicked: number;
   countries: number;
   nations: Count[];             // every nation picked, most players first
@@ -81,9 +84,9 @@ export function summarize(players: readonly ProfilePlayer[], clubName: (id: numb
   const fmt = new Map<string, number>(FORMAT_ORDER.map((f) => [f, 0]));
   const nat = new Map<string, number>();
   const clb = new Map<number, number>();
-  let none = 0, nationPicked = 0, clubPicked = 0, noClub = 0;
+  let formatAnswered = 0, nationPicked = 0, clubPicked = 0, noClub = 0;
   for (const p of players) {
-    if (p.formats.length === 0) none++;
+    if (p.formats.length > 0) formatAnswered++;
     for (const f of p.formats) fmt.set(f, (fmt.get(f) ?? 0) + 1);
     if (p.nation !== null) { nationPicked++; nat.set(p.nation, (nat.get(p.nation) ?? 0) + 1); }
     if (p.clubId !== null) { clubPicked++; clb.set(p.clubId, (clb.get(p.clubId) ?? 0) + 1); }
@@ -93,8 +96,8 @@ export function summarize(players: readonly ProfilePlayer[], clubName: (id: numb
   const extra = [...fmt.keys()].filter((k) => !known.has(k)).sort();
   return {
     players: players.length,
-    formats: [...FORMAT_ORDER, ...extra].map((k) => ({ key: k, label: formatLabel(k), count: fmt.get(k) ?? 0 }))
-      .concat({ key: NONE_PICKED, label: formatLabel(NONE_PICKED), count: none }),
+    formatAnswered,
+    formats: [...FORMAT_ORDER, ...extra].map((k) => ({ key: k, label: formatLabel(k), count: fmt.get(k) ?? 0 })),
     nationPicked,
     countries: nat.size,
     nations: [...nat].map(([k, n]) => ({ key: k, label: nationName(k), count: n })).sort(byCount),
@@ -109,5 +112,5 @@ export function selectRows(players: readonly ProfilePlayer[], metric: Metric, va
   return players.filter((p) => matches(p, metric, value)).sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
 }
 
-/** A whole-number percentage of the city's players, or null when there are none. */
+/** A whole-number percentage, or null when the base is empty. */
 export const pct = (n: number, of: number): number | null => (of > 0 ? Math.round((n / of) * 100) : null);

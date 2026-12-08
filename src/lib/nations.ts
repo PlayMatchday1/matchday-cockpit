@@ -218,3 +218,49 @@ export const NATION_NAMES: Readonly<Record<string, string>> = {
 };
 
 export const nationName = (code: string): string => NATION_NAMES[code] ?? code;
+
+/** ISO 3166 code per nation code, for the flag (Ryan, 2026-12-08). Copied from the app's FIFA_ISO
+ *  (frontend src/v191/flags/flagEmojiData.ts, dd550007) with its two keys corrected to the backend's codes:
+ *  Kosovo is KOS (the app has KVX) and Singapore SGP (the app has SIN). England, Scotland, Wales and
+ *  Northern Ireland are gb-eng, gb-sct, gb-wls, gb-nir. */
+export const NATION_ISO: Readonly<Record<string, string>> = {
+  AFG: "af", AIA: "ai", ALB: "al", ALG: "dz", AND: "ad", ANG: "ao", ARG: "ar", ARM: "am",
+  ARU: "aw", ASA: "as", ATG: "ag", AUS: "au", AUT: "at", AZE: "az", BAH: "bs", BAN: "bd",
+  BDI: "bi", BEL: "be", BEN: "bj", BER: "bm", BFA: "bf", BHR: "bh", BHU: "bt", BIH: "ba",
+  BLR: "by", BLZ: "bz", BOL: "bo", BOT: "bw", BRA: "br", BRB: "bb", BRU: "bn", BUL: "bg",
+  CAM: "kh", CAN: "ca", CAY: "ky", CGO: "cg", CHA: "td", CHI: "cl", CHN: "cn", CIV: "ci",
+  CMR: "cm", COD: "cd", COK: "ck", COL: "co", COM: "km", CPV: "cv", CRC: "cr", CRO: "hr",
+  CTA: "cf", CUB: "cu", CUW: "cw", CYP: "cy", CZE: "cz", DEN: "dk", DJI: "dj", DMA: "dm",
+  DOM: "do", ECU: "ec", EGY: "eg", ENG: "gb-eng", EQG: "gq", ERI: "er", ESP: "es", EST: "ee",
+  ETH: "et", FIJ: "fj", FIN: "fi", FRA: "fr", FRO: "fo", GAB: "ga", GAM: "gm", GEO: "ge",
+  GER: "de", GHA: "gh", GIB: "gi", GNB: "gw", GRE: "gr", GRN: "gd", GUA: "gt", GUI: "gn",
+  GUM: "gu", GUY: "gy", HAI: "ht", HKG: "hk", HON: "hn", HUN: "hu", IDN: "id", IND: "in",
+  IRL: "ie", IRN: "ir", IRQ: "iq", ISL: "is", ISR: "il", ITA: "it", JAM: "jm", JOR: "jo",
+  JPN: "jp", KAZ: "kz", KEN: "ke", KGZ: "kg", KOR: "kr", KOS: "xk", KSA: "sa", KUW: "kw",
+  LAO: "la", LBN: "lb", LBR: "lr", LBY: "ly", LCA: "lc", LES: "ls", LIE: "li", LTU: "lt",
+  LUX: "lu", LVA: "lv", MAC: "mo", MAD: "mg", MAR: "ma", MAS: "my", MDA: "md", MDV: "mv",
+  MEX: "mx", MKD: "mk", MLI: "ml", MLT: "mt", MNE: "me", MNG: "mn", MOZ: "mz", MRI: "mu",
+  MSR: "ms", MTN: "mr", MWI: "mw", MYA: "mm", NAM: "na", NCA: "ni", NCL: "nc", NED: "nl",
+  NEP: "np", NGA: "ng", NIG: "ne", NIR: "gb-nir", NOR: "no", NZL: "nz", OMA: "om", PAK: "pk",
+  PAN: "pa", PAR: "py", PER: "pe", PHI: "ph", PLE: "ps", PNG: "pg", POL: "pl", POR: "pt",
+  PRK: "kp", PUR: "pr", QAT: "qa", ROU: "ro", RSA: "za", RUS: "ru", RWA: "rw", SAM: "ws",
+  SCO: "gb-sct", SDN: "sd", SEN: "sn", SEY: "sc", SGP: "sg", SKN: "kn", SLE: "sl", SLV: "sv",
+  SMR: "sm", SOL: "sb", SOM: "so", SRB: "rs", SRI: "lk", SSD: "ss", STP: "st", SUI: "ch",
+  SUR: "sr", SVK: "sk", SVN: "si", SWE: "se", SWZ: "sz", SYR: "sy", TAH: "pf", TAN: "tz",
+  TCA: "tc", TGA: "to", THA: "th", TJK: "tj", TKM: "tm", TLS: "tl", TOG: "tg", TPE: "tw",
+  TRI: "tt", TUN: "tn", TUR: "tr", UAE: "ae", UGA: "ug", UKR: "ua", URU: "uy", USA: "us",
+  UZB: "uz", VAN: "vu", VEN: "ve", VGB: "vg", VIE: "vn", VIN: "vc", VIR: "vi", WAL: "gb-wls",
+  YEM: "ye", ZAM: "zm", ZIM: "zw",
+};
+
+/** The nation's emoji flag, or null: an unknown code, or Northern Ireland (no emoji exists). England,
+ *  Scotland and Wales are tag sequences, which some systems (Windows) draw as a black flag. */
+export function nationFlag(code: string | null | undefined): string | null {
+  const iso = code ? NATION_ISO[code.toUpperCase()] : undefined;
+  if (!iso || iso === "gb-nir") return null;
+  if (iso.startsWith("gb-")) {
+    const tag = `gb${iso.slice(3)}`;
+    return "\u{1F3F4}" + Array.from(tag).map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("") + "\u{E007F}";
+  }
+  return Array.from(iso).map((c) => String.fromCodePoint(0x1f1e6 + c.charCodeAt(0) - 97)).join("");
+}

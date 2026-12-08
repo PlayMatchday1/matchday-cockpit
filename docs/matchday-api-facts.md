@@ -2710,6 +2710,23 @@ class-transformer. The mirror's columns fill at the next complete 3 AM full pass
 ordered by name, hidden clubs included (`clubs.service.ts adminList`). Mirrored nightly at 08:10 UTC
 into `mdapi_clubs` (`src/lib/mdapiClubsSync.ts`).
 
+**The 08:10 club step never ran (found 2026-12-08), moved to 08:40 UTC.** `fin_sync_log` source
+`mdapi-clubs`: both runs (Dec 7 and Dec 8, 08:10:30) logged "Stood down: the night's full player pass is
+still running", and `mdapi_clubs` held 0 rows, so the page showed "Club 188". The full player pass ended
+08:10:27 to 08:10:41 on Dec 5 to 8 (`player_area_sync_runs`, kind full). 08:36 to 08:46 is clear on Dec 6
+to 8 (matches full/5 ends by 08:35:32, reviews full/1 starts 08:47:01). The 08:09 `player-areas/unlisted`
+step stood down the same way on Dec 8 (`mdapi-users-full`, 08:09:19); not moved.
+
+**Club 188 is "Barcelona"** (one `GET /admin/clubs?search=Barcelona` on 2026-12-08: 188 Barcelona, 224
+Barcelona Women, `shortName` null for both). A club row's keys: id, name, shortName, country, countryCode,
+league, color1, color2, colorsVerified, aliases, isPopular, popularOrder, isActive: **no crest or logo**,
+by design (the backend's `prisma/seed-data/clubs.json`: "No crests or logos").
+
+**Flags.** Clubhouse draws the emoji flag from `NATION_ISO` (`src/lib/nations.ts`), copied from the app's
+`FIFA_ISO` (frontend `src/v191/flags/flagEmojiData.ts`). That table keys Kosovo as KVX and Singapore as SIN,
+but the backend stores **KOS** and **SGP** (`core/nations/nations.ts`), so the app has no flag for those two;
+Clubhouse uses the backend's codes. Northern Ireland has no emoji flag.
+
 **Nation names are not served by any admin endpoint**: the backend keeps the 211 FIFA associations in
 code (`core/nations/nations.ts`). Clubhouse carries a copy in `src/lib/nations.ts`. One name there is
 double-quoted (`CIV`, Côte d'Ivoire) — a copier matching single quotes only gets 210.
