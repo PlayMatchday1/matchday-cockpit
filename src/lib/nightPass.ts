@@ -4,8 +4,6 @@
 // UTC, because Vercel cron is UTC. Central summer time in brackets; an hour earlier in winter.
 //   08:00 (3:00)  /api/sync/player-areas        every player → player_area_seen + mdapi_users, in legs
 //                                                (~185 pages, ~5 min; the next leg on the :05 tick)
-//   08:09 (3:09)  /api/sync/player-areas/unlisted  mdapi_users rows the walk did not return, re-read one by
-//                                                one from the detail endpoint (at most 60, ~1 min)
 //   08:12 (3:12)  /api/sync/matches/full/1      matches + EVERY roster, first 7 days of the window
 //   08:17 (3:17)  /api/sync/matches/full/2      the next 7
 //   08:22 (3:22)  /api/sync/matches/full/3      the next 7
@@ -14,6 +12,10 @@
 //   08:40 (3:40)  /api/sync/clubs                the club list from /admin/clubs → mdapi_clubs (~12 pages, ~15 s).
 //                                                Was 08:10, where it stood down every night (Dec 7 and 8): the
 //                                                player pass ends ~08:10:30-08:10:41. 08:36-08:46 is clear.
+//   08:42 (3:42)  /api/sync/player-areas/unlisted  mdapi_users rows the walk did not return, re-read one by
+//                                                one from the detail endpoint (at most 60, ~1 min). Was 08:09,
+//                                                where all 48 logged runs (to Dec 8) stood down: the walk ends
+//                                                ~08:10:30. It needs a full pass finished in the last 3 hours.
 //   08:47 (3:47)  /api/sync/reviews/full/1      every review, from /admin/matches/reviews: pages 1–145
 //   08:53 (3:53)  /api/sync/reviews/full/2      the rest (~142 pages)
 // Each is paced (one request a second, no retries, stop at the first error — getPacedClient) and is

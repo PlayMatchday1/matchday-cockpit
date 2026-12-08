@@ -2715,7 +2715,10 @@ into `mdapi_clubs` (`src/lib/mdapiClubsSync.ts`).
 still running", and `mdapi_clubs` held 0 rows, so the page showed "Club 188". The full player pass ended
 08:10:27 to 08:10:41 on Dec 5 to 8 (`player_area_sync_runs`, kind full). 08:36 to 08:46 is clear on Dec 6
 to 8 (matches full/5 ends by 08:35:32, reviews full/1 starts 08:47:01). The 08:09 `player-areas/unlisted`
-step stood down the same way on Dec 8 (`mdapi-users-full`, 08:09:19); not moved.
+step stood down the same way: every one of its 48 `fin_sync_log` rows (`mdapi-users-full`, run_mode
+`unlisted`, Nov 27 to Dec 8 at 08:09:19) says "Stood down", none completed. **Moved to 08:42 UTC**
+(2026-12-08): at most 60 paced requests (~1 min), after the 08:40 club step, ending before reviews at
+08:47. It reads only rows older than the last full pass, and skips if that pass ended over 3 hours ago.
 
 **Club 188 is "Barcelona"** (one `GET /admin/clubs?search=Barcelona` on 2026-12-08: 188 Barcelona, 224
 Barcelona Women, `shortName` null for both). A club row's keys: id, name, shortName, country, countryCode,

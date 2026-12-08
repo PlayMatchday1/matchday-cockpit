@@ -94,7 +94,7 @@
     },
     {
       "path": "/api/sync/player-areas/unlisted",
-      "schedule": "9 8 * * *"
+      "schedule": "42 8 * * *"
     },
     {
       "path": "/api/sync/clubs",
