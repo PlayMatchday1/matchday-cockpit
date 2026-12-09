@@ -611,10 +611,10 @@ const fmtLaunch = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${N
 /** The city's Money by Field table, for the bottom of its card. Scrolls sideways inside the card. */
 const moneyTable = (cm: CityMoney) => {
   const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
-    + `<td class="d">${total ? "" : r.launched ? fmtLaunch(r.launched) : "Not launched"}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.revenue)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td>`
+    + `<td class="d">${total ? "" : r.launched ? fmtLaunch(r.launched) : "Not launched"}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.cash)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td><td>${usd(r.revenue)}</td>`
     + `<td>${usd(r.cost)}</td><td class="nt${r.net < 0 ? " neg" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
   return `<div class="money"><div class="k">Money by Field</div><div class="tw"><table>
-<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Revenue</th><th>Members</th><th>Member<br>value</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>New</th><th>Credits</th></tr></thead>
+<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Cash</th><th>Members</th><th>Member<br>value</th><th>Total<br>revenue</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>New</th><th>Credits</th></tr></thead>
 <tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></div>`;
 };
 
@@ -684,7 +684,7 @@ ${CSS}
 <header><h1>Last Week by City</h1><p>${range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
 ${cities.map(card).join("")}
 <div class="foot">Player Reviews are average stars out of 5. Arrows compare with the week before.</div>
-<div class="foot">Money by Field: Revenue is cash paid for these matches by match date (refunds out, before Stripe fees, service fee in, credits not counted) plus Member value, member spots played at the city&#39;s average drop-in price for the week. Field cost is Finance &gt; Field Costs; partner fields are their Field Costs payout, plus Parmer&#39;s $160 rental on low-player cancels. Total excludes slate changes. Grey is cost per match or the partner terms. Sorted by net, worst first.</div>
+<div class="foot">Money by Field: Cash is what was paid for these matches by match date (refunds out, before Stripe fees, service fee in, credits not counted). Members are member spots played; Member value prices them at the field&#39;s average paid drop-in price for the week (the city&#39;s when the field had fewer than 5 paid drop-ins). Total revenue is Cash plus Member value. Field cost is Finance &gt; Field Costs; partner fields are their Field Costs payout with members at the same rate, plus Parmer&#39;s $160 rental on low-player cancels. Total excludes slate changes. Grey is cost per match or the partner terms. Sorted by net, worst first.</div>
 </div></body></html>
 `;
 if (/[—–]/.test(html)) throw new Error("The page contains an em or en dash.");
