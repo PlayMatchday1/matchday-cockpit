@@ -41,7 +41,6 @@ import { includedLinks } from "../src/lib/venueLinkFilter";
 import { venueCategory } from "../src/lib/venueResolver";
 import { resolveSplitRateVenueId } from "../src/lib/venueGroups";
 import { parseRateDays, rateForYmd } from "../src/lib/venuePay";
-import { RATES_FOR_SQL } from "../src/lib/revenueTxn";
 import { fetchLegacyMatchRegistrations, loadMembershipWindowsByUserId } from "../src/lib/mdapiMatchesRead";
 import { buildPartnerPayoutsByVenueMonth, fetchAllEnabledPartnerDashboards } from "../src/lib/partnerStats";
 import { reasonsFor, toCancelled } from "../src/lib/cancelChargeServer";
@@ -319,8 +318,9 @@ const cities: City[] = cityKeys.map((key): City => {
  *   Revenue    BY MATCH DATE: every Stripe movement in fin_txn whose payment intent is on a roster row of
  *              a made match this week, whenever it was charged, plus the refunds, failures and disputes
  *              on those charges. Finance's own rule (fin_txn_daily, 0255): test, internal and excluded
- *              rows out; net = gross + reversals - per-charge sales tax (revenueTxn's rates), Stripe fees
- *              left in. Credits are not cash and are not in it. Venmo has no payment intent and cannot be
+ *              rows out; revenue = gross + reversals, Stripe fees NOT subtracted (as Finance). The charge
+ *              Finance still strips as "sales tax" (fin_txn_daily.tax_cents, salesTax.ts) is now the service
+ *              fee and is OUR revenue, so it stays in (Ryan, 2026-12-09); Finance itself is unchanged. Credits are not cash and are not in it. Venmo has no payment intent and cannot be
  *              dated to a match, so it is not in it either (the report prints the week's Venmo DPP).
  *   Field cost Field Costs' figure, match by match: made + charged cancels, each at the field's rate for its
  *              weekday (per_match_rate, rate_days), one per slot where the field bills per reservation.
@@ -380,7 +380,7 @@ const billedVenue = (m: M): FV | null => {
 const dashboards = await fetchAllEnabledPartnerDashboards(sb as never);
 const dashByVenue = new Map(dashboards.map((d) => [d.venueId, d]));
 const isPartner = (v: FV) => v.billing_type === "profit_share" || dashByVenue.get(v.id)?.revenueModel === "per_match_minus_manager";
-const dailyRes = await sb.from("fin_txn_daily").select("day, city, type, fin_venue_id, source, gross_cents, net_cents").gte("day", weekStart).lte("day", weekEnd);
+const dailyRes = await sb.from("fin_txn_daily").select("day, city, type, fin_venue_id, source, gross_cents, reversal_cents, net_cents").gte("day", weekStart).lte("day", weekEnd);
 if (dailyRes.error) throw new Error(`fin_txn_daily: ${dailyRes.error.message}`);
 const daily = dailyRes.data ?? [];
 const payouts = buildPartnerPayoutsByVenueMonth(dashboards, finVenues as never, costLinks, regs as never,
@@ -404,14 +404,12 @@ for (const part of chunks([...chargeMatch.keys()], 150)) {
   if (error) throw new Error(`fin_txn reversals: ${error.message}`);
   for (const t of data ?? []) txns.set(String(t.balance_txn_id), t);
 }
-const rateOf = (city: unknown) => { const c = String(city ?? "").trim(); return !c || c === "Deleted Account Revenue" ? RATES_FOR_SQL.p_default_rate : Number(RATES_FOR_SQL.p_rates[c] ?? 0); };
-/** Finance's net for one fin_txn row in cents (0255): money kinds only, exclusions out, tax off Stripe rows. */
+/** Revenue for one fin_txn row in cents: Finance's money kinds and exclusions (0255), signed as Stripe signs
+ *  it (reversals negative). Stripe fees are not subtracted, and the service fee is kept (no tax strip). */
 const netCents = (t: Row) => {
   if (!["charge", "manual", "refund", "failed", "dispute"].includes(String(t.kind))) return 0;
   if (t.is_test === true || t.is_internal === true || t.exclude_reason != null) return 0;
-  const g = Number(t.gross_cents);
-  const tax = t.source === "Stripe" && t.kind !== "manual" ? g - Math.round(g / (1 + rateOf(t.city))) : 0;
-  return g - tax;
+  return Number(t.gross_cents);
 };
 const revByMatch = new Map<number, number>();
 const typesSeen = new Map<string, number>();
@@ -445,7 +443,7 @@ for (const r of roster) {
 }
 
 type FieldMoney = { place: string; rateLabel: string; made: number; cxl: number; revenue: number; cost: number; net: number; free: number; fresh: number; credits: number };
-type CityMoney = { label: string; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; venmo: number };
+type CityMoney = { label: string; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; financeWithFee: number; venmo: number };
 const isCharged = (m: M) => { const i = chargeInfo[String(m.id)]; if (!i) return false; return i.override ? i.override.charged : i.reason === "players"; };
 const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
 const money: CityMoney[] = cities.map((c) => {
@@ -483,6 +481,7 @@ const money: CityMoney[] = cities.map((c) => {
   const dRows = daily.filter((d) => String(d.city) === c.label && String(d.type) === "DPP");
   return { label: c.label, rows: out, total,
     financeCharged: dRows.filter((d) => d.source === "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100,
+    financeWithFee: dRows.filter((d) => d.source === "Stripe").reduce((s, d) => s + Number(d.gross_cents) + Number(d.reversal_cents), 0) / 100,
     venmo: dRows.filter((d) => d.source !== "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100 };
 });
 const moneyBlock = (cm: CityMoney) => {
@@ -561,7 +560,7 @@ ${cities.map(card).join("")}
 <div class="foot">Player Reviews are average stars out of 5. Arrows compare with the week before.</div>
 <h3 class="sec">Money by Field</h3>
 ${money.map(moneyBlock).join("")}
-<div class="foot">Revenue is cash paid for these matches, by match date, net of refunds and sales tax, credits not counted. Field cost is Finance &gt; Field Costs per match; partner fields are their share for the week. Grey is cost per match. Sorted by net, worst first.</div>
+<div class="foot">Revenue is cash paid for these matches, by match date, net of refunds, before Stripe fees, service fee included, credits not counted. Field cost is Finance &gt; Field Costs per match; partner fields are their share for the week. Grey is cost per match. Sorted by net, worst first.</div>
 </div></body></html>
 `;
 if (/[—–]/.test(html)) throw new Error("The page contains an em or en dash.");
@@ -592,7 +591,7 @@ console.log(`Partner payouts this week: ${[...partnerCost].map(([v, n]) => `${fv
 for (const cm of money) {
   const t = cm.total;
   console.log(`\n${cm.label}: matches ${t.made}, charged cancels ${t.cxl}, revenue ${usd(t.revenue)}, cost ${usd(t.cost)}, net ${usd(t.net)}, free ${t.free}, new ${t.fresh}, credits ${usd(t.credits)}`);
-  console.log(`  Finance DPP net by charge day in the week (fin_txn_daily, Stripe): ${usd(cm.financeCharged)}; Venmo DPP ${usd(cm.venmo)}`);
+  console.log(`  Finance DPP by charge day in the week (fin_txn_daily, Stripe): ${usd(cm.financeCharged)} as Finance shows it (service fee stripped), ${usd(cm.financeWithFee)} with it; Venmo DPP ${usd(cm.venmo)}`);
   for (const r of cm.rows) console.log(`  ${r.place} [${r.rateLabel}] ${r.made}+${r.cxl}cx rev ${usd(r.revenue)} cost ${usd(r.cost)} net ${usd(r.net)} free ${r.free} new ${r.fresh} cr ${usd(r.credits)}`);
 }
 const cardMade = new Map(cities.map((c) => [c.label, c.made]));
