@@ -10130,3 +10130,22 @@ Stripe-side state of that unpaid intent is UNKNOWN (not read).
 Also: the cancel's log line "2 player(s) credited 2400¢" is the Clubhouse's own estimate
 (`creditView`: non-fake, non-cancelled rows × `registrationPrice`), and it counted the WAITING row.
 What MatchDay actually credited the unpaid player is UNKNOWN; its row reads `refunded: false`.
+
+## Field schedule files: Supabase Storage, signed upload from the browser (2026-12-09)
+
+Migration 0281 (applied by Ryan 2026-12-09, confirmed read-only: table answers, bucket
+`field-schedules` is `public:false`, `file_size_limit 20971520`, eight allowed MIME types).
+
+- **A browser upload with a server-minted token works on production.** `createSignedUploadUrl(path)`
+  in `/api/field-ops/schedule-files` (service role), then `uploadToSignedUrl(path, token, file,
+  {contentType})` from the anon client in the browser. No storage.objects policy is needed for this.
+  Evidence: Keswick Park (venue 66), 2026-12-09 21:51 UTC, `66/a57b7d04-…/schedule-test-v1.pdf`,
+  625 bytes read back from `storage.list` and stored in `venue_schedule_files.size_bytes`.
+- **Why the bytes skip our server:** a Vercel function takes at most 4.5 MB in a request body and
+  the limit here is 20 MB.
+- **Signed read URLs open in a tab** (`createSignedUrl(path, 300)`), PDF rendered inline in Chrome.
+  Evidence: same test, both versions opened from History.
+- **Remove is soft.** Both test rows carry `removed_at`; both objects are still under `66/` in the
+  bucket. Four `change_log` rows, source `Field Ops · schedule`: uploaded, replaced, removed, removed.
+- UNKNOWN: HEIC and Excel through this path (not exercised; they open as downloads by design), and a
+  file near 20 MB (only 625-byte files were sent).
