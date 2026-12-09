@@ -612,7 +612,7 @@ const fmtLaunch = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${N
 const moneyTable = (cm: CityMoney) => {
   const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
     + `<td class="d">${total ? "" : r.launched ? fmtLaunch(r.launched) : "Not launched"}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.revenue)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td>`
-    + `<td>${usd(r.cost)}</td><td class="${r.net < 0 ? "neg" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
+    + `<td>${usd(r.cost)}</td><td class="nt${r.net < 0 ? " neg" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
   return `<div class="money"><div class="k">Money by Field</div><div class="tw"><table>
 <thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Revenue</th><th>Members</th><th>Member<br>value</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>New</th><th>Credits</th></tr></thead>
 <tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></div>`;
@@ -674,7 +674,7 @@ h2{margin:0 0 8px;font-size:20px;color:#003326;display:flex;align-items:center;g
 .money td{text-align:right;padding:3px 4px;white-space:nowrap;border-top:1px solid #f0ece2;font-variant-numeric:tabular-nums}
 .money th.f,.money td.f,.money th.d,.money td.d{text-align:left} .money td.f .t{display:block;font-size:10.5px;line-height:1.1}
 .money tr.tot td{font-weight:700;border-top:2px solid #003326}
-.money td.neg{color:#d93a25;font-weight:700}
+.money td.nt{font-weight:700} .money td.neg{color:#d93a25}
 .foot{font-size:12px;color:#6b7a75;text-align:center;margin-top:10px}
 @media (max-width:560px){.top{flex-direction:column} .trend{text-align:left} .bars{justify-content:flex-start} .k{width:90px;flex-basis:90px}}`;
 const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Last Week by City</title>
