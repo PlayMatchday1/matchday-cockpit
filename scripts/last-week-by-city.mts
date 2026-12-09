@@ -427,75 +427,38 @@ for (const t of txns.values()) {
   if (inWeek(day, weekStart)) chargedInWeek += n;
 }
 
-/* PARTNER FIELDS ON THIS PAGE'S REVENUE (Ryan, 2026-12-09). The share is applied to the revenue in the
- * Revenue column (match date, cash, service fee in, refunds out, credits out), not to Field Costs' base
- * (list price, credits in, service fee out). Where the terms on partner_dashboards say more than "x% of
- * revenue", the terms are followed:
- *   flat_percentage                 pct x (revenue + Private Rental at the venue in the week)
- *   flat_percentage_with_members    the same plus member spots valued at the week's average drop-in price
- *                                   (periodOwed's own member term, unchanged)
- *   per_match_fee                   fee x matches played; revenue does not enter
- *   rental kinds (Parmer)           per match, payoutForMatchOf with this page's revenue as the gross:
- *                                   floor = max(rental, share x (gross - manager))
- *   anything else                   Field Costs' payout, labelled "share"
- * A cancelled match costs a partner field nothing here, as on Field Costs: a rental on a cancel is owed
- * only by an operator decision, and none is recorded for this script to read. */
-type PartnerTerms = { cost: number; label: string; math: string };
+/* PARTNER FIELDS ON FIELD COSTS' BASIS (Ryan, 2026-12-09). The cost is Field Costs' own payout for these
+ * matches (buildPartnerPayoutsByVenueMonth on the week's rows: booking price incl. credits, service fee out,
+ * members valued where the terms say so). On top, a rental partner whose contract carries the cancellation
+ * fee (Parmer) is charged its rental on each low-player cancel (cancelCharge.ts's rule), per Ryan; Field
+ * Costs itself only charges one an operator has ruled on. November's hand-set amounts are not touched. */
+type PartnerTerms = { cost: number; label: string; math: string; cancelRentalCents: number };
 const partnerTerms = new Map<number, PartnerTerms>();
 const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
-const $2 = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const isLowPlayerCharged = (m: M) => { const i = chargeInfo[String(m.id)]; if (!i) return false; return i.override ? i.override.charged : i.reason === "players"; };
 for (const d of dashboards) {
-  const ms = matches.filter((m) => weekMadeIds.has(m.id) && billedVenue(m)?.id === d.venueId);
+  const ms = matches.filter((m) => inWeek(m.day, weekStart) && billedVenue(m)?.id === d.venueId);
   if (!ms.length) continue;
-  const revCents = ms.reduce((s, m) => s + (revByMatch.get(m.id) ?? 0), 0);
+  const base = fieldCostsPayout.get(d.venueId) ?? 0;
   const rp = rentalParamsOf(d);
-  if (rp) {
-    let total = 0;
-    const lines = ms.map((m) => {
-      const g = revByMatch.get(m.id) ?? 0;
-      const pay = payoutForMatchOf(d.payoutModel, { matchApiId: m.id, startYmd: m.day, cancelled: false, played: true, grossCents: g, spotsSold: 0 }, rp);
-      total += pay.partnerTotalCents;
-      return d.payoutModel === "RENTAL_FLOOR_PROFIT_SHARE"
-        ? `max(${$2(rp.fieldRentalCents)}, ${rp.partnerSharePct}% x (${$2(g)} - ${$2(rp.matchManagerCents)})) = ${$2(pay.partnerTotalCents)}`
-        : `${$2(rp.fieldRentalCents)} + ${rp.partnerSharePct}% x (${$2(g)} - ${$2(rp.fieldRentalCents)} - ${$2(rp.matchManagerCents)}) = ${$2(pay.partnerTotalCents)}`;
-    });
-    partnerTerms.set(d.venueId, { cost: total / 100, label: `${rp.partnerSharePct}%, ${usd(rp.fieldRentalCents / 100)} floor`, math: lines.join("; ") });
-    continue;
-  }
   const model = modelForPeriod({ revenueModel: d.revenueModel, revenueModelNext: d.revenueModelNext, revenueModelFrom: d.revenueModelFrom } as never, weekStart);
-  if (model === "per_match_fee" && d.perMatchFeeCents != null) {
-    partnerTerms.set(d.venueId, { cost: (ms.length * d.perMatchFeeCents) / 100, label: `${usd(d.perMatchFeeCents / 100)} fee`, math: `${ms.length} matches x ${$2(d.perMatchFeeCents)}` });
-    continue;
-  }
-  if (model === "flat_percentage" || model === "flat_percentage_with_members") {
-    const vName = (fvById.get(d.venueId)?.venue_name ?? "").toLowerCase();
-    const prCents = daily.filter((x) => String(x.type) === "Private Rental" && x.fin_venue_id != null && (fvById.get(Number(x.fin_venue_id))?.venue_name ?? "").toLowerCase().includes(vName))
-      .reduce((s, x) => s + Number(x.gross_cents), 0);
-    let memberCents = 0, memberNote = "";
-    if (model === "flat_percentage_with_members") {
-      const active = regs.filter((r) => r.field_id != null && costLinks.get(r.field_id) === d.venueId && !isFakePlayerEmail(r.email) && !r.match_canceled);
-      const po = periodOwed(active as never, [], weekStart, weekEnd, { revenueModel: d.revenueModel, revenueSharePct: d.revenueSharePct, revenueModelNext: d.revenueModelNext,
-        revenueModelFrom: d.revenueModelFrom, perMatchFeeCents: d.perMatchFeeCents, memberSpotRateCents: null, matchList: [] } as never);
-      memberCents = Math.round((po.memberRevenue ?? 0) * 100);
-      memberNote = ` + ${po.memberSpots ?? 0} member spots x ${$2(po.memberRateCents ?? 0)}`;
-    }
-    const base = revCents + prCents + memberCents;
-    const cost = Math.round((base * d.revenueSharePct) / 100) / 100;
-    partnerTerms.set(d.venueId, { cost, label: `${d.revenueSharePct}% share${model === "flat_percentage_with_members" ? " + members" : ""}`,
-      math: `${d.revenueSharePct}% x (${$2(revCents)} revenue${prCents ? ` + ${$2(prCents)} private rental` : ""}${memberNote}) = ${d.revenueSharePct}% x ${$2(base)} = $${cost.toFixed(2)}` });
-    continue;
-  }
-  partnerTerms.set(d.venueId, { cost: fieldCostsPayout.get(d.venueId) ?? 0, label: "share", math: "Field Costs' payout (model not recomputed here)" });
+  const cancelRentalCents = rp && rp.cancellationFeeEnabled ? rp.fieldRentalCents : 0;
+  const nCx = cancelRentalCents ? ms.filter((m) => m.cancelled && isLowPlayerCharged(m)).length : 0;
+  const label = rp ? `${rp.partnerSharePct}%, ${usd(rp.fieldRentalCents / 100)} floor`
+    : model === "per_match_fee" && d.perMatchFeeCents != null ? `${usd(d.perMatchFeeCents / 100)} fee`
+    : `${d.revenueSharePct}% share${model === "flat_percentage_with_members" ? " + members" : ""}`;
+  partnerTerms.set(d.venueId, { cost: base + (nCx * cancelRentalCents) / 100, label, cancelRentalCents,
+    math: `Field Costs' payout $${base.toFixed(2)}${nCx ? ` + ${nCx} low-player cancels x $${(cancelRentalCents / 100).toFixed(2)}` : ""}` });
 }
 
 // Spots.
-type Spot = { free: number; fresh: number; credits: number };
+type Spot = { free: number; fresh: number; credits: number; members: number };
 const spotBy = new Map<number, Spot>();
 let freeUnclassified = 0;
 for (const r of roster) {
   const mid = Number(r.match_api_id);
   if (!weekMadeIds.has(mid) || !kept(r) || !isReal(r)) continue;
-  const s = spotBy.get(mid) ?? spotBy.set(mid, { free: 0, fresh: 0, credits: 0 }).get(mid)!;
+  const s = spotBy.get(mid) ?? spotBy.set(mid, { free: 0, fresh: 0, credits: 0, members: 0 }).get(mid)!;
   if (r.paid_status === "FREE") {
     const pt = payTypeOf.get(`${mid}|${r.user_id}|FREE`);
     if (pt === undefined) freeUnclassified += 1;
@@ -504,24 +467,65 @@ for (const r of roster) {
   if (r.is_first_match === true) s.fresh += 1;
   s.credits += Number(r.credit_amount ?? 0);
 }
+/* MEMBERS, VALUED AS THE HATTRICK TERMS VALUE THEM (periodOwed): a member spot is a MEMBER row that was
+ * played (not player-cancelled), not a host's guest seat, not a fake account. Its value is the CITY's
+ * average drop-in charge per played DAILY PAID spot this week (guests' $0 rows included, booking price
+ * incl. credits, no service fee), from the same rows. */
+const playedReg = (r: (typeof regs)[number]) => weekMadeIds.has(Number(r.match_api_id)) && !isFakePlayerEmail(r.email) && !r.match_canceled && !(r.player_canceled_at && r.player_canceled_at.trim() !== "");
+const dropIn = new Map<string, { n: number; sum: number }>();
+for (const r of regs) {
+  if (!playedReg(r)) continue;
+  const m = matchById.get(Number(r.match_api_id));
+  if (!m) continue;
+  if (r.payment_type === "MEMBER" && r.user_type !== "GUEST") { const s = spotBy.get(m.id) ?? spotBy.set(m.id, { free: 0, fresh: 0, credits: 0, members: 0 }).get(m.id)!; s.members += 1; }
+  if (r.payment_type === "DAILY PAID") { const d = dropIn.get(m.city) ?? dropIn.set(m.city, { n: 0, sum: 0 }).get(m.city)!; d.n += 1; d.sum += Number(r.match_price_paid ?? 0) || 0; }
+}
+const memberRateOf = (cityKey: string) => { const d = dropIn.get(cityKey); return d && d.n ? Math.round((d.sum / d.n) * 100) / 100 : 0; };
 
-type FieldMoney = { place: string; rateLabel: string; made: number; cxl: number; revenue: number; cost: number; net: number; free: number; fresh: number; credits: number };
-type CityMoney = { label: string; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; financeWithFee: number; venmo: number };
-const isCharged = (m: M) => { const i = chargeInfo[String(m.id)]; if (!i) return false; return i.override ? i.override.charged : i.reason === "players"; };
-const money: CityMoney[] = cities.map((c) => {
+// Launch: fin_venues.launch_date (the field launch plan), else the venue's first played match.
+const launchOfVenue = new Map<number, { ymd: string; fallback: boolean }>();
+const linksByVenue = new Map<number, number[]>();
+for (const [f, v] of venueOfField) (linksByVenue.get(v) ?? linksByVenue.set(v, []).get(v)!).push(f);
+for (const v of vRes.data ?? []) if (v.launch_date) launchOfVenue.set(Number(v.id), { ymd: String(v.launch_date).slice(0, 10), fallback: false });
+const firstPlayed = async (fieldIds: number[]) => {
+  const { data, error } = await sb.from("mdapi_matches").select("start_date").in("field_id", fieldIds).eq("is_cancelled", false).is("deleted_at", null).order("start_date", { ascending: true }).limit(1);
+  if (error) throw new Error(`first match: ${error.message}`);
+  return data?.[0]?.start_date ? String(data[0].start_date).slice(0, 10) : null;
+};
+const launchFallbacks: string[] = [];
+
+type FieldMoney = { place: string; rateLabel: string; launched: string | null; liveWeeks: number | null; total: number; made: number; cxl: number;
+  cash: number; members: number; memberValue: number; revenue: number; cost: number; net: number; free: number; fresh: number; credits: number };
+type CityMoney = { key: string; label: string; memberRate: number; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; financeWithFee: number; venmo: number };
+const isCharged = isLowPlayerCharged;
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000);
+const money: CityMoney[] = [];
+for (const c of cities) {
   const wk = matches.filter((m) => m.city === c.key && inWeek(m.day, weekStart));
-  const rows = new Map<string, FieldMoney & { rates: Set<number>; slots: Set<string>; partnerVenues: Set<number> }>();
-  const rowOf = (m: M) => { const p = placeOf(m); return rows.get(p) ?? rows.set(p, { place: p, rateLabel: "", made: 0, cxl: 0, revenue: 0, cost: 0, net: 0, free: 0, fresh: 0, credits: 0, rates: new Set(), slots: new Set(), partnerVenues: new Set() }).get(p)!; };
+  const memberRate = memberRateOf(c.key);
+  type Acc = FieldMoney & { rates: Set<number>; slots: Set<string>; partnerVenues: Set<number>; venueId: number | null; fieldIds: Set<number> };
+  const rows = new Map<string, Acc>();
+  const rowOf = (m: M) => {
+    const p = placeOf(m);
+    const r = rows.get(p) ?? rows.set(p, { place: p, rateLabel: "", launched: null, liveWeeks: null, total: 0, made: 0, cxl: 0, cash: 0, members: 0, memberValue: 0, revenue: 0, cost: 0, net: 0,
+      free: 0, fresh: 0, credits: 0, rates: new Set(), slots: new Set(), partnerVenues: new Set(), venueId: m.fieldId != null ? venueOfField.get(m.fieldId) ?? null : null, fieldIds: new Set() }).get(p)!;
+    if (m.fieldId != null) r.fieldIds.add(m.fieldId);
+    return r;
+  };
   for (const m of wk) {
+    if (m.cancelled && reasonOf(m) === "slate_change") continue;
     const v = billedVenue(m);
-    // A partner field's deal decides what a cancel costs (the dashboard's payout), so it is not counted here.
-    const chargedCancel = m.cancelled && v != null && !isPartner(v) && v.charge_on_cancel && isCharged(m);
-    if (m.cancelled && !chargedCancel) continue;
     const row = rowOf(m);
+    row.total += 1;
+    const partnerCxl = m.cancelled && v != null && isPartner(v) && (partnerTerms.get(v.id)?.cancelRentalCents ?? 0) > 0 && isCharged(m);
+    const chargedCancel = partnerCxl || (m.cancelled && v != null && !isPartner(v) && v.charge_on_cancel && isCharged(m));
+    // The grey rate shows even when the week's only match there was a cancel the field does not charge.
+    if (v && !isPartner(v) && v.billing_type === "per_match") row.rates.add(v.rate_days ? rateForYmd(v.rate_days, v.per_match_rate, m.day) : (v.per_match_rate ?? 0));
+    if (m.cancelled && !chargedCancel) continue;
     if (m.cancelled) row.cxl += 1; else {
       row.made += 1;
-      row.revenue += (revByMatch.get(m.id) ?? 0) / 100;
-      const s = spotBy.get(m.id); if (s) { row.free += s.free; row.fresh += s.fresh; row.credits += s.credits / 100; }
+      row.cash += (revByMatch.get(m.id) ?? 0) / 100;
+      const s = spotBy.get(m.id); if (s) { row.free += s.free; row.fresh += s.fresh; row.credits += s.credits / 100; row.members += s.members; }
     }
     if (!v) continue;
     if (isPartner(v)) { row.partnerVenues.add(v.id); continue; }
@@ -531,28 +535,45 @@ const money: CityMoney[] = cities.map((c) => {
     if (v.bills_per_reservation) { const k = `${m.fieldId}|${m.day}|${m.time}`; if (row.slots.has(k)) continue; row.slots.add(k); }
     row.cost += rate;
   }
-  const out: FieldMoney[] = [...rows.values()].map((r) => {
+  const out: FieldMoney[] = [];
+  for (const r of rows.values()) {
     let cost = r.cost;
     for (const vid of r.partnerVenues) cost += partnerTerms.get(vid)?.cost ?? 0;
     const rates = [...r.rates].sort((a, b) => a - b).map((x) => usd(x));
     const shareLabels = [...r.partnerVenues].map((vid) => partnerTerms.get(vid)?.label ?? "share");
-    const rateLabel = [...rates, ...shareLabels].join("/") || "no rate";
-    return { place: r.place, rateLabel, made: r.made, cxl: r.cxl, revenue: r.revenue, cost, net: r.revenue - cost, free: r.free, fresh: r.fresh, credits: r.credits };
-  }).sort((a, b) => a.net - b.net || a.place.localeCompare(b.place));
-  const sum = (k: "made" | "cxl" | "revenue" | "cost" | "net" | "free" | "fresh" | "credits") => out.reduce((s, r) => s + r[k], 0);
-  const total: FieldMoney = { place: "Total", rateLabel: "", made: sum("made"), cxl: sum("cxl"), revenue: sum("revenue"), cost: sum("cost"), net: sum("net"), free: sum("free"), fresh: sum("fresh"), credits: sum("credits") };
+    let launch = r.venueId != null ? launchOfVenue.get(r.venueId) ?? null : null;
+    if (!launch) {
+      const ids = r.venueId != null ? linksByVenue.get(r.venueId) ?? [...r.fieldIds] : [...r.fieldIds];
+      const first = ids.length ? await firstPlayed(ids) : null;
+      if (first) { launch = { ymd: first, fallback: true }; if (r.venueId != null) launchOfVenue.set(r.venueId, launch); }
+    }
+    if (launch?.fallback) launchFallbacks.push(`${c.label} ${r.place} (${launch.ymd})`);
+    const memberValue = Math.round(r.members * memberRate * 100) / 100;
+    const revenue = r.cash + memberValue;
+    out.push({ place: r.place, rateLabel: [...rates, ...shareLabels].join("/") || "no rate", launched: launch?.ymd ?? null,
+      liveWeeks: launch ? Math.max(0, Math.floor(daysBetween(launch.ymd, weekEnd) / 7)) : null, total: r.total, made: r.made, cxl: r.cxl,
+      cash: r.cash, members: r.members, memberValue, revenue, cost, net: revenue - cost, free: r.free, fresh: r.fresh, credits: r.credits });
+  }
+  out.sort((a, b) => a.net - b.net || a.place.localeCompare(b.place));
+  const sum = (k: "total" | "made" | "cxl" | "cash" | "members" | "memberValue" | "revenue" | "cost" | "net" | "free" | "fresh" | "credits") => out.reduce((s, r) => s + r[k], 0);
+  const total: FieldMoney = { place: "Total", rateLabel: "", launched: null, liveWeeks: null, total: sum("total"), made: sum("made"), cxl: sum("cxl"), cash: sum("cash"),
+    members: sum("members"), memberValue: sum("memberValue"), revenue: sum("revenue"), cost: sum("cost"), net: sum("net"), free: sum("free"), fresh: sum("fresh"), credits: sum("credits") };
   const dRows = daily.filter((d) => String(d.city) === c.label && String(d.type) === "DPP");
-  return { label: c.label, rows: out, total,
+  money.push({ key: c.key, label: c.label, memberRate, rows: out, total,
     financeCharged: dRows.filter((d) => d.source === "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100,
     financeWithFee: dRows.filter((d) => d.source === "Stripe").reduce((s, d) => s + Number(d.gross_cents) + Number(d.reversal_cents), 0) / 100,
-    venmo: dRows.filter((d) => d.source !== "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100 };
-});
-const moneyBlock = (cm: CityMoney) => {
+    venmo: dRows.filter((d) => d.source !== "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100 });
+}
+const moneyByKey = new Map(money.map((m) => [m.key, m]));
+const fmtLaunch = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10))}/${ymd.slice(2, 4)}` : "");
+/** The city's Money by Field table, for the bottom of its card. Scrolls sideways inside the card. */
+const moneyTable = (cm: CityMoney) => {
   const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
-    + `<td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.revenue)}</td><td>${usd(r.cost)}</td><td class="${r.net < 0 ? "neg" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
-  return `<section class="card money"><h2>${esc(cm.label)}</h2><div class="tw"><table>
-<thead><tr><th class="f">Field</th><th>Matches</th><th>Cancelled (charged)</th><th>Revenue</th><th>Field cost</th><th>Net</th><th>Free</th><th>New</th><th>Credits</th></tr></thead>
-<tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></section>`;
+    + `<td class="d">${fmtLaunch(r.launched)}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.revenue)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td>`
+    + `<td>${usd(r.cost)}</td><td class="${r.net < 0 ? "neg" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
+  return `<div class="money"><div class="k">Money by Field</div><div class="tw"><table>
+<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Revenue</th><th>Members</th><th>Member<br>value</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>New</th><th>Credits</th></tr></thead>
+<tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></div>`;
 };
 
 /* ── HTML: the Nov 22 page's markup and CSS, unchanged ─────────────────────────────────────────── */
@@ -578,7 +599,7 @@ const card = (c: City) => {
 <div class="top"><div><h2><span class="dot"></span>${esc(c.label)}</h2>
 <div class="stats"><span class="pill">${c.matches} matches</span><span class="pill ok">${c.made} made</span><span class="pill bad">${c.low} cancelled</span>${rv}</div></div>
 <div class="trend"><div class="tl">Last 4 weeks${arrow(c.bars[3], c.bars[2])}</div><div class="bars">${bars}</div></div></div>
-${rows}</section>`;
+${rows}${moneyByKey.has(c.key) ? moneyTable(moneyByKey.get(c.key)!) : ""}</section>`;
 };
 const CSS = `body{margin:0;background:#f4eee1;font-family:-apple-system,"Helvetica Neue",Helvetica,Arial,sans-serif;color:#15241f}
 .wrap{max-width:780px;margin:0 auto;padding:28px 18px 40px}
@@ -604,12 +625,12 @@ h2{margin:0 0 8px;font-size:20px;color:#003326;display:flex;align-items:center;g
 .n{display:inline-block;background:#ffe6e1;color:#b8321f;border-radius:6px;font-size:12px;font-weight:700;padding:0 6px;margin:0 4px}
 .t{color:#4a5a55}
 .up{color:#0f9d58} .down{color:#d93a25}
-h3.sec{margin:26px 0 12px;font-size:20px;color:#003326}
-.money h2{margin-bottom:6px} .tw{overflow-x:auto}
-.money table{width:100%;border-collapse:collapse;font-size:14px}
-.money th{font-size:12px;color:#6b7a75;font-weight:600;text-align:right;padding:4px 6px;border-bottom:1px solid #f0ece2;vertical-align:bottom}
-.money td{text-align:right;padding:5px 6px;border-top:1px solid #f0ece2;white-space:nowrap;font-variant-numeric:tabular-nums}
-.money th.f,.money td.f{text-align:left} .money td.f .t{font-size:12px;margin-left:4px}
+.money{border-top:1px solid #f0ece2;padding-top:8px;margin-top:2px} .money .k{width:auto;margin-bottom:4px}
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.money table{border-collapse:collapse;font-size:12px;min-width:100%}
+.money th{font-size:10.5px;line-height:1.2;color:#6b7a75;font-weight:600;text-align:right;padding:3px 4px;border-bottom:1px solid #f0ece2;vertical-align:bottom}
+.money td{text-align:right;padding:3px 4px;white-space:nowrap;border-top:1px solid #f0ece2;font-variant-numeric:tabular-nums}
+.money th.f,.money td.f,.money th.d,.money td.d{text-align:left} .money td.f .t{display:block;font-size:10.5px;line-height:1.1}
 .money tr.tot td{font-weight:700;border-top:2px solid #003326}
 .money td.neg{color:#d93a25;font-weight:700}
 .foot{font-size:12px;color:#6b7a75;text-align:center;margin-top:10px}
@@ -621,9 +642,7 @@ ${CSS}
 <header><h1>Last Week by City</h1><p>${range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
 ${cities.map(card).join("")}
 <div class="foot">Player Reviews are average stars out of 5. Arrows compare with the week before.</div>
-<h3 class="sec">Money by Field</h3>
-${money.map(moneyBlock).join("")}
-<div class="foot">Revenue is cash paid for these matches, by match date, net of refunds, before Stripe fees, service fee included, credits not counted. Field cost is Finance &gt; Field Costs per match; partner fields are their terms applied to this page&#39;s revenue. Grey is cost per match. Sorted by net, worst first.</div>
+<div class="foot">Money by Field: Revenue is cash paid for these matches by match date (refunds out, before Stripe fees, service fee in, credits not counted) plus Member value, member spots played at the city&#39;s average drop-in price for the week. Field cost is Finance &gt; Field Costs; partner fields are their Field Costs payout, plus Parmer&#39;s $160 rental on low-player cancels. Total excludes slate changes. Grey is cost per match or the partner terms. Sorted by net, worst first.</div>
 </div></body></html>
 `;
 if (/[—–]/.test(html)) throw new Error("The page contains an em or en dash.");
@@ -650,12 +669,13 @@ for (const c of cities) {
 
 console.log(`\nMONEY BY FIELD. Revenue joins ${piMatch.size} payment intents to ${txns.size} fin_txn rows (${[...typesSeen].map(([k, n]) => `${k} ${n}`).join(", ")}); ${usd(chargedInWeek / 100)} of it was charged inside the week.`);
 console.log(`Cancel one-offs table ${overridesAvailable ? "read" : "NOT PRESENT (0280 not applied)"}; FREE rows with no Finance payment type: ${freeUnclassified}.`);
-for (const [vid, t] of partnerTerms) console.log(`Partner ${fvById.get(vid)?.raw_venue_name}: ${t.label}. This page: ${t.math}. Field Costs' payout for the same matches: $${(fieldCostsPayout.get(vid) ?? 0).toFixed(2)}`);
+for (const [vid, t] of partnerTerms) console.log(`Partner ${fvById.get(vid)?.raw_venue_name}: ${t.label}. Cost: ${t.math}.`);
+console.log(`Launch date from the first played match (no fin_venues.launch_date): ${launchFallbacks.join(", ") || "none"}`);
 for (const cm of money) {
   const t = cm.total;
-  console.log(`\n${cm.label}: matches ${t.made}, charged cancels ${t.cxl}, revenue ${usd(t.revenue)}, cost ${usd(t.cost)}, net ${usd(t.net)}, free ${t.free}, new ${t.fresh}, credits ${usd(t.credits)}`);
-  console.log(`  Finance DPP by charge day in the week (fin_txn_daily, Stripe): ${usd(cm.financeCharged)} as Finance shows it (service fee stripped), ${usd(cm.financeWithFee)} with it; Venmo DPP ${usd(cm.venmo)}`);
-  for (const r of cm.rows) console.log(`  ${r.place} [${r.rateLabel}] ${r.made}+${r.cxl}cx rev ${usd(r.revenue)} cost ${usd(r.cost)} net ${usd(r.net)} free ${r.free} new ${r.fresh} cr ${usd(r.credits)}`);
+  console.log(`\n${cm.label}: total ${t.total}, played ${t.made}, charged cancels ${t.cxl}; cash ${usd(t.cash)} + member value ${usd(t.memberValue)} (${t.members} x $${cm.memberRate.toFixed(2)}) = revenue ${usd(t.revenue)}; cost ${usd(t.cost)}; net ${usd(t.net)}; free ${t.free}, new ${t.fresh}, credits ${usd(t.credits)}`);
+  console.log(`  Finance DPP by charge day in the week (fin_txn_daily, Stripe): ${usd(cm.financeCharged)} as Finance shows it, ${usd(cm.financeWithFee)} with the service fee; Venmo DPP ${usd(cm.venmo)}`);
+  for (const r of cm.rows) console.log(`  ${r.place} [${r.rateLabel}] launched ${r.launched ?? "?"} (${r.liveWeeks ?? "?"}w) ${r.total}/${r.made}/${r.cxl}cx cash ${usd(r.cash)} mem ${r.members}=${usd(r.memberValue)} rev ${usd(r.revenue)} cost ${usd(r.cost)} net ${usd(r.net)} free ${r.free} new ${r.fresh} cr ${usd(r.credits)}`);
 }
 const cardMade = new Map(cities.map((c) => [c.label, c.made]));
 for (const cm of money) if (cardMade.get(cm.label) !== cm.total.made) console.log(`MISMATCH: ${cm.label} card made ${cardMade.get(cm.label)} vs money ${cm.total.made}`);
