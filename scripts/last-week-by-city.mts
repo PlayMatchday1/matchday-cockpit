@@ -459,7 +459,16 @@ const memberRateFor = (cityKey: string, place: string): { rate: number; paid: nu
 type PartnerTerms = { cost: number; label: string; math: string; cancelRentalCents: number };
 const partnerTerms = new Map<number, PartnerTerms>();
 const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
-const isLowPlayerCharged = (m: M) => { const i = chargeInfo[String(m.id)]; if (!i) return false; return i.override ? i.override.charged : i.reason === "players"; };
+/* PAGE-ONLY "FIELD DIDN'T CHARGE THIS ONE". The real per-match toggle (fin_match_charge_overrides) waits on
+ * migration 0280, which is not applied, so these one-offs live here until it is, and then move there and are
+ * deleted from this list. They change this page only; Field Costs still charges them. */
+const PAGE_ONLY_UNCHARGED: Record<number, string> = {
+  22095: "PRUMC only billed 2 matches week of Nov 30 (Ryan, 2026-12-09)",   // PRUMC Sat 12/5 11 AM, low players
+};
+const isLowPlayerCharged = (m: M) => {
+  if (PAGE_ONLY_UNCHARGED[m.id]) return false;
+  const i = chargeInfo[String(m.id)]; if (!i) return false; return i.override ? i.override.charged : i.reason === "players";
+};
 for (const d of dashboards) {
   const ms = matches.filter((m) => inWeek(m.day, weekStart) && billedVenue(m)?.id === d.venueId);
   if (!ms.length) continue;
