@@ -1,6 +1,7 @@
 // LAST WEEK BY CITY (Ryan, 2026-12-09): the slate review's one-page city summary, as a static HTML file.
 //
-//   npx tsx scripts/last-week-by-city.mts 2026-11-30 [--out ~/Desktop/last-week-by-city-dec-6.html]
+//   npx tsx --conditions=react-server scripts/last-week-by-city.mts 2026-11-30 [--out ~/Desktop/last-week-by-city-dec-6.html]
+//   (--conditions=react-server lets it import Field Costs' own server-only reader, cancelChargeServer.ts.)
 //
 // The argument is the Monday the week starts on; the week is Monday to Sunday, compared on the match's
 // wall-clock start_date (the same string compare the Reviews page uses, so no timezone can move a match).
@@ -36,11 +37,19 @@ import { cancelReasonFor, type StaffReason } from "../src/lib/cancelReasons";
 import { rosterRowCounts } from "../src/lib/gamedayModel";
 import { isFakePlayerEmail } from "../src/lib/mdapiFakePlayer";
 import { isIssueTag, isLateTag, tagLabel } from "../src/lib/reviewsPulse";
+import { includedLinks } from "../src/lib/venueLinkFilter";
+import { venueCategory } from "../src/lib/venueResolver";
+import { resolveSplitRateVenueId } from "../src/lib/venueGroups";
+import { parseRateDays, rateForYmd } from "../src/lib/venuePay";
+import { RATES_FOR_SQL } from "../src/lib/revenueTxn";
+import { fetchLegacyMatchRegistrations, loadMembershipWindowsByUserId } from "../src/lib/mdapiMatchesRead";
+import { buildPartnerPayoutsByVenueMonth, fetchAllEnabledPartnerDashboards } from "../src/lib/partnerStats";
+import { reasonsFor, toCancelled } from "../src/lib/cancelChargeServer";
 
 /* ── ARGUMENTS ──────────────────────────────────────────────────────────────────────────────────── */
 const args = process.argv.slice(2);
 const weekStart = args.find((a) => /^\d{4}-\d{2}-\d{2}$/.test(a));
-if (!weekStart) { console.error("Usage: npx tsx scripts/last-week-by-city.mts YYYY-MM-DD (the Monday) [--out path]"); process.exit(2); }
+if (!weekStart) { console.error("Usage: npx tsx --conditions=react-server scripts/last-week-by-city.mts YYYY-MM-DD (the Monday) [--out path]"); process.exit(2); }
 const addDays = (ymd: string, n: number) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const dowOf = (ymd: string) => new Date(`${ymd}T12:00:00Z`).getUTCDay();
 if (dowOf(weekStart) !== 1) { console.error(`${weekStart} is not a Monday.`); process.exit(2); }
@@ -75,7 +84,7 @@ const chunks = <T,>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.lengt
 
 /* ── READ ───────────────────────────────────────────────────────────────────────────────────────── */
 const matchRows = await all("mdapi_matches", () => sb.from("mdapi_matches")
-  .select("api_id, field_id, field_title, city_name, start_date, start_date_utc, is_cancelled, auto_canceled, auto_canceled_minutes, min_player_count, max_player_count, updated_at, synced_at, deleted_at, manager_first_name, manager_last_name")
+  .select("api_id, field_id, field_title, city_name, start_date, start_date_utc, is_cancelled, auto_canceled, auto_canceled_minutes, min_player_count, max_player_count, player_count, fake_player_count, updated_at, synced_at, deleted_at, manager_first_name, manager_last_name")
   .gte("start_date", `${readFrom}T00:00:00`).lte("start_date", `${readTo}T23:59:59`) as never, "api_id");
 
 type M = { id: number; fieldId: number | null; fieldTitle: string; city: string; day: string; time: string; startUtc: string; cancelled: boolean;
@@ -96,7 +105,7 @@ const ids = matches.map((m) => m.id);
 // Rosters, then the fake accounts among their users.
 const roster: Row[] = [];
 for (const part of chunks(ids)) roster.push(...await all("mdapi_match_players", () => sb.from("mdapi_match_players")
-  .select("api_id, match_api_id, user_id, user_email, user_is_fake_player, paid_status, is_cancelled, canceled_at, refunded, deleted_at, synced_at")
+  .select("api_id, match_api_id, user_id, user_email, user_is_fake_player, paid_status, user_type, is_first_match, credit_amount, payment_intent_id, is_cancelled, canceled_at, refunded, deleted_at, synced_at")
   .in("match_api_id", part) as never, "api_id"));
 const userIds = [...new Set(roster.map((r) => Number(r.user_id)).filter(Number.isFinite))];
 const fakeUsers = new Set<number>();
@@ -304,6 +313,186 @@ const cities: City[] = cityKeys.map((key): City => {
   };
 }).filter((c) => c.matches > 0).sort((a, b) => a.label.localeCompare(b.label));
 
+/* ── MONEY BY FIELD (Ryan, 2026-12-09) ─────────────────────────────────────────────────────────────
+ * One block per city (the cards' cities), one row per field, sorted by net, worst first.
+ *   Matches    made matches (the cards' "made").
+ *   Revenue    BY MATCH DATE: every Stripe movement in fin_txn whose payment intent is on a roster row of
+ *              a made match this week, whenever it was charged, plus the refunds, failures and disputes
+ *              on those charges. Finance's own rule (fin_txn_daily, 0255): test, internal and excluded
+ *              rows out; net = gross + reversals - per-charge sales tax (revenueTxn's rates), Stripe fees
+ *              left in. Credits are not cash and are not in it. Venmo has no payment intent and cannot be
+ *              dated to a match, so it is not in it either (the report prints the week's Venmo DPP).
+ *   Field cost Field Costs' figure, match by match: made + charged cancels, each at the field's rate for its
+ *              weekday (per_match_rate, rate_days), one per slot where the field bills per reservation.
+ *              A cancel is charged only at a field set to bill cancels and only under cancelCharge.ts:
+ *              Not enough players (Field Costs' own reasonsFor), or a one-off in fin_match_charge_overrides.
+ *              Events carry no cost. Partner fields (profit share, Crossbar's fee) are the partner
+ *              dashboard's payout (buildPartnerPayoutsByVenueMonth) run on this week's rows only.
+ *   Free       FREE roster spots that are not a member's (Finance's payment_type FREE_NON_MEMBER).
+ *   New        MatchDay's isFirstMatch on a real, kept roster row.
+ *   Credits    creditAmount on real, kept roster rows (cents in the mirror).
+ * Spots (Free, New, Credits) count roster rows rosterRowCounts keeps, fakes out, as the cards do. */
+const weekMadeIds = new Set(matches.filter((m) => inWeek(m.day, weekStart) && !m.cancelled).map((m) => m.id));
+const matchById = new Map(matches.map((m) => [m.id, m]));
+const rawById = new Map(matchRows.map((r) => [Number(r.api_id), r]));
+const isReal = (r: Row) => !(r.user_is_fake_player === true || fakeUsers.has(Number(r.user_id)) || isFakePlayerEmail(r.user_email as string | null));
+const kept = (r: Row) => r.deleted_at == null && rosterRowCounts({ isCancelled: r.is_cancelled === true, canceledAt: (r.canceled_at as string | null) ?? null, refunded: r.refunded === true, paidStatus: (r.paid_status as string | null) ?? null });
+
+// Finance's payment type per roster row (member vs free), from the same reader Finance uses.
+const subs = await loadMembershipWindowsByUserId(sb as never);
+const regsAll = await fetchLegacyMatchRegistrations(sb as never, { fromDate: weekStart, toDate: weekEnd }, subs);
+const regs = regsAll.filter((r) => inWeek(r.match_start.slice(0, 10), weekStart));
+const payTypeOf = new Map<string, string | null>();
+for (const r of regs) payTypeOf.set(`${r.match_api_id}|${r.user_id}|${r.paid_status}`, r.payment_type);
+
+// Field Costs' cancel reasons and one-offs, for the week's cancelled matches.
+const wkCancelledRows = matchRows.filter((r) => r.is_cancelled === true && r.deleted_at == null && inWeek(String(r.start_date).slice(0, 10), weekStart));
+const { charges: chargeInfo, overridesAvailable } = await reasonsFor(sb, wkCancelledRows.map((r) => toCancelled(r)));
+
+// Venues and links, as useFinanceData builds them.
+const [vRes, lRes, aRes] = await Promise.all([sb.from("fin_venues").select("*"), sb.from("fin_venue_fields").select("*"), sb.from("fin_venue_aliases").select("*")]);
+if (vRes.error || lRes.error || aRes.error) throw new Error(`venues: ${(vRes.error ?? lRes.error ?? aRes.error)!.message}`);
+const alias = new Map((aRes.data ?? []).map((a) => [String(a.alias ?? "").trim(), String(a.canonical_venue ?? "").trim()]));
+type FV = { id: number; venue_name: string; raw_venue_name: string; city: string; billing_type: string; per_match_rate: number | null; rate_days: ReturnType<typeof parseRateDays>; charge_on_cancel: boolean; bills_per_reservation: boolean };
+const finVenues: FV[] = (vRes.data ?? []).map((v) => {
+  const raw = String(v.venue_name ?? "").trim();
+  return { id: Number(v.id), venue_name: alias.get(raw) ?? raw, raw_venue_name: raw, city: String(v.city ?? "").trim(), billing_type: String(v.billing_type ?? ""),
+    per_match_rate: v.per_match_rate == null ? null : Number(v.per_match_rate), rate_days: parseRateDays(v.rate_days), charge_on_cancel: v.charge_on_cancel !== false, bills_per_reservation: v.bills_per_reservation === true };
+});
+const fvById = new Map(finVenues.map((v) => [v.id, v]));
+const costLinks = new Map<number, number>(), regularPlay = new Set<number>();
+for (const l of includedLinks(lRes.data as never[]) as Row[]) { costLinks.set(Number(l.mdapi_field_id), Number(l.fin_venue_id)); if (l.counts_as_regular_play === true) regularPlay.add(Number(l.mdapi_field_id)); }
+/** The venue a match is billed to (field link, then Soccer Central's split by size), or null for an event. */
+const billedVenue = (m: M): FV | null => {
+  if (m.fieldId == null) return null;
+  const first = costLinks.get(m.fieldId);
+  if (first == null) return null;
+  const raw = rawById.get(m.id);
+  const mpc = raw?.max_player_count == null ? null : Math.round(Number(raw.max_player_count) || 0);
+  const vid = resolveSplitRateVenueId(first, m.day, finVenues as never, mpc);
+  if (vid == null) return null;
+  const category = regularPlay.has(m.fieldId) ? "regular" : venueCategory(m.fieldTitle);
+  if (category !== "regular") return null;
+  return fvById.get(vid) ?? null;
+};
+
+// Partner fields: the dashboard's payout over this week's rows only.
+const dashboards = await fetchAllEnabledPartnerDashboards(sb as never);
+const dashByVenue = new Map(dashboards.map((d) => [d.venueId, d]));
+const isPartner = (v: FV) => v.billing_type === "profit_share" || dashByVenue.get(v.id)?.revenueModel === "per_match_minus_manager";
+const dailyRes = await sb.from("fin_txn_daily").select("day, city, type, fin_venue_id, source, gross_cents, net_cents").gte("day", weekStart).lte("day", weekEnd);
+if (dailyRes.error) throw new Error(`fin_txn_daily: ${dailyRes.error.message}`);
+const daily = dailyRes.data ?? [];
+const payouts = buildPartnerPayoutsByVenueMonth(dashboards, finVenues as never, costLinks, regs as never,
+  daily.map((d) => ({ date: String(d.day), type: String(d.type), gross: Number(d.gross_cents) / 100, source: String(d.source), venue: d.fin_venue_id == null ? null : fvById.get(Number(d.fin_venue_id))?.venue_name ?? null, notes: null })));
+const partnerCost = new Map<number, number>();
+for (const [k, v] of payouts) { const vid = Number(k.split("|")[0]); partnerCost.set(vid, (partnerCost.get(vid) ?? 0) + v); }
+
+// Revenue by match date: payment intents on the made matches' rosters, then Finance's rule.
+const piMatch = new Map<string, number>();
+for (const r of roster) if (r.deleted_at == null && r.payment_intent_id && weekMadeIds.has(Number(r.match_api_id)) && !piMatch.has(String(r.payment_intent_id))) piMatch.set(String(r.payment_intent_id), Number(r.match_api_id));
+const txns = new Map<string, Row>();
+for (const part of chunks([...piMatch.keys()], 150)) {
+  const { data, error } = await sb.from("fin_txn").select("balance_txn_id, kind, gross_cents, city, type, source, charge_id, payment_intent_id, is_test, is_internal, exclude_reason, created_at_utc").in("payment_intent_id", part);
+  if (error) throw new Error(`fin_txn: ${error.message}`);
+  for (const t of data ?? []) txns.set(String(t.balance_txn_id), t);
+}
+const chargeMatch = new Map<string, number>();
+for (const t of txns.values()) if (t.charge_id && t.payment_intent_id) chargeMatch.set(String(t.charge_id), piMatch.get(String(t.payment_intent_id))!);
+for (const part of chunks([...chargeMatch.keys()], 150)) {
+  const { data, error } = await sb.from("fin_txn").select("balance_txn_id, kind, gross_cents, city, type, source, charge_id, payment_intent_id, is_test, is_internal, exclude_reason, created_at_utc").in("charge_id", part).in("kind", ["refund", "failed", "dispute"]);
+  if (error) throw new Error(`fin_txn reversals: ${error.message}`);
+  for (const t of data ?? []) txns.set(String(t.balance_txn_id), t);
+}
+const rateOf = (city: unknown) => { const c = String(city ?? "").trim(); return !c || c === "Deleted Account Revenue" ? RATES_FOR_SQL.p_default_rate : Number(RATES_FOR_SQL.p_rates[c] ?? 0); };
+/** Finance's net for one fin_txn row in cents (0255): money kinds only, exclusions out, tax off Stripe rows. */
+const netCents = (t: Row) => {
+  if (!["charge", "manual", "refund", "failed", "dispute"].includes(String(t.kind))) return 0;
+  if (t.is_test === true || t.is_internal === true || t.exclude_reason != null) return 0;
+  const g = Number(t.gross_cents);
+  const tax = t.source === "Stripe" && t.kind !== "manual" ? g - Math.round(g / (1 + rateOf(t.city))) : 0;
+  return g - tax;
+};
+const revByMatch = new Map<number, number>();
+const typesSeen = new Map<string, number>();
+let chargedInWeek = 0;
+for (const t of txns.values()) {
+  const mid = t.charge_id ? chargeMatch.get(String(t.charge_id)) : undefined;
+  const id = mid ?? piMatch.get(String(t.payment_intent_id));
+  if (id == null) continue;
+  const n = netCents(t);
+  revByMatch.set(id, (revByMatch.get(id) ?? 0) + n);
+  typesSeen.set(`${t.kind} ${t.type}`, (typesSeen.get(`${t.kind} ${t.type}`) ?? 0) + 1);
+  const day = new Date(String(t.created_at_utc)).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  if (inWeek(day, weekStart)) chargedInWeek += n;
+}
+
+// Spots.
+type Spot = { free: number; fresh: number; credits: number };
+const spotBy = new Map<number, Spot>();
+let freeUnclassified = 0;
+for (const r of roster) {
+  const mid = Number(r.match_api_id);
+  if (!weekMadeIds.has(mid) || !kept(r) || !isReal(r)) continue;
+  const s = spotBy.get(mid) ?? spotBy.set(mid, { free: 0, fresh: 0, credits: 0 }).get(mid)!;
+  if (r.paid_status === "FREE") {
+    const pt = payTypeOf.get(`${mid}|${r.user_id}|FREE`);
+    if (pt === undefined) freeUnclassified += 1;
+    if (pt !== "MEMBER") s.free += 1;
+  }
+  if (r.is_first_match === true) s.fresh += 1;
+  s.credits += Number(r.credit_amount ?? 0);
+}
+
+type FieldMoney = { place: string; rateLabel: string; made: number; cxl: number; revenue: number; cost: number; net: number; free: number; fresh: number; credits: number };
+type CityMoney = { label: string; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; venmo: number };
+const isCharged = (m: M) => { const i = chargeInfo[String(m.id)]; if (!i) return false; return i.override ? i.override.charged : i.reason === "players"; };
+const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
+const money: CityMoney[] = cities.map((c) => {
+  const wk = matches.filter((m) => m.city === c.key && inWeek(m.day, weekStart));
+  const rows = new Map<string, FieldMoney & { rates: Set<number>; slots: Set<string>; partnerVenues: Set<number> }>();
+  const rowOf = (m: M) => { const p = placeOf(m); return rows.get(p) ?? rows.set(p, { place: p, rateLabel: "", made: 0, cxl: 0, revenue: 0, cost: 0, net: 0, free: 0, fresh: 0, credits: 0, rates: new Set(), slots: new Set(), partnerVenues: new Set() }).get(p)!; };
+  for (const m of wk) {
+    const v = billedVenue(m);
+    // A partner field's deal decides what a cancel costs (the dashboard's payout), so it is not counted here.
+    const chargedCancel = m.cancelled && v != null && !isPartner(v) && v.charge_on_cancel && isCharged(m);
+    if (m.cancelled && !chargedCancel) continue;
+    const row = rowOf(m);
+    if (m.cancelled) row.cxl += 1; else {
+      row.made += 1;
+      row.revenue += (revByMatch.get(m.id) ?? 0) / 100;
+      const s = spotBy.get(m.id); if (s) { row.free += s.free; row.fresh += s.fresh; row.credits += s.credits / 100; }
+    }
+    if (!v) continue;
+    if (isPartner(v)) { row.partnerVenues.add(v.id); continue; }
+    if (v.billing_type !== "per_match") continue;
+    const rate = v.rate_days ? rateForYmd(v.rate_days, v.per_match_rate, m.day) : (v.per_match_rate ?? 0);
+    row.rates.add(rate);
+    if (v.bills_per_reservation) { const k = `${m.fieldId}|${m.day}|${m.time}`; if (row.slots.has(k)) continue; row.slots.add(k); }
+    row.cost += rate;
+  }
+  const out: FieldMoney[] = [...rows.values()].map((r) => {
+    let cost = r.cost;
+    for (const vid of r.partnerVenues) cost += partnerCost.get(vid) ?? 0;
+    const rates = [...r.rates].sort((a, b) => a - b).map((x) => usd(x));
+    const rateLabel = r.partnerVenues.size ? (rates.length ? `${rates.join("/")} + share` : "share") : rates.length ? rates.join("/") : "no rate";
+    return { place: r.place, rateLabel, made: r.made, cxl: r.cxl, revenue: r.revenue, cost, net: r.revenue - cost, free: r.free, fresh: r.fresh, credits: r.credits };
+  }).sort((a, b) => a.net - b.net || a.place.localeCompare(b.place));
+  const sum = (k: "made" | "cxl" | "revenue" | "cost" | "net" | "free" | "fresh" | "credits") => out.reduce((s, r) => s + r[k], 0);
+  const total: FieldMoney = { place: "Total", rateLabel: "", made: sum("made"), cxl: sum("cxl"), revenue: sum("revenue"), cost: sum("cost"), net: sum("net"), free: sum("free"), fresh: sum("fresh"), credits: sum("credits") };
+  const dRows = daily.filter((d) => String(d.city) === c.label && String(d.type) === "DPP");
+  return { label: c.label, rows: out, total,
+    financeCharged: dRows.filter((d) => d.source === "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100,
+    venmo: dRows.filter((d) => d.source !== "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100 };
+});
+const moneyBlock = (cm: CityMoney) => {
+  const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
+    + `<td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.revenue)}</td><td>${usd(r.cost)}</td><td class="${r.net < 0 ? "neg" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
+  return `<section class="card money"><h2>${esc(cm.label)}</h2><div class="tw"><table>
+<thead><tr><th class="f">Field</th><th>Matches</th><th>Cancelled (charged)</th><th>Revenue</th><th>Field cost</th><th>Net</th><th>Free</th><th>New</th><th>Credits</th></tr></thead>
+<tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></section>`;
+};
+
 /* ── HTML: the Nov 22 page's markup and CSS, unchanged ─────────────────────────────────────────── */
 const arrow = (now: number | null, before: number | null) => (now == null || before == null || now === before ? "" : now > before ? ` <span class="up">▲</span>` : ` <span class="down">▼</span>`);
 const range = weekStart.slice(5, 7) === weekEnd.slice(5, 7)
@@ -353,6 +542,14 @@ h2{margin:0 0 8px;font-size:20px;color:#003326;display:flex;align-items:center;g
 .n{display:inline-block;background:#ffe6e1;color:#b8321f;border-radius:6px;font-size:12px;font-weight:700;padding:0 6px;margin:0 4px}
 .t{color:#4a5a55}
 .up{color:#0f9d58} .down{color:#d93a25}
+h3.sec{margin:26px 0 12px;font-size:20px;color:#003326}
+.money h2{margin-bottom:6px} .tw{overflow-x:auto}
+.money table{width:100%;border-collapse:collapse;font-size:14px}
+.money th{font-size:12px;color:#6b7a75;font-weight:600;text-align:right;padding:4px 6px;border-bottom:1px solid #f0ece2;vertical-align:bottom}
+.money td{text-align:right;padding:5px 6px;border-top:1px solid #f0ece2;white-space:nowrap;font-variant-numeric:tabular-nums}
+.money th.f,.money td.f{text-align:left} .money td.f .t{font-size:12px;margin-left:4px}
+.money tr.tot td{font-weight:700;border-top:2px solid #003326}
+.money td.neg{color:#d93a25;font-weight:700}
 .foot{font-size:12px;color:#6b7a75;text-align:center;margin-top:10px}
 @media (max-width:560px){.top{flex-direction:column} .trend{text-align:left} .bars{justify-content:flex-start} .k{width:90px;flex-basis:90px}}`;
 const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Last Week by City</title>
@@ -362,6 +559,9 @@ ${CSS}
 <header><h1>Last Week by City</h1><p>${range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
 ${cities.map(card).join("")}
 <div class="foot">Player Reviews are average stars out of 5. Arrows compare with the week before.</div>
+<h3 class="sec">Money by Field</h3>
+${money.map(moneyBlock).join("")}
+<div class="foot">Revenue is cash paid for these matches, by match date, net of refunds and sales tax, credits not counted. Field cost is Finance &gt; Field Costs per match; partner fields are their share for the week. Grey is cost per match. Sorted by net, worst first.</div>
 </div></body></html>
 `;
 if (/[—–]/.test(html)) throw new Error("The page contains an em or en dash.");
@@ -385,3 +585,16 @@ for (const c of cities) {
   console.log(`  reviews: ${c.reviewLines.length ? c.reviewLines.map((x) => `${x.place} ${x.when} ${x.issue}`).join(" | ") : c.reviewNote}`);
   console.log(`  watch: ${c.watch ?? "(row left out)"}`);
 }
+
+console.log(`\nMONEY BY FIELD. Revenue joins ${piMatch.size} payment intents to ${txns.size} fin_txn rows (${[...typesSeen].map(([k, n]) => `${k} ${n}`).join(", ")}); ${usd(chargedInWeek / 100)} of it was charged inside the week.`);
+console.log(`Cancel one-offs table ${overridesAvailable ? "read" : "NOT PRESENT (0280 not applied)"}; FREE rows with no Finance payment type: ${freeUnclassified}.`);
+console.log(`Partner payouts this week: ${[...partnerCost].map(([v, n]) => `${fvById.get(v)?.raw_venue_name} ${usd(n)}`).join(", ") || "none"}`);
+for (const cm of money) {
+  const t = cm.total;
+  console.log(`\n${cm.label}: matches ${t.made}, charged cancels ${t.cxl}, revenue ${usd(t.revenue)}, cost ${usd(t.cost)}, net ${usd(t.net)}, free ${t.free}, new ${t.fresh}, credits ${usd(t.credits)}`);
+  console.log(`  Finance DPP net by charge day in the week (fin_txn_daily, Stripe): ${usd(cm.financeCharged)}; Venmo DPP ${usd(cm.venmo)}`);
+  for (const r of cm.rows) console.log(`  ${r.place} [${r.rateLabel}] ${r.made}+${r.cxl}cx rev ${usd(r.revenue)} cost ${usd(r.cost)} net ${usd(r.net)} free ${r.free} new ${r.fresh} cr ${usd(r.credits)}`);
+}
+const cardMade = new Map(cities.map((c) => [c.label, c.made]));
+for (const cm of money) if (cardMade.get(cm.label) !== cm.total.made) console.log(`MISMATCH: ${cm.label} card made ${cardMade.get(cm.label)} vs money ${cm.total.made}`);
+for (const r of wkCancelledRows) { const m = matchById.get(Number(r.api_id)); if (!m) continue; const fc = isCharged(m), card = reasonOf(m) === "players"; if (fc !== card) console.log(`Reason differs on ${m.id} ${placeOf(m)} ${m.day}: Field Costs charged=${fc}, card low-player=${card}`); }
