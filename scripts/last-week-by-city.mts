@@ -25,8 +25,9 @@
 //               30%. (The Nov 22 page's colours follow no single rule: Ryan's fallback, 2026-12-09.)
 // Warsaw (licensee) is left out, and so is a city with no matches by this count (only slate changes).
 // The Player Reviews and Watch lines are built mechanically; read them before the meeting. Player Reviews
-// uses only comments about the match (MATCH_TOPIC) or the issue tags; with nothing that qualifies it reads
-// "Mostly positive", and "All positive" when no review is under 4 stars.
+// is a list of up to 3 lines (field, day, issue) in fixed wording from issuesOf: patterns read from the
+// comment, then the issue tags. With nothing it can name it reads "Mostly positive", and "All positive"
+// when no review is under 4 stars.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -137,19 +138,26 @@ if (links.error || venues.error) throw new Error(`venues: ${(links.error ?? venu
 const venueName = new Map((venues.data ?? []).map((v) => [Number(v.id), String(v.venue_name ?? "").trim()]));
 const venueOfField = new Map((links.data ?? []).map((l) => [Number(l.mdapi_field_id), Number(l.fin_venue_id)]));
 /** The short names the slate review uses (Ryan, 2026-12-09), keyed by Health's venue name. Anything not
- *  here keeps its long name. Two venues sharing a short name (Lou Fusz Indoor and Outdoor) read as one. */
+ *  here keeps its long name. ONE SHORT NAME PER VENUE: Lou Fusz Indoor and Outdoor are different fields
+ *  and stay apart; placeOf stops the run if two long names ever reach the same short name. */
 const SHORT: Record<string, string> = {
   "LBJ Early College High School": "LBJ", "Hattrick": "Hattrick L.", "Hattrick T. - Tomball": "Hattrick T.",
-  "PARMER Stadium": "Parmer", "ATH Katy": "Katy", "Keswick Park": "Keswick", "Keswick ATL Field 2": "Keswick",
-  "PRUMC": "PRUMC", "Scissortail Park": "Scissortail", "Lou Fusz Indoor": "Lou Fusz", "Lou Fusz Outdoor": "Lou Fusz",
-  "J. J. Pearce High School": "JJ", "JJ PEARCE": "JJ", "Bob Jones Park": "Bob Jones",
+  "Hattrick Oakridge": "Hattrick O.", "PARMER Stadium": "Parmer", "ATH Katy": "Katy", "ATH Pearland": "Pearland",
+  "Keswick Park": "Keswick", "PRUMC": "PRUMC", "Oglethorpe Stadium": "Ogle", "Scissortail Park": "Scissortail",
+  "Lou Fusz Indoor": "Lou Fusz In", "Lou Fusz Outdoor": "Lou Fusz Out", "J. J. Pearce High School": "JJ",
+  "Bob Jones Park": "Bob Jones", "Crossbar Rowlett": "Crossbar", "Saginaw High School": "Saginaw",
   "Zipp Family Sports Park (New Braunfels)": "Zipp", "STAR": "STAR", "Wheatley Heights Sport Complex": "Wheatley",
   "Soccer Central": "Soccer Central", "Crockett High School": "Crockett", "NEMP": "NEMP", "KISC (Katy Intl)": "KISC",
 };
+const longOfShort = new Map<string, string>();
 const placeOf = (m: { fieldId: number | null; fieldTitle: string }) => {
   const v = m.fieldId != null ? venueOfField.get(m.fieldId) : undefined;
-  const long = (v != null ? venueName.get(v) : null) || m.fieldTitle || `Field ${m.fieldId ?? "?"}`;
-  return SHORT[long] ?? long;
+  const long = ((v != null ? venueName.get(v) : null) || m.fieldTitle || `Field ${m.fieldId ?? "?"}`).trim();
+  const shortName = SHORT[long] ?? long;
+  const seen = longOfShort.get(shortName);
+  if (seen != null && seen !== long) throw new Error(`Short name "${shortName}" would merge "${seen}" and "${long}".`);
+  longOfShort.set(shortName, long);
+  return shortName;
 };
 const placeByTitle = new Map<string, string>();
 for (const m of matches) placeByTitle.set(`${m.city}|${m.fieldTitle}`, placeOf(m));
@@ -184,29 +192,52 @@ const slotOf = (m: M) => `${placeOf(m)}|${dowOf(m.day)}|${m.time}`;
 const md = (ms: M[]) => Math.round((ms.filter((m) => !m.cancelled && m.cap != null).reduce((s, m) => s + m.real, 0) / 18) * 10) / 10;
 const avg = (rs: R[]) => (rs.length ? rs.reduce((s, r) => s + r.stars, 0) / rs.length : null);
 const CITY_LABEL: Record<string, string> = { "Dallas / Fort Worth": "Dallas", "Oklahoma City": "OKC" };
-const noDash = (s: string) => s.replace(/\s*[—–]\s*/g, ", ").replace(/\s+/g, " ").trim();
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-/** A comment's first sentence, cut at a word near 70 characters. */
-const short = (c: string) => {
-  const first = noDash(c).split(/(?<=[.!?])\s+/)[0].replace(/[.!?]+$/, "");
-  if (first.length <= 70) return first;
-  return `${first.slice(0, 70).replace(/\s+\S*$/, "")}...`;
-};
-const NO_SHOW = /no.?show|no (match )?(manager|host)|(manager|host) (did ?n[o']t|never|wasn'?t) (show|come|there)|without a (manager|host)/i;
 
 type City = {
   key: string; label: string; made: number; low: number; matches: number; otherCancels: Record<string, number>;
   rate: number | null; colour: "g" | "y" | "r" | "w"; stars: number | null; prevStars: number | null; reviewCount: number;
-  bars: number[]; cancels: { place: string; n: number; when: string }[]; reviewLine: string; watch: string | null;
+  bars: number[]; cancels: { place: string; n: number; when: string }[]; reviewLines: { place: string; when: string; issue: string }[]; reviewNote: string; watch: string | null;
 };
 
 const cityKeys = [...new Set(matches.filter((m) => inWeek(m.day, weekStart)).map((m) => m.city))];
-/** ONLY COMMENTS ABOUT THE MATCH ITSELF (Ryan, 2026-12-09): the manager or host, the field, lights,
+/** (Superseded by issuesOf below; kept as the record of the rule.) ONLY COMMENTS ABOUT THE MATCH ITSELF (Ryan, 2026-12-09): the manager or host, the field, lights,
  *  teams and balance, the start, organisation, how rough it was, numbers on the day. "First game, came
  *  right out of tryouts and didnt make the team" is about the player and does not qualify, which is why
  *  game, team (singular), play and match are not on the list. */
 const MATCH_TOPIC = /\b(manager|host|ref|referee|field|turf|grass|lights?|teams|balanced?|imbalanced?|unbalanced|uneven|unfair|stacked|late|start(ed|ing)?|wait(ed|ing)?|organi[sz](ed|ation)|disorgani[sz]ed|chaos|chaotic|rough|aggressive|dangerous|injur(y|ed|ies)|physical|fouls?|balls?|goals?|bibs?|pinnies|vests?|players|show(ed)? up|no.?show|skill|level|competitive|minutes|parking|bathrooms?|space|crowded|subs?|rotation|rotat(e|ing)|\d+\s?v\s?\d+|cancel(l?ed)?)\b/i;
-const aboutMatch = (c: string) => MATCH_TOPIC.test(c);
+void MATCH_TOPIC;
+
+/* A REVIEW'S ISSUES, IN OUR WORDS (Ryan, 2026-12-09): lowercase, a few words, nothing copied from the
+ * player. A comment is read for what the tags cannot say (no-show, non-payers, numbers, turf, balls);
+ * the issue tags fill in. A comment that matches none of these patterns (the tryout comment, "shit
+ * comp") contributes nothing. Ordered by how much it matters; a line shows the top two. */
+const ISSUE_ORDER = ["manager no-show", "non-payers joined", "rude manager", "manager late", "late start", "poor field",
+  "imbalanced teams", "uneven numbers", "disorganized", "poor equipment"] as const;
+const COMMENT_ISSUES: [RegExp, string][] = [
+  [/\bno (match )?(manager|manger|host)\b|\b(manager|manger|host)\b.{0,25}\b(not|never|didn'?t|did not|wasn'?t)\b.{0,12}\b(show|present|there|around|come)|\bnever showed\b|\bdidn'?t show\b|\bno.?show\b/i, "manager no-show"],
+  [/with ?out paying|without paying|claimed they paid|didn'?t pay|not paying|non.?payers?/i, "non-payers joined"],
+  [/\b(start(ed)? late|late start)\b/i, "late start"],
+  [/\b\d{1,2}\s?v\s?\d{1,2}\b|\bplayed \d{1,2}-\d{1,2}\b/i, "uneven numbers"],
+  [/\b(turf|pitch|dips|seams|grass)\b/i, "poor field"],
+  [/\b(balls?|pinnies|pinnie|pennies|bibs?)\b/i, "poor equipment"],
+  [/\b(imbalanc\w*|unbalanc\w*|uneven teams|stacked)\b|one team was/i, "imbalanced teams"],
+];
+const TAG_ISSUES: Record<string, string> = {
+  "UNORGANIZED": "disorganized", "SOMEWHAT DISORGANIZED": "disorganized", "IMBALANCED MATCH": "imbalanced teams",
+  "SLIGHTLY IMBALANCED": "imbalanced teams", "MANAGER WAS LATE": "manager late", "MINOR DELAYS": "late start",
+  "POOR EQUIPMENT": "poor equipment", "MINOR EQUIPMENT ISSUES": "poor equipment", "POOR FIELD": "poor field",
+  "FIELD COULD BE BETTER": "poor field", "RUDE MANAGER": "rude manager", "UNFRIENDLY MANAGER": "rude manager",
+};
+const issuesOf = (r: { comment: string; tags: string[] }): string[] => {
+  const c = r.comment.replace(/[\u2018\u2019]/g, "'");
+  const out = new Set<string>();
+  for (const [rx, issue] of COMMENT_ISSUES) if (rx.test(c)) out.add(issue);
+  for (const t of r.tags) if (isIssueTag(t)) out.add(TAG_ISSUES[t.trim().toUpperCase()] ?? tagLabel(t).toLowerCase());
+  if (out.has("manager no-show")) out.delete("manager late");
+  const rank = (i: string) => { const k = (ISSUE_ORDER as readonly string[]).indexOf(i); return k < 0 ? ISSUE_ORDER.length : k; };
+  return [...out].sort((a, b) => rank(a) - rank(b));
+};
 const cities: City[] = cityKeys.map((key): City => {
   const cm = matches.filter((m) => m.city === key);
   const wk = cm.filter((m) => inWeek(m.day, weekStart));
@@ -228,24 +259,24 @@ const cities: City[] = cityKeys.map((key): City => {
   const cr = reviews.filter((r) => r.city === key && inWeek(r.day, weekStart));
   const pr = reviews.filter((r) => r.city === key && inWeek(r.day, addDays(weekStart, -7)));
   const stars = avg(cr), prevStars = avg(pr);
-  const low = cr.filter((r) => r.stars < 4);
-  let reviewLine = cr.length === 0 ? "No reviews" : "All positive";
-  if (low.length) {
-    // One entry per match (field and kickoff), lowest average first; the issue is the first comment's
-    // first sentence, else the issue tags.
-    const byMatch = new Map<string, R[]>();
-    for (const r of low) { const k = `${r.place}|${r.day}`; (byMatch.get(k) ?? byMatch.set(k, []).get(k)!).push(r); }
-    const items = [...byMatch.values()].sort((a, b) => avg(a)! - avg(b)! || b.length - a.length).map((rs) => {
-      const r0 = rs[0];
-      const commented = rs.filter((r) => aboutMatch(r.comment)).sort((a, b) => a.stars - b.stars)[0];
-      const tags = [...new Set(rs.flatMap((r) => r.tags).filter(isIssueTag).map(tagLabel))];
-      // The issue tags (the review's own labels, all about the match) stand in when no comment qualifies.
-      const issue = commented ? short(commented.comment) : tags.length ? tags.slice(0, 2).join(", ").toLowerCase() : "";
-      return { text: `${r0.place} ${DOW[dowOf(r0.day)]} ${fmtDate(r0.day)}, ${issue}`, hasWords: issue !== "" };
-    });
-    const worded = items.filter((i) => i.hasWords);
-    reviewLine = worded.length ? worded.slice(0, 2).map((i) => i.text).join(". ") : "Mostly positive";
+  // PLAYER REVIEWS (Ryan, 2026-12-09): a list, one line per review under 4 stars that says something
+  // issuesOf can name, lowest-rated first. Reviews of the same match (field and day) share one line with
+  // their issues together, so ten reviews of one no-show do not fill the list. At most 3 lines.
+  const rank = (i: string) => { const k = (ISSUE_ORDER as readonly string[]).indexOf(i); return k < 0 ? ISSUE_ORDER.length : k; };
+  const lineOf = new Map<string, { place: string; day: string; stars: number; issues: Set<string> }>();
+  for (const r of cr.filter((x) => x.stars < 4).sort((a, b) => a.stars - b.stars)) {
+    const iss = issuesOf(r);
+    if (!iss.length) continue;
+    const k = `${r.place}|${r.day}`;
+    const l = lineOf.get(k) ?? lineOf.set(k, { place: r.place, day: r.day, stars: r.stars, issues: new Set() }).get(k)!;
+    for (const i of iss) l.issues.add(i);
   }
+  const reviewLines = [...lineOf.values()]
+    .map((l) => ({ ...l, top: [...l.issues].filter((i) => !(i === "manager late" && l.issues.has("manager no-show"))).sort((a, b) => rank(a) - rank(b)) }))
+    .sort((a, b) => a.stars - b.stars || rank(a.top[0]) - rank(b.top[0]) || b.issues.size - a.issues.size)
+    .slice(0, 3)
+    .map((l) => ({ place: l.place, when: `${DOW[dowOf(l.day)]} ${fmtDate(l.day)}`, issue: l.top.slice(0, 2).join(", ") }));
+  const reviewNote = cr.length === 0 ? "No reviews" : cr.some((r) => r.stars < 4) ? "Mostly positive" : "All positive";
 
   // Watch: a field with 2+ low-player cancels, a slot cancelled for low players two weeks running, a
   // manager late or missing in the reviews.
@@ -256,18 +287,19 @@ const cities: City[] = cityKeys.map((key): City => {
   for (const m of lowCancels) if (prevSlots.has(slotOf(m))) watchRepeats.push(`${placeOf(m)} ${DOW[dowOf(m.day)]} ${fmtTime(m.time)}, cancelled 2 weeks running`);
   const mgrIssues = new Map<string, string>();
   for (const r of cr) {
-    const noShow = NO_SHOW.test(r.comment) || r.tags.some((t) => /NO.?SHOW/i.test(t));
-    const late = r.tags.some(isLateTag);
+    const iss = issuesOf(r);
+    const noShow = iss.includes("manager no-show");
+    const late = iss.includes("manager late") || r.tags.some(isLateTag);
     if (!noShow && !late) continue;
     const k = `${r.place} ${DOW[dowOf(r.day)]} ${fmtDate(r.day)}`;
-    if (noShow || !mgrIssues.has(k)) mgrIssues.set(k, noShow ? "no manager" : "manager late");
+    if (noShow || !mgrIssues.has(k)) mgrIssues.set(k, noShow ? "manager no-show" : "manager late");
   }
-  for (const [k, what] of [...mgrIssues].sort((a, b) => (a[1] === b[1] ? 0 : a[1] === "no manager" ? -1 : 1))) watch.push(`${k}, ${what} (reviews)`);
+  for (const [k, what] of [...mgrIssues].sort((a, b) => (a[1] === b[1] ? 0 : a[1] === "manager no-show" ? -1 : 1))) watch.push(`${k}, ${what} (reviews)`);
   watch.push(...watchCancels, ...watchRepeats);
 
   return {
     key, label: CITY_LABEL[key] ?? key, made: made.length, low: lowCancels.length, matches: matchesN, otherCancels, rate, colour,
-    stars, prevStars, reviewCount: cr.length, bars: weeks.map((w) => md(cm.filter((m) => inWeek(m.day, w)))), cancels, reviewLine,
+    stars, prevStars, reviewCount: cr.length, bars: weeks.map((w) => md(cm.filter((m) => inWeek(m.day, w)))), cancels, reviewLines, reviewNote,
     watch: watch.length ? [...new Set(watch)].slice(0, 2).join(". ") : null,
   };
 }).filter((c) => c.matches > 0).sort((a, b) => a.label.localeCompare(b.label));
@@ -280,11 +312,16 @@ const range = weekStart.slice(5, 7) === weekEnd.slice(5, 7)
 const card = (c: City) => {
   const max = Math.max(...c.bars, 0);
   const bars = c.bars.map((v, i) => `<div class="b${i === 3 ? " last" : ""}"><div class="fill" style="height:${max > 0 ? Math.max(2, Math.round((v / max) * 100)) : 2}%"></div><span>${v.toFixed(1)}</span></div>`).join("");
-  const rv = c.stars == null ? "" : `<span class="pill rv">★ ${c.stars.toFixed(2)}${arrow(Math.round(c.stars * 100), c.prevStars == null ? null : Math.round(c.prevStars * 100))}</span>`;
+  // ★ 4.67 ▲ +0.25: the change is between the two averages as shown (two decimals); just the stars when
+  // the week before had no reviews.
+  const now2 = c.stars == null ? null : Math.round(c.stars * 100), prev2 = c.prevStars == null ? null : Math.round(c.prevStars * 100);
+  const delta = now2 == null || prev2 == null ? "" : now2 > prev2 ? ` <span class="up">▲ +${((now2 - prev2) / 100).toFixed(2)}</span>`
+    : now2 < prev2 ? ` <span class="down">▼ -${((prev2 - now2) / 100).toFixed(2)}</span>` : " 0.00";
+  const rv = c.stars == null ? "" : `<span class="pill rv">★ ${c.stars.toFixed(2)}${delta}</span>`;
   const rows = [
     c.watch ? `<div class="row"><div class="k">Watch</div><div class="v">${esc(c.watch)}</div></div>` : "",
     `<div class="row"><div class="k">Cancels</div><div class="v">${c.cancels.length ? `<ul>${c.cancels.map((x) => `<li><b>${esc(x.place)}</b> <span class="n">${x.n}</span> <span class="t">${esc(x.when)}</span></li>`).join("")}</ul>` : "None"}</div></div>`,
-    `<div class="row"><div class="k">Player Reviews</div><div class="v">${esc(c.reviewLine)}</div></div>`,
+    `<div class="row"><div class="k">Player Reviews</div><div class="v">${c.reviewLines.length ? `<ul>${c.reviewLines.map((x) => `<li><b>${esc(x.place)}</b> <span class="t">${esc(x.when)}</span> ${esc(x.issue)}</li>`).join("")}</ul>` : esc(c.reviewNote)}</div></div>`,
   ].join("");
   return `<section class="card ${c.colour}">
 <div class="top"><div><h2><span class="dot"></span>${esc(c.label)}</h2>
@@ -345,6 +382,6 @@ for (const c of cities) {
   console.log(`\n${c.label} [${c.colour}] matches ${c.matches} = made ${c.made} + low ${c.low}; rate ${c.rate == null ? "n/a" : c.rate.toFixed(1) + "%"}; left out: ${other}`);
   console.log(`  stars ${c.stars?.toFixed(2) ?? "none"} (${c.reviewCount} reviews) vs ${c.prevStars?.toFixed(2) ?? "none"}; match/18 ${c.bars.map((b) => b.toFixed(1)).join(" | ")}`);
   console.log(`  cancels: ${c.cancels.map((x) => `${x.place} ${x.n} (${x.when})`).join("; ") || "none"}`);
-  console.log(`  reviews: ${c.reviewLine}`);
+  console.log(`  reviews: ${c.reviewLines.length ? c.reviewLines.map((x) => `${x.place} ${x.when} ${x.issue}`).join(" | ") : c.reviewNote}`);
   console.log(`  watch: ${c.watch ?? "(row left out)"}`);
 }
