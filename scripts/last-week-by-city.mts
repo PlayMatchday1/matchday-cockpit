@@ -24,7 +24,9 @@
 //   Colour      cancel rate = low-player cancels / matches: green under 15%, yellow 15 to 30%, red over
 //               30%. (The Nov 22 page's colours follow no single rule: Ryan's fallback, 2026-12-09.)
 // Warsaw (licensee) is left out, and so is a city with no matches by this count (only slate changes).
-// The Player Reviews and Watch lines are built mechanically; read them before the meeting.
+// The Player Reviews and Watch lines are built mechanically; read them before the meeting. Player Reviews
+// uses only comments about the match (MATCH_TOPIC) or the issue tags; with nothing that qualifies it reads
+// "Mostly positive", and "All positive" when no review is under 4 stars.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -134,9 +136,20 @@ const [links, venues] = await Promise.all([sb.from("fin_venue_fields").select("f
 if (links.error || venues.error) throw new Error(`venues: ${(links.error ?? venues.error)!.message}`);
 const venueName = new Map((venues.data ?? []).map((v) => [Number(v.id), String(v.venue_name ?? "").trim()]));
 const venueOfField = new Map((links.data ?? []).map((l) => [Number(l.mdapi_field_id), Number(l.fin_venue_id)]));
+/** The short names the slate review uses (Ryan, 2026-12-09), keyed by Health's venue name. Anything not
+ *  here keeps its long name. Two venues sharing a short name (Lou Fusz Indoor and Outdoor) read as one. */
+const SHORT: Record<string, string> = {
+  "LBJ Early College High School": "LBJ", "Hattrick": "Hattrick L.", "Hattrick T. - Tomball": "Hattrick T.",
+  "PARMER Stadium": "Parmer", "ATH Katy": "Katy", "Keswick Park": "Keswick", "Keswick ATL Field 2": "Keswick",
+  "PRUMC": "PRUMC", "Scissortail Park": "Scissortail", "Lou Fusz Indoor": "Lou Fusz", "Lou Fusz Outdoor": "Lou Fusz",
+  "J. J. Pearce High School": "JJ", "JJ PEARCE": "JJ", "Bob Jones Park": "Bob Jones",
+  "Zipp Family Sports Park (New Braunfels)": "Zipp", "STAR": "STAR", "Wheatley Heights Sport Complex": "Wheatley",
+  "Soccer Central": "Soccer Central", "Crockett High School": "Crockett", "NEMP": "NEMP", "KISC (Katy Intl)": "KISC",
+};
 const placeOf = (m: { fieldId: number | null; fieldTitle: string }) => {
   const v = m.fieldId != null ? venueOfField.get(m.fieldId) : undefined;
-  return (v != null ? venueName.get(v) : null) || m.fieldTitle || `Field ${m.fieldId ?? "?"}`;
+  const long = (v != null ? venueName.get(v) : null) || m.fieldTitle || `Field ${m.fieldId ?? "?"}`;
+  return SHORT[long] ?? long;
 };
 const placeByTitle = new Map<string, string>();
 for (const m of matches) placeByTitle.set(`${m.city}|${m.fieldTitle}`, placeOf(m));
@@ -188,8 +201,12 @@ type City = {
 };
 
 const cityKeys = [...new Set(matches.filter((m) => inWeek(m.day, weekStart)).map((m) => m.city))];
-/** A comment counts as the issue when it has a few words; "Not my day" does not. */
-const wordy = (c: string) => c.split(/\s+/).filter((w) => /[a-z]/i.test(w)).length >= 4;
+/** ONLY COMMENTS ABOUT THE MATCH ITSELF (Ryan, 2026-12-09): the manager or host, the field, lights,
+ *  teams and balance, the start, organisation, how rough it was, numbers on the day. "First game, came
+ *  right out of tryouts and didnt make the team" is about the player and does not qualify, which is why
+ *  game, team (singular), play and match are not on the list. */
+const MATCH_TOPIC = /\b(manager|host|ref|referee|field|turf|grass|lights?|teams|balanced?|imbalanced?|unbalanced|uneven|unfair|stacked|late|start(ed|ing)?|wait(ed|ing)?|organi[sz](ed|ation)|disorgani[sz]ed|chaos|chaotic|rough|aggressive|dangerous|injur(y|ed|ies)|physical|fouls?|balls?|goals?|bibs?|pinnies|vests?|players|show(ed)? up|no.?show|skill|level|competitive|minutes|parking|bathrooms?|space|crowded|subs?|rotation|rotat(e|ing)|\d+\s?v\s?\d+|cancel(l?ed)?)\b/i;
+const aboutMatch = (c: string) => MATCH_TOPIC.test(c);
 const cities: City[] = cityKeys.map((key): City => {
   const cm = matches.filter((m) => m.city === key);
   const wk = cm.filter((m) => inWeek(m.day, weekStart));
@@ -220,15 +237,14 @@ const cities: City[] = cityKeys.map((key): City => {
     for (const r of low) { const k = `${r.place}|${r.day}`; (byMatch.get(k) ?? byMatch.set(k, []).get(k)!).push(r); }
     const items = [...byMatch.values()].sort((a, b) => avg(a)! - avg(b)! || b.length - a.length).map((rs) => {
       const r0 = rs[0];
-      const commented = rs.filter((r) => wordy(r.comment)).sort((a, b) => a.stars - b.stars)[0];
+      const commented = rs.filter((r) => aboutMatch(r.comment)).sort((a, b) => a.stars - b.stars)[0];
       const tags = [...new Set(rs.flatMap((r) => r.tags).filter(isIssueTag).map(tagLabel))];
-      const anyComment = rs.find((r) => r.comment)?.comment;
-      const issue = commented ? short(commented.comment) : tags.length ? tags.slice(0, 2).join(", ").toLowerCase() : anyComment ? short(anyComment) : "";
+      // The issue tags (the review's own labels, all about the match) stand in when no comment qualifies.
+      const issue = commented ? short(commented.comment) : tags.length ? tags.slice(0, 2).join(", ").toLowerCase() : "";
       return { text: `${r0.place} ${DOW[dowOf(r0.day)]} ${fmtDate(r0.day)}, ${issue}`, hasWords: issue !== "" };
     });
     const worded = items.filter((i) => i.hasWords);
-    reviewLine = worded.length ? worded.slice(0, 2).map((i) => i.text).join(". ")
-      : `${low.length} ${low.length === 1 ? "review" : "reviews"} under 4 stars, no comments`;
+    reviewLine = worded.length ? worded.slice(0, 2).map((i) => i.text).join(". ") : "Mostly positive";
   }
 
   // Watch: a field with 2+ low-player cancels, a slot cancelled for low players two weeks running, a
