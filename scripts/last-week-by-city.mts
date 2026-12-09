@@ -32,6 +32,7 @@
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { readFileSync, writeFileSync } from "node:fs";
+import { chromium } from "playwright";
 import { homedir } from "node:os";
 import { cancelReasonFor, type StaffReason } from "../src/lib/cancelReasons";
 import { rosterRowCounts } from "../src/lib/gamedayModel";
@@ -675,7 +676,18 @@ h2{margin:0 0 8px;font-size:20px;color:#003326;display:flex;align-items:center;g
 .money th.f,.money td.f,.money th.d,.money td.d{text-align:left} .money td.f .t{display:block;font-size:10.5px;line-height:1.1}
 .money tr.tot td{font-weight:700;border-top:2px solid #003326}
 .money td.nt{font-weight:700} .money td.neg{color:#d93a25} .money td.pos{color:#0b7a45}
-@media (max-width:560px){.top{flex-direction:column} .trend{text-align:left} .bars{justify-content:flex-start} .k{width:90px;flex-basis:90px}}`;
+@media (max-width:560px){.top{flex-direction:column} .trend{text-align:left} .bars{justify-content:flex-start} .k{width:90px;flex-basis:90px}}
+@media print{
+@page{size:Letter landscape;margin:0.3in}
+html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.wrap{max-width:none;padding:0}
+header{margin-bottom:10px;padding:14px 18px}
+.card{break-inside:avoid;page-break-inside:avoid;box-shadow:none;margin-bottom:10px;padding:12px 16px}
+.row{padding:5px 0;font-size:13px}
+.tw{overflow:visible}
+.money table{width:100%;font-size:10px}
+.money th{font-size:9px;padding:2px 3px} .money td{padding:2px 3px} .money td.f .t{font-size:9px}
+}`;
 const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Last Week by City</title>
 <style>
 ${CSS}
@@ -687,11 +699,25 @@ ${cities.map(card).join("")}
 if (/[—–]/.test(html)) throw new Error("The page contains an em or en dash.");
 writeFileSync(outPath, html);
 
+/* PDF ALONGSIDE THE HTML (Ryan, 2026-12-09): headless Chromium via Playwright, Letter landscape, small margins,
+ * backgrounds on. The print CSS above keeps each city card on one page and fits the money table to the width. */
+const pdfPath = outPath.replace(/\.html?$/i, "") + ".pdf";
+{
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent(html, { waitUntil: "load" });
+    await page.pdf({ path: pdfPath, format: "Letter", landscape: true, printBackground: true, margin: { top: "0.3in", right: "0.3in", bottom: "0.3in", left: "0.3in" } });
+  } finally {
+    await browser.close();
+  }
+}
+
 /* ── REPORT ─────────────────────────────────────────────────────────────────────────────────────── */
 const wkMatches = matches.filter((m) => inWeek(m.day, weekStart));
 const syncs = wkMatches.map((m) => m.syncedAt).sort();
 const revSync = reviewRows.map((r) => String(r.synced_at ?? "")).sort();
-console.log(`Week ${weekStart} to ${weekEnd}. Wrote ${outPath}`);
+console.log(`Week ${weekStart} to ${weekEnd}. Wrote ${outPath} and ${pdfPath}`);
 console.log(`Freshness: week's match rows synced ${syncs[0]} to ${syncs[syncs.length - 1]}; reviews latest ${revSync[revSync.length - 1] ?? "none"}`);
 console.log(`Bars: weeks ${weeks.join(", ")}`);
 const shown = new Set(cities.map((c) => c.key));
