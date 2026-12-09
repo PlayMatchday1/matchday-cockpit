@@ -69,7 +69,7 @@ export type FieldRow = {
   flags: Flag[];
 };
 
-export type FlagKind = "contact" | "idle" | "never" | "fill";
+export type FlagKind = "contact" | "idle" | "never" | "fill" | "schedule";
 export type Flag = { k: FlagKind; level: "w" | "c"; label?: string; act: string };
 
 export function deriveField(venue: Venue, matches: VenueMatch[], nowMs: number, weeks: Week[]): FieldRow {
@@ -111,6 +111,15 @@ export function deriveField(venue: Venue, matches: VenueMatch[], nowMs: number, 
   return row;
 }
 
+/* NO SCHEDULE (Ryan, 2026-12-09). A field needs a look when it has no attached file, no link and
+ * is not marked "No document". The file and the mark live in their own tables and load on their own,
+ * so this flag is added at render by withScheduleFlag, and only once both have loaded: before then
+ * every field without a link would be counted for a moment. Lowest urgency of the five. */
+export function withScheduleFlag(r: FieldRow, hasFile: boolean, marked: boolean): FieldRow {
+  if (r.venue.scheduleUrl || hasFile || marked) return r;
+  return { ...r, flags: [...r.flags, { k: "schedule", level: "w", label: "No schedule", act: "Upload schedule" }] };
+}
+
 export function flagsFor(r: FieldRow): Flag[] {
   const out: Flag[] = [];
   if (!r.venue.contactPhone)
@@ -124,7 +133,7 @@ export function flagsFor(r: FieldRow): Flag[] {
 }
 
 // urgency: contact-with-a-match-booked > idle/never > under-minimum > contact
-const RANK: Record<string, number> = { contact_now: 0, idle: 1, never: 1, fill: 2, contact: 3 };
+const RANK: Record<string, number> = { contact_now: 0, idle: 1, never: 1, fill: 2, contact: 3, schedule: 4 };
 export function rankKey(r: FieldRow, f: Flag): string {
   return f.k === "contact" && r.next ? "contact_now" : f.k;
 }
@@ -161,7 +170,7 @@ export function computeTiles(rows: FieldRow[]): Tiles {
     const k = leadBucket(r)!;
     byKind.set(k, (byKind.get(k) ?? 0) + 1);
   }
-  const order: FlagKind[] = ["contact", "idle", "never", "fill"]; // display order (contact_now folds into contact, rank 0/3)
+  const order: FlagKind[] = ["contact", "idle", "never", "fill", "schedule"]; // display order (contact_now folds into contact, rank 0/3)
   const breakdown = order.filter((k) => byKind.has(k)).map((k) => ({ k, n: byKind.get(k)! }));
   return {
     total,
@@ -179,6 +188,7 @@ export const FLAG_NOUN: Record<FlagKind, string> = {
   idle: "sitting idle",
   never: "never used",
   fill: "under their minimum",
+  schedule: "with no schedule",
 };
 
 // view predicates (shared by the segment counts and the visible list)

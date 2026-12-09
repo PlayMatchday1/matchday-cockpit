@@ -143,6 +143,11 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", imp
      cityDirectory.ts, for Field Ops' Add venue city choices. City names and field counts, nothing
      about a person, no write. */
   "city-directory/route.ts",
+  /* FIELD SCHEDULE FILES (2026-12-09, migration 0281). Field Ops' Schedule card: sign an upload to
+     the private field-schedules bucket, record it, open it through a 5-minute signed URL, soft
+     remove it. Clubhouse's own table and bucket, service role after this gate; every upload,
+     replace and remove goes into change_log. Same gate as the Field Ops page it serves. */
+  "field-ops/schedule-files/route.ts",
   /* APPLICATIONS — Clubhouse's OWN tables (web_submissions, web_contacts), not a MatchDay call.
    * On this gate because it carries REAL NAMES, EMAILS AND PHONES for 158 people who filled in a
    * form on playmatchday.com, so it needs the same identity check player data does. A confined

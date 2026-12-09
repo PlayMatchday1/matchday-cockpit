@@ -16,10 +16,15 @@
 // Add contact / Add link / edit / remove all go through the EXISTING fin_venues
 // edit path (buildFieldPayload / resolveDeleteAction, admin-gated by RLS). No new
 // mutation endpoints, no new permissions.
+//
+// SCHEDULE FILES (0281, 2026-12-09) are the exception: an attached schedule goes through
+// /api/field-ops/schedule-files (useScheduleFiles), behind the same Match Ops gate as this page.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useScheduleMarks, type ScheduleMark } from "@/lib/useScheduleMarks";
 import { useScheduleEnds, type ScheduleEnd } from "@/lib/useScheduleEnds";
+import { useScheduleFiles } from "@/lib/useScheduleFiles";
+import { SCHEDULE_ACCEPT, uploadedOn, sizeLabel, type ScheduleFile } from "@/lib/scheduleFiles";
 import { Pencil, Trash2, Plus, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/useAuth";
@@ -50,6 +55,7 @@ import {
   deriveField,
   computeTiles,
   leadFlag,
+  withScheduleFlag,
   inView,
   FLAG_NOUN,
   type Venue,
@@ -144,7 +150,7 @@ const VENUE_COLS = "id, venue_name, city, contact_name, contact_number, min_play
 
 export default function CitiesFieldsLens() {
   const { appUser } = useAuth();
-  const [rows, setRows] = useState<FieldRow[]>([]);
+  const [baseRows, setRows] = useState<FieldRow[]>([]);
   const [roster, setRoster] = useState<CityManagerRoster>(new Map());
   const [rawById, setRawById] = useState<Map<number, RawVenue>>(new Map());
   const [nowMs, setNowMs] = useState<number>(Date.now());
@@ -159,9 +165,34 @@ export default function CitiesFieldsLens() {
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<RawVenue | null>(null);
-  const { marks: scheduleMarks, enabled: marksEnabled, setNoDocument } = useScheduleMarks();
+  const { marks: scheduleMarks, enabled: marksEnabled, loading: marksLoading, setNoDocument } = useScheduleMarks();
   const { ends: scheduleEnds, enabled: endsEnabled, setEnds } = useScheduleEnds();
   const [editingEnds, setEditingEnds] = useState<number | null>(null); // only one row edits at a time
+  /* SCHEDULE FILES (0281, Ryan 2026-12-09): an attached file in the private field-schedules bucket.
+     A file wins over a link, a link over a "No document" mark. One upload at a time per field. */
+  const schedFiles = useScheduleFiles();
+  // The No schedule flag joins Needs a look only once the files AND the marks have both answered.
+  const schedKnown = schedFiles.loaded && schedFiles.enabled && !marksLoading;
+  const rows = useMemo(() => schedKnown
+    ? baseRows.map((r) => withScheduleFlag(r, (schedFiles.byVenue.get(r.venue.id)?.length ?? 0) > 0, scheduleMarks.has(r.venue.id)))
+    : baseRows, [baseRows, schedKnown, schedFiles.byVenue, scheduleMarks]);
+  const [uploading, setUploading] = useState<Set<number>>(new Set());
+  const [schedMsg, setSchedMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [historyFor, setHistoryFor] = useState<number | null>(null);
+  const uploadFor = useCallback(async (venueId: number, venueName: string, file: File) => {
+    setUploading((u) => new Set(u).add(venueId));
+    setSchedMsg(null);
+    const replacing = (schedFiles.byVenue.get(venueId)?.length ?? 0) > 0;
+    const r = await schedFiles.upload(venueId, file);
+    setUploading((u) => { const n = new Set(u); n.delete(venueId); return n; });
+    setSchedMsg(r.ok
+      ? { tone: "ok", text: `${venueName}: ${file.name} ${replacing ? "replaced the schedule (the old one is under History)" : "attached"}.${r.logged ? "" : " It saved, but the Change Log entry did not write."}` }
+      : { tone: "err", text: `${venueName}: ${r.error}` });
+  }, [schedFiles]);
+  const openFile = useCallback(async (fileId: string) => {
+    const err = await schedFiles.open(fileId);
+    if (err) setSchedMsg({ tone: "err", text: err });
+  }, [schedFiles]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -416,6 +447,18 @@ export default function CitiesFieldsLens() {
         .se-sc.nodoc .se-sl{color:${SE.greyInk}}
         .se-who{font-size:10.5px;color:${SE.muted};line-height:1.4}
         .se-link{background:none;border:0;padding:0;font-family:inherit;font-size:11px;font-weight:850;color:${SE.linkedInk};cursor:pointer;text-decoration:underline;text-underline-offset:2px;align-self:flex-start;text-align:left}
+        .se-link:disabled,.se-addlink:disabled,.se-repl:disabled{opacity:.55;cursor:default}
+        .se-links{display:flex;gap:12px;flex-wrap:wrap}
+        .se-sc.missing .se-link{color:${SE.amberInk}}
+        .se-sc.nodoc .se-link{color:${SE.greyInk}}
+        .se-sc.dz{outline:2px dashed ${SE.forest};outline-offset:-3px}
+        .se-sc[data-sched=attached]{gap:4px}
+        .se-hist{margin-left:auto;background:none;border:0;padding:0;font-family:inherit;font-size:10px;font-weight:850;letter-spacing:0;text-transform:none;color:${SE.linkedInk};text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+        .se-file{font-size:12px;font-weight:850;color:${SE.forest};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .se-sc[data-sched=attached] .se-who{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-2px}
+        .se-row2{display:flex;gap:6px;margin-top:2px}
+        .se-row2 .se-open{flex:1;width:auto;padding:6px 9px}
+        .se-repl{flex:none;background:#fff;border:1px solid ${SE.linkedBd};color:${SE.linkedInk};font-family:inherit;font-size:11px;font-weight:850;border-radius:8px;padding:6px 8px;cursor:pointer}
         .se-ec{cursor:pointer;text-align:left;font-family:inherit;width:100%}
         .se-ec:hover{border-color:#BCC9C0}
         .se-ev{font-size:13px;font-weight:900;color:${SE.forest};white-space:nowrap}
@@ -516,7 +559,7 @@ export default function CitiesFieldsLens() {
             {tiles.needsLook} <small className="text-[15px] font-bold" style={{ color: C.muted }}>of {tiles.total}</small>
           </div>
           <div className="mt-0.5 text-[11.5px]" style={{ color: C.muted }}>
-            {tiles.needsLook ? tiles.breakdown.map((b) => `${b.n} ${FLAG_NOUN[b.k]}`).join(", ") : "no field is missing a contact, idle or under its minimum"}
+            {tiles.needsLook ? tiles.breakdown.map((b) => `${b.n} ${FLAG_NOUN[b.k]}`).join(", ") : "no field is missing a contact or a schedule, idle or under its minimum"}
           </div>
           {tiles.needsLook > 0 && (
             <button type="button" onClick={() => setView(view === "attn" ? "all" : "attn")}
@@ -535,12 +578,19 @@ export default function CitiesFieldsLens() {
           <span className="text-[11.5px]" style={{ color: C.muted }}>{visible.length} shown, grouped by city</span>
           {/* legend for the Schedule ends + Schedule columns — swatches are the SE fills verbatim */}
           <div className="se-legend ml-auto" data-fo="legend">
-            <span><i data-swatch="linked" style={{ background: SE.linkedBg, borderColor: SE.linkedBd }} />Schedule linked</span>
-            <span><i data-swatch="amber" style={{ background: SE.amberBg, borderColor: SE.amberBd }} />Needs a link · ends soon</span>
+            <span><i data-swatch="linked" style={{ background: SE.linkedBg, borderColor: SE.linkedBd }} />Schedule attached or linked</span>
+            <span><i data-swatch="amber" style={{ background: SE.amberBg, borderColor: SE.amberBd }} />Needs a schedule (counts in Needs a look) · ends soon</span>
             <span><i data-swatch="grey" style={{ background: SE.greyBg, borderColor: SE.greyBd }} />Marked: no document</span>
             <span><i data-swatch="coral" style={{ background: SE.coralBg, borderColor: SE.coralBd }} />Reservation expired</span>
           </div>
         </div>
+        {(schedMsg || schedFiles.loadError) && (
+          <div data-fo="schedmsg" className="flex items-start gap-3 border-b px-4 py-2 text-[12px] font-semibold"
+            style={schedMsg?.tone === "ok" ? { background: SE.linkedBg, borderColor: SE.linkedBd, color: SE.linkedInk } : { background: C.critBg, borderColor: C.critLine, color: C.critInk }}>
+            <span className="flex-1">{schedMsg?.text ?? `Schedule files: ${schedFiles.loadError}`}</span>
+            {schedMsg && <button type="button" onClick={() => setSchedMsg(null)} aria-label="Dismiss"><X aria-hidden size={14} /></button>}
+          </div>
+        )}
 
         <div className="fo-grid sticky top-16 z-[12] h-[34px] border-b text-[10px] font-[800] tracking-[0.08em]" style={{ background: C.railB, borderColor: C.line, color: C.muted }}>
           <div>FIELD</div><div>CAPACITY &amp; TYPICAL FILL</div><div>FIELD CONTACT</div>
@@ -586,6 +636,11 @@ export default function CitiesFieldsLens() {
                     onAddContact={() => { const raw = rawById.get(r.venue.id); if (raw) openEdit(raw, "contact"); }}
                     onAddLink={() => { const raw = rawById.get(r.venue.id); if (raw) openEdit(raw, "schedule"); }}
                     onNoDocument={() => setNoDocument(r.venue.id)}
+                    files={schedFiles.byVenue.get(r.venue.id) ?? []} filesEnabled={schedFiles.enabled}
+                    uploading={uploading.has(r.venue.id)}
+                    onUpload={(file) => void uploadFor(r.venue.id, r.venue.name, file)}
+                    onOpenFile={(id) => void openFile(id)}
+                    onHistory={() => setHistoryFor(r.venue.id)}
                     onRemove={() => { const raw = rawById.get(r.venue.id); if (raw) setConfirmDelete(raw); }} />
                 ))}
               </div>
@@ -594,7 +649,8 @@ export default function CitiesFieldsLens() {
         )}
 
         <div className="border-t border-dashed px-4 py-3 text-[11px] leading-[1.5]" style={{ borderColor: C.hair, color: C.muted }}>
-          A field needs a look when any of three things is true: it has no contact on file, which shows as an Add contact button;
+          A field needs a look when any of four things is true: it has no contact on file, which shows as an Add contact button;
+          it has no schedule (no attached file, no link and not marked No document), which shows as an amber Schedule card;
           its last match was {IDLE_DAYS}+ days ago with nothing booked, which shows as an Idle chip beside the name; or its typical
           fill sits under its own minimum, which shows as an amber tick and note (measured only where there are at least {FILL_MIN_MATCH} matches
           to average). The Needs a look tile counts each field once, under its most urgent flag, so those numbers add up to the fields and
@@ -602,13 +658,25 @@ export default function CitiesFieldsLens() {
           of players who actually turn up; a tick left of the band is a field running under its own minimum. Usage and fill cover the {TRAIL_WEEKS} weeks
           from {dshort(weeks[0].aMs)} to {dshort(nowMs)}; the last bar is this week to date. Schedule ends shows when each field&apos;s reservation runs
           out; the days-remaining figure is computed from the stored date on every load, so an expired reservation reads “N days ago”, never a stale
-          countdown. Click a cell to set a date or mark it a standing reservation.
+          countdown. Click a cell to set a date or mark it a standing reservation. Schedule opens the field&apos;s attached file, or its link
+          when it has no file. Drop a file on a Schedule card to attach it (PDF, JPG, PNG, HEIC, Excel or CSV, up to 20 MB); a new file
+          replaces the old one on the card and the old one stays under History. Files open through a link that lasts five minutes.
         </div>
       </div>
 
       {modal && (
         <FieldModal state={modal} roster={roster} cities={formCities} saving={saving} error={modalError}
           onChange={(form) => setModal((m) => (m ? { ...m, form } : m))} onClose={() => setModal(null)} onSave={save} />
+      )}
+      {historyFor != null && (
+        <HistoryModal venueName={rows.find((r) => r.venue.id === historyFor)?.venue.name ?? "Field"}
+          files={schedFiles.byVenue.get(historyFor) ?? []}
+          onOpen={(id) => void openFile(id)}
+          onRemove={async (f) => {
+            const err = await schedFiles.remove(f.id);
+            setSchedMsg(err ? { tone: "err", text: err } : { tone: "ok", text: `${f.fileName} removed from the schedule history.` });
+          }}
+          onClose={() => setHistoryFor(null)} />
       )}
       {confirmDelete && (
         <ConfirmDelete venue={confirmDelete} saving={saving} onCancel={() => setConfirmDelete(null)} onConfirm={doDelete} />
@@ -618,11 +686,13 @@ export default function CitiesFieldsLens() {
 }
 
 // ── row ──
-function Row({ r, nowMs, mark, marksEnabled, end, endsEnabled, editingEnds, onEditEnds, onCancelEnds, onSaveEnds, onEdit, onAddContact, onAddLink, onNoDocument, onRemove }: {
+function Row({ r, nowMs, mark, marksEnabled, end, endsEnabled, editingEnds, onEditEnds, onCancelEnds, onSaveEnds, onEdit, onAddContact, onAddLink, onNoDocument, onRemove, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory }: {
   r: FieldRow; nowMs: number; mark: ScheduleMark | undefined; marksEnabled: boolean;
   end: ScheduleEnd | undefined; endsEnabled: boolean; editingEnds: boolean;
   onEditEnds: () => void; onCancelEnds: () => void; onSaveEnds: (date: string | null, indefinite: boolean) => void;
   onEdit: () => void; onAddContact: () => void; onAddLink: () => void; onNoDocument: () => void; onRemove: () => void;
+  files: ScheduleFile[]; filesEnabled: boolean; uploading: boolean;
+  onUpload: (file: File) => void; onOpenFile: (fileId: string) => void; onHistory: () => void;
 }) {
   const f = r.venue;
   const nameFlags = r.flags.filter((x) => x.k === "idle" || x.k === "never");
@@ -669,7 +739,8 @@ function Row({ r, nowMs, mark, marksEnabled, end, endsEnabled, editingEnds, onEd
       <div><EndsCell f={f} end={end} endsEnabled={endsEnabled} nowMs={nowMs} editing={editingEnds} onEdit={onEditEnds} onCancel={onCancelEnds} onSave={onSaveEnds} /></div>
 
       {/* SCHEDULE — one fixed 88px slot; three states, same order, same footprint. */}
-      <div><SchedCell f={f} mark={mark} marksEnabled={marksEnabled} onAddLink={onAddLink} onNoDocument={onNoDocument} /></div>
+      <div><SchedCell f={f} mark={mark} marksEnabled={marksEnabled} onAddLink={onAddLink} onNoDocument={onNoDocument}
+        files={files} filesEnabled={filesEnabled} uploading={uploading} onUpload={onUpload} onOpenFile={onOpenFile} onHistory={onHistory} /></div>
 
       {/* actions */}
       <div className="flex gap-1 py-[11px]">
@@ -684,38 +755,137 @@ function Row({ r, nowMs, mark, marksEnabled, end, endsEnabled, editingEnds, onEd
   );
 }
 
-// ── SCHEDULE cell — one fixed slot, three states, same three things in the same
-// order (status label, primary control, secondary link). State changes only
-// colour + words. Precedence: a link wins → linked; else a mark → no document;
-// else → needs a link (the one amber, loud state, because it is the only work). ──
-function SchedCell({ f, mark, marksEnabled, onAddLink, onNoDocument }: {
+// ── SCHEDULE cell — one fixed slot, the same parts in the same order (status label, primary
+// control, secondary links). State changes colour and words. Precedence: an attached FILE wins →
+// attached; else a link → linked; else a mark → no document; else → needs a schedule (the one
+// amber, loud state, because it is the only work). A file dropped anywhere on the card uploads
+// (on an attached card it replaces, and the old file stays under History). ──
+function SchedCell({ f, mark, marksEnabled, onAddLink, onNoDocument, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory }: {
   f: Venue; mark: ScheduleMark | undefined; marksEnabled: boolean; onAddLink: () => void; onNoDocument: () => void;
+  files: ScheduleFile[]; filesEnabled: boolean; uploading: boolean;
+  onUpload: (file: File) => void; onOpenFile: (fileId: string) => void; onHistory: () => void;
 }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  const canUpload = filesEnabled && !uploading;
+  const pick = () => { if (canUpload) input.current?.click(); };
+  const drop = filesEnabled ? {
+    onDragOver: (e: React.DragEvent) => { if (!e.dataTransfer.types.includes("Files")) return; e.preventDefault(); if (canUpload) setOver(true); },
+    onDragLeave: () => setOver(false),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault(); setOver(false);
+      const file = e.dataTransfer.files?.[0];
+      if (file && canUpload) onUpload(file);
+    },
+  } : {};
+  const fileInput = filesEnabled ? (
+    <input ref={input} type="file" accept={SCHEDULE_ACCEPT} hidden data-sched-input={f.id}
+      onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) onUpload(file); }} />
+  ) : null;
+  const dz = over ? " dz" : "";
+  const current = files[0];
+
+  if (current) {
+    return (
+      <div className={`se-sc linked${dz}`} data-sched="attached" {...drop}>
+        {fileInput}
+        <div className="se-sl"><i />{uploading ? "Uploading…" : "Schedule attached"}
+          <button type="button" className="se-hist" onClick={onHistory}>History{files.length > 1 ? ` (${files.length})` : ""}</button>
+        </div>
+        <div className="se-file" title={`${current.fileName} · ${sizeLabel(current.sizeBytes)}`}>{current.fileName}</div>
+        <div className="se-who">{uploadedOn(current.uploadedAt)} · {current.uploadedBy}</div>
+        <div className="se-row2">
+          <button type="button" className="se-open" onClick={() => onOpenFile(current.id)} data-primary="open">Open schedule <span aria-hidden>↗</span></button>
+          <button type="button" className="se-repl" onClick={pick} disabled={!canUpload}>Replace file</button>
+        </div>
+      </div>
+    );
+  }
   if (f.scheduleUrl) {
     return (
-      <div className="se-sc linked" data-sched="linked">
-        <div className="se-sl"><i />Schedule linked</div>
+      <div className={`se-sc linked${dz}`} data-sched="linked" {...drop}>
+        {fileInput}
+        <div className="se-sl"><i />{uploading ? "Uploading…" : "Schedule linked"}</div>
         <a className="se-open" href={f.scheduleUrl} target="_blank" rel="noopener noreferrer" data-primary="open">Open schedule <span aria-hidden>↗</span></a>
-        <button type="button" className="se-link" onClick={onAddLink}>Replace link</button>
+        <div className="se-links">
+          <button type="button" className="se-link" onClick={onAddLink}>Replace link</button>
+          {filesEnabled && <button type="button" className="se-link" onClick={pick} disabled={!canUpload}>Upload a file</button>}
+        </div>
       </div>
     );
   }
   if (mark) {
     return (
-      <div className="se-sc nodoc" data-sched="nodoc">
-        <div className="se-sl"><i />No document</div>
+      <div className={`se-sc nodoc${dz}`} data-sched="nodoc" {...drop}>
+        {fileInput}
+        <div className="se-sl"><i />{uploading ? "Uploading…" : "No document"}</div>
         <div className="se-who">Marked by {mark.by} · {mark.on}</div>
-        <button type="button" className="se-link" onClick={onAddLink}>Add a link instead</button>
+        <div className="se-links">
+          {filesEnabled && <button type="button" className="se-link" onClick={pick} disabled={!canUpload}>Upload a file</button>}
+          <button type="button" className="se-link" onClick={onAddLink}>Add a link</button>
+        </div>
       </div>
     );
   }
   return (
-    <div className="se-sc missing" data-sched="missing">
-      <div className="se-sl"><i />Needs a link</div>
-      <button type="button" className="se-addlink" onClick={onAddLink} data-primary="addlink">+ Add link</button>
-      {marksEnabled
-        ? <button type="button" className="se-link" onClick={onNoDocument}>Mark as no document</button>
-        : <span className="se-who" style={{ visibility: "hidden" }}>{EMDASH}</span>}
+    <div className={`se-sc missing${dz}`} data-sched="missing" {...drop}>
+      {fileInput}
+      <div className="se-sl"><i />{uploading ? "Uploading…" : "Needs a schedule"}</div>
+      {filesEnabled
+        ? <button type="button" className="se-addlink" onClick={pick} disabled={!canUpload} data-primary="upload">{uploading ? "Uploading…" : "+ Upload schedule"}</button>
+        : <button type="button" className="se-addlink" onClick={onAddLink} data-primary="addlink">+ Add link</button>}
+      <div className="se-links">
+        {filesEnabled && <button type="button" className="se-link" onClick={onAddLink}>Add link</button>}
+        {marksEnabled && <button type="button" className="se-link" onClick={onNoDocument}>Mark as no document</button>}
+      </div>
+    </div>
+  );
+}
+
+// Every kept version of one field's schedule, newest first. The top one is what the card opens.
+// Remove is a soft remove: the row is marked and the file stays in the bucket.
+function HistoryModal({ venueName, files, onOpen, onRemove, onClose }: {
+  venueName: string; files: ScheduleFile[]; onOpen: (id: string) => void; onRemove: (f: ScheduleFile) => Promise<void>; onClose: () => void;
+}) {
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-deep-green/30 px-4 py-16 backdrop-blur-sm" onClick={onClose}>
+      <div role="dialog" aria-modal="true" data-fo="history" onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg overflow-hidden rounded-2xl border border-cream-line bg-white shadow-xl shadow-deep-green/25">
+        <div className="flex items-center justify-between border-b border-cream-line/70 px-5 py-3.5">
+          <h2 className="m-0 text-[15px] font-[800]" style={{ color: C.forestDeep }}>Schedule history · {venueName}</h2>
+          <button type="button" onClick={onClose} aria-label="Close" className="flex h-8 w-8 items-center justify-center rounded-lg border border-cream-line text-deep-green/45"><X aria-hidden size={16} /></button>
+        </div>
+        {files.length === 0 ? (
+          <p className="px-5 py-6 text-[13px]" style={{ color: C.muted }}>No files on record for this field.</p>
+        ) : (
+          <ul className="m-0 list-none p-0">
+            {files.map((f, i) => (
+              <li key={f.id} data-hist-row={f.id} className="flex items-center gap-3 border-b px-5 py-3" style={{ borderColor: C.hair }}>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-bold" style={{ color: C.ink }}>{f.fileName}</span>
+                    {i === 0 && <span className="flex-none rounded-full border px-[7px] py-[1px] text-[9.5px] font-[800]" style={{ background: SE.linkedBg, borderColor: SE.linkedBd, color: SE.linkedInk }}>CURRENT</span>}
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: C.muted }}>{uploadedOn(f.uploadedAt)} · {f.uploadedBy} · {sizeLabel(f.sizeBytes)}</div>
+                </div>
+                <button type="button" onClick={() => onOpen(f.id)} className="rounded-[8px] border px-2.5 py-1 text-[12px] font-bold" style={{ borderColor: SE.linkedBd, background: SE.linkedBg, color: SE.forest }}>Open ↗</button>
+                {confirm === f.id ? (
+                  <button type="button" disabled={busy} onClick={async () => { setBusy(true); await onRemove(f); setBusy(false); setConfirm(null); }}
+                    className="rounded-[8px] border px-2.5 py-1 text-[12px] font-bold" style={{ borderColor: C.critLine, background: C.critBg, color: C.critInk }}>{busy ? "Removing…" : "Confirm remove"}</button>
+                ) : (
+                  <button type="button" onClick={() => setConfirm(f.id)} className="rounded-[8px] border px-2.5 py-1 text-[12px] font-bold" style={{ borderColor: C.line, color: C.muted }}>Remove</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="m-0 px-5 py-3 text-[11px] leading-[1.5]" style={{ color: C.muted }}>
+          Newest first. The top file is the one Open schedule shows. Removing a file takes it off this list (and, if it is the top one,
+          the next one down becomes current); the file itself is kept in storage.
+        </p>
+      </div>
     </div>
   );
 }
@@ -919,7 +1089,7 @@ function FieldModal({ state, roster, cities, saving, error, onChange, onClose, o
             </Labeled>
           </div>
           <div className="sm:col-span-2">
-            <Labeled label="Schedule link (Google Drive)" hint="Opens in a new tab from the Schedule column"><input value={f.schedule_url} onChange={(e) => set({ schedule_url: e.target.value })} placeholder="https://drive.google.com/…" className={inputCls} /></Labeled>
+            <Labeled label="Schedule link (online schedules only)" hint="For a schedule that truly lives online. To attach a file, use Upload schedule on the field's card. An attached file shows ahead of this link."><input value={f.schedule_url} onChange={(e) => set({ schedule_url: e.target.value })} placeholder="https://…" className={inputCls} /></Labeled>
           </div>
         </div>
         {error && <p className="mx-6 rounded-lg bg-coral-soft/50 px-3 py-2 text-xs font-medium text-coral-hover">{error}</p>}
