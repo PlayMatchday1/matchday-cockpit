@@ -675,7 +675,6 @@ h2{margin:0 0 8px;font-size:20px;color:#003326;display:flex;align-items:center;g
 .money th.f,.money td.f,.money th.d,.money td.d{text-align:left} .money td.f .t{display:block;font-size:10.5px;line-height:1.1}
 .money tr.tot td{font-weight:700;border-top:2px solid #003326}
 .money td.nt{font-weight:700} .money td.neg{color:#d93a25} .money td.pos{color:#0b7a45}
-.foot{font-size:12px;color:#6b7a75;text-align:center;margin-top:10px}
 @media (max-width:560px){.top{flex-direction:column} .trend{text-align:left} .bars{justify-content:flex-start} .k{width:90px;flex-basis:90px}}`;
 const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Last Week by City</title>
 <style>
@@ -683,8 +682,6 @@ ${CSS}
 </style></head><body><div class="wrap">
 <header><h1>Last Week by City</h1><p>${range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
 ${cities.map(card).join("")}
-<div class="foot">Player Reviews are average stars out of 5. Arrows compare with the week before.</div>
-<div class="foot">Money by Field: Cash is what was paid for these matches by match date (refunds out, before Stripe fees, service fee in, credits not counted). Members are member spots played; Member value prices them at the field&#39;s average paid drop-in price for the week (the city&#39;s when the field had fewer than 5 paid drop-ins). Total revenue is Cash plus Member value. Field cost is Finance &gt; Field Costs; partner fields are their Field Costs payout with members at the same rate, plus Parmer&#39;s $160 rental on low-player cancels. Total excludes slate changes. Grey is cost per match or the partner terms. Sorted by net, worst first.</div>
 </div></body></html>
 `;
 if (/[—–]/.test(html)) throw new Error("The page contains an em or en dash.");
