@@ -42,7 +42,8 @@ import { venueCategory } from "../src/lib/venueResolver";
 import { resolveSplitRateVenueId } from "../src/lib/venueGroups";
 import { parseRateDays, rateForYmd } from "../src/lib/venuePay";
 import { fetchLegacyMatchRegistrations, loadMembershipWindowsByUserId } from "../src/lib/mdapiMatchesRead";
-import { buildPartnerPayoutsByVenueMonth, fetchAllEnabledPartnerDashboards } from "../src/lib/partnerStats";
+import { buildPartnerPayoutsByVenueMonth, fetchAllEnabledPartnerDashboards, modelForPeriod, periodOwed, rentalParamsOf } from "../src/lib/partnerStats";
+import { payoutForMatchOf } from "../src/lib/partnerPayoutModel";
 import { reasonsFor, toCancelled } from "../src/lib/cancelChargeServer";
 
 /* ── ARGUMENTS ──────────────────────────────────────────────────────────────────────────────────── */
@@ -376,7 +377,7 @@ const billedVenue = (m: M): FV | null => {
   return fvById.get(vid) ?? null;
 };
 
-// Partner fields: the dashboard's payout over this week's rows only.
+// Partner fields: the terms on partner_dashboards; the cost itself is worked out below, from this page's revenue.
 const dashboards = await fetchAllEnabledPartnerDashboards(sb as never);
 const dashByVenue = new Map(dashboards.map((d) => [d.venueId, d]));
 const isPartner = (v: FV) => v.billing_type === "profit_share" || dashByVenue.get(v.id)?.revenueModel === "per_match_minus_manager";
@@ -385,8 +386,9 @@ if (dailyRes.error) throw new Error(`fin_txn_daily: ${dailyRes.error.message}`);
 const daily = dailyRes.data ?? [];
 const payouts = buildPartnerPayoutsByVenueMonth(dashboards, finVenues as never, costLinks, regs as never,
   daily.map((d) => ({ date: String(d.day), type: String(d.type), gross: Number(d.gross_cents) / 100, source: String(d.source), venue: d.fin_venue_id == null ? null : fvById.get(Number(d.fin_venue_id))?.venue_name ?? null, notes: null })));
-const partnerCost = new Map<number, number>();
-for (const [k, v] of payouts) { const vid = Number(k.split("|")[0]); partnerCost.set(vid, (partnerCost.get(vid) ?? 0) + v); }
+/** What Field Costs computes for the same rows (list price by match date, credits in, service fee out), for the report only. */
+const fieldCostsPayout = new Map<number, number>();
+for (const [k, v] of payouts) { const vid = Number(k.split("|")[0]); fieldCostsPayout.set(vid, (fieldCostsPayout.get(vid) ?? 0) + v); }
 
 // Revenue by match date: payment intents on the made matches' rosters, then Finance's rule.
 const piMatch = new Map<string, number>();
@@ -425,6 +427,67 @@ for (const t of txns.values()) {
   if (inWeek(day, weekStart)) chargedInWeek += n;
 }
 
+/* PARTNER FIELDS ON THIS PAGE'S REVENUE (Ryan, 2026-12-09). The share is applied to the revenue in the
+ * Revenue column (match date, cash, service fee in, refunds out, credits out), not to Field Costs' base
+ * (list price, credits in, service fee out). Where the terms on partner_dashboards say more than "x% of
+ * revenue", the terms are followed:
+ *   flat_percentage                 pct x (revenue + Private Rental at the venue in the week)
+ *   flat_percentage_with_members    the same plus member spots valued at the week's average drop-in price
+ *                                   (periodOwed's own member term, unchanged)
+ *   per_match_fee                   fee x matches played; revenue does not enter
+ *   rental kinds (Parmer)           per match, payoutForMatchOf with this page's revenue as the gross:
+ *                                   floor = max(rental, share x (gross - manager))
+ *   anything else                   Field Costs' payout, labelled "share"
+ * A cancelled match costs a partner field nothing here, as on Field Costs: a rental on a cancel is owed
+ * only by an operator decision, and none is recorded for this script to read. */
+type PartnerTerms = { cost: number; label: string; math: string };
+const partnerTerms = new Map<number, PartnerTerms>();
+const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
+const $2 = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+for (const d of dashboards) {
+  const ms = matches.filter((m) => weekMadeIds.has(m.id) && billedVenue(m)?.id === d.venueId);
+  if (!ms.length) continue;
+  const revCents = ms.reduce((s, m) => s + (revByMatch.get(m.id) ?? 0), 0);
+  const rp = rentalParamsOf(d);
+  if (rp) {
+    let total = 0;
+    const lines = ms.map((m) => {
+      const g = revByMatch.get(m.id) ?? 0;
+      const pay = payoutForMatchOf(d.payoutModel, { matchApiId: m.id, startYmd: m.day, cancelled: false, played: true, grossCents: g, spotsSold: 0 }, rp);
+      total += pay.partnerTotalCents;
+      return d.payoutModel === "RENTAL_FLOOR_PROFIT_SHARE"
+        ? `max(${$2(rp.fieldRentalCents)}, ${rp.partnerSharePct}% x (${$2(g)} - ${$2(rp.matchManagerCents)})) = ${$2(pay.partnerTotalCents)}`
+        : `${$2(rp.fieldRentalCents)} + ${rp.partnerSharePct}% x (${$2(g)} - ${$2(rp.fieldRentalCents)} - ${$2(rp.matchManagerCents)}) = ${$2(pay.partnerTotalCents)}`;
+    });
+    partnerTerms.set(d.venueId, { cost: total / 100, label: `${rp.partnerSharePct}%, ${usd(rp.fieldRentalCents / 100)} floor`, math: lines.join("; ") });
+    continue;
+  }
+  const model = modelForPeriod({ revenueModel: d.revenueModel, revenueModelNext: d.revenueModelNext, revenueModelFrom: d.revenueModelFrom } as never, weekStart);
+  if (model === "per_match_fee" && d.perMatchFeeCents != null) {
+    partnerTerms.set(d.venueId, { cost: (ms.length * d.perMatchFeeCents) / 100, label: `${usd(d.perMatchFeeCents / 100)} fee`, math: `${ms.length} matches x ${$2(d.perMatchFeeCents)}` });
+    continue;
+  }
+  if (model === "flat_percentage" || model === "flat_percentage_with_members") {
+    const vName = (fvById.get(d.venueId)?.venue_name ?? "").toLowerCase();
+    const prCents = daily.filter((x) => String(x.type) === "Private Rental" && x.fin_venue_id != null && (fvById.get(Number(x.fin_venue_id))?.venue_name ?? "").toLowerCase().includes(vName))
+      .reduce((s, x) => s + Number(x.gross_cents), 0);
+    let memberCents = 0, memberNote = "";
+    if (model === "flat_percentage_with_members") {
+      const active = regs.filter((r) => r.field_id != null && costLinks.get(r.field_id) === d.venueId && !isFakePlayerEmail(r.email) && !r.match_canceled);
+      const po = periodOwed(active as never, [], weekStart, weekEnd, { revenueModel: d.revenueModel, revenueSharePct: d.revenueSharePct, revenueModelNext: d.revenueModelNext,
+        revenueModelFrom: d.revenueModelFrom, perMatchFeeCents: d.perMatchFeeCents, memberSpotRateCents: null, matchList: [] } as never);
+      memberCents = Math.round((po.memberRevenue ?? 0) * 100);
+      memberNote = ` + ${po.memberSpots ?? 0} member spots x ${$2(po.memberRateCents ?? 0)}`;
+    }
+    const base = revCents + prCents + memberCents;
+    const cost = Math.round((base * d.revenueSharePct) / 100) / 100;
+    partnerTerms.set(d.venueId, { cost, label: `${d.revenueSharePct}% share${model === "flat_percentage_with_members" ? " + members" : ""}`,
+      math: `${d.revenueSharePct}% x (${$2(revCents)} revenue${prCents ? ` + ${$2(prCents)} private rental` : ""}${memberNote}) = ${d.revenueSharePct}% x ${$2(base)} = $${cost.toFixed(2)}` });
+    continue;
+  }
+  partnerTerms.set(d.venueId, { cost: fieldCostsPayout.get(d.venueId) ?? 0, label: "share", math: "Field Costs' payout (model not recomputed here)" });
+}
+
 // Spots.
 type Spot = { free: number; fresh: number; credits: number };
 const spotBy = new Map<number, Spot>();
@@ -445,7 +508,6 @@ for (const r of roster) {
 type FieldMoney = { place: string; rateLabel: string; made: number; cxl: number; revenue: number; cost: number; net: number; free: number; fresh: number; credits: number };
 type CityMoney = { label: string; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; financeWithFee: number; venmo: number };
 const isCharged = (m: M) => { const i = chargeInfo[String(m.id)]; if (!i) return false; return i.override ? i.override.charged : i.reason === "players"; };
-const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
 const money: CityMoney[] = cities.map((c) => {
   const wk = matches.filter((m) => m.city === c.key && inWeek(m.day, weekStart));
   const rows = new Map<string, FieldMoney & { rates: Set<number>; slots: Set<string>; partnerVenues: Set<number> }>();
@@ -471,9 +533,10 @@ const money: CityMoney[] = cities.map((c) => {
   }
   const out: FieldMoney[] = [...rows.values()].map((r) => {
     let cost = r.cost;
-    for (const vid of r.partnerVenues) cost += partnerCost.get(vid) ?? 0;
+    for (const vid of r.partnerVenues) cost += partnerTerms.get(vid)?.cost ?? 0;
     const rates = [...r.rates].sort((a, b) => a - b).map((x) => usd(x));
-    const rateLabel = r.partnerVenues.size ? (rates.length ? `${rates.join("/")} + share` : "share") : rates.length ? rates.join("/") : "no rate";
+    const shareLabels = [...r.partnerVenues].map((vid) => partnerTerms.get(vid)?.label ?? "share");
+    const rateLabel = [...rates, ...shareLabels].join("/") || "no rate";
     return { place: r.place, rateLabel, made: r.made, cxl: r.cxl, revenue: r.revenue, cost, net: r.revenue - cost, free: r.free, fresh: r.fresh, credits: r.credits };
   }).sort((a, b) => a.net - b.net || a.place.localeCompare(b.place));
   const sum = (k: "made" | "cxl" | "revenue" | "cost" | "net" | "free" | "fresh" | "credits") => out.reduce((s, r) => s + r[k], 0);
@@ -560,7 +623,7 @@ ${cities.map(card).join("")}
 <div class="foot">Player Reviews are average stars out of 5. Arrows compare with the week before.</div>
 <h3 class="sec">Money by Field</h3>
 ${money.map(moneyBlock).join("")}
-<div class="foot">Revenue is cash paid for these matches, by match date, net of refunds, before Stripe fees, service fee included, credits not counted. Field cost is Finance &gt; Field Costs per match; partner fields are their share for the week. Grey is cost per match. Sorted by net, worst first.</div>
+<div class="foot">Revenue is cash paid for these matches, by match date, net of refunds, before Stripe fees, service fee included, credits not counted. Field cost is Finance &gt; Field Costs per match; partner fields are their terms applied to this page&#39;s revenue. Grey is cost per match. Sorted by net, worst first.</div>
 </div></body></html>
 `;
 if (/[—–]/.test(html)) throw new Error("The page contains an em or en dash.");
@@ -587,7 +650,7 @@ for (const c of cities) {
 
 console.log(`\nMONEY BY FIELD. Revenue joins ${piMatch.size} payment intents to ${txns.size} fin_txn rows (${[...typesSeen].map(([k, n]) => `${k} ${n}`).join(", ")}); ${usd(chargedInWeek / 100)} of it was charged inside the week.`);
 console.log(`Cancel one-offs table ${overridesAvailable ? "read" : "NOT PRESENT (0280 not applied)"}; FREE rows with no Finance payment type: ${freeUnclassified}.`);
-console.log(`Partner payouts this week: ${[...partnerCost].map(([v, n]) => `${fvById.get(v)?.raw_venue_name} ${usd(n)}`).join(", ") || "none"}`);
+for (const [vid, t] of partnerTerms) console.log(`Partner ${fvById.get(vid)?.raw_venue_name}: ${t.label}. This page: ${t.math}. Field Costs' payout for the same matches: $${(fieldCostsPayout.get(vid) ?? 0).toFixed(2)}`);
 for (const cm of money) {
   const t = cm.total;
   console.log(`\n${cm.label}: matches ${t.made}, charged cancels ${t.cxl}, revenue ${usd(t.revenue)}, cost ${usd(t.cost)}, net ${usd(t.net)}, free ${t.free}, new ${t.fresh}, credits ${usd(t.credits)}`);
