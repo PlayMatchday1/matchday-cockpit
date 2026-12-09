@@ -85,7 +85,7 @@ const chunks = <T,>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.lengt
 
 /* ── READ ───────────────────────────────────────────────────────────────────────────────────────── */
 const matchRows = await all("mdapi_matches", () => sb.from("mdapi_matches")
-  .select("api_id, field_id, field_title, city_name, start_date, start_date_utc, is_cancelled, auto_canceled, auto_canceled_minutes, min_player_count, max_player_count, player_count, fake_player_count, updated_at, synced_at, deleted_at, manager_first_name, manager_last_name")
+  .select("api_id, field_id, field_title, city_name, start_date, start_date_utc, is_cancelled, auto_canceled, auto_canceled_minutes, min_player_count, max_player_count, player_count, fake_player_count, updated_at, synced_at, deleted_at, manager_first_name, manager_last_name, registration_price")
   .gte("start_date", `${readFrom}T00:00:00`).lte("start_date", `${readTo}T23:59:59`) as never, "api_id");
 
 type M = { id: number; fieldId: number | null; fieldTitle: string; city: string; day: string; time: string; startUtc: string; cancelled: boolean;
@@ -106,7 +106,7 @@ const ids = matches.map((m) => m.id);
 // Rosters, then the fake accounts among their users.
 const roster: Row[] = [];
 for (const part of chunks(ids)) roster.push(...await all("mdapi_match_players", () => sb.from("mdapi_match_players")
-  .select("api_id, match_api_id, user_id, user_email, user_is_fake_player, paid_status, user_type, is_first_match, credit_amount, payment_intent_id, is_cancelled, canceled_at, refunded, deleted_at, synced_at")
+  .select("api_id, match_api_id, user_id, user_email, user_is_fake_player, paid_status, user_type, is_first_match, amount, credit_amount, payment_intent_id, is_cancelled, canceled_at, refunded, deleted_at, synced_at")
   .in("match_api_id", part) as never, "api_id"));
 const userIds = [...new Set(roster.map((r) => Number(r.user_id)).filter(Number.isFinite))];
 const fakeUsers = new Set<number>();
@@ -330,7 +330,14 @@ const cities: City[] = cityKeys.map((key): City => {
  *              Not enough players (Field Costs' own reasonsFor), or a one-off in fin_match_charge_overrides.
  *              Events carry no cost. Partner fields (profit share, Crossbar's fee) are the partner
  *              dashboard's payout (buildPartnerPayoutsByVenueMonth) run on this week's rows only.
- *   Free       FREE roster spots that are not a member's (Finance's payment_type FREE_NON_MEMBER).
+ *   Free/Paid  (Ryan, 2026-12-09) every kept, real spot is one or the other, so Free + Paid = spots.
+ *              Free: the player's own spot paid nothing. A non-member FREE row (comps, managers, lapsed
+ *              members), or a PLAYER row with no credit whose own amount is $0: Starting 11 and other
+ *              free-match offers, 100% promo codes (free first match included), and hosts who paid only
+ *              for their guests. Own amount = amount minus GUEST rows x price: a GUEST row carries $0 and
+ *              its price sits on the host's row; an ADDITIONAL_SPOT row carries its own price and payment.
+ *              Paid: everything else. Paid drop-ins, guests (GUEST and ADDITIONAL_SPOT) paid by their
+ *              host, members (the $1 first-month ones too) and spots paid wholly or partly with credits.
  *   New        MatchDay's isFirstMatch on a real, kept roster row.
  *   Credits    creditAmount on real, kept roster rows (cents in the mirror).
  * Spots (Free, New, Credits) count roster rows rosterRowCounts keeps, fakes out, as the cards do. */
@@ -498,17 +505,27 @@ for (const d of dashboards) {
 }
 
 // Spots.
-type Spot = { free: number; fresh: number; credits: number; members: number };
+type Spot = { free: number; paid: number; fresh: number; credits: number; members: number };
 const spotBy = new Map<number, Spot>();
 let freeUnclassified = 0;
+const guestRows = new Map<string, number>();
+for (const r of roster) {
+  if (r.user_type !== "GUEST" || !weekMadeIds.has(Number(r.match_api_id)) || !kept(r) || !isReal(r)) continue;
+  const k = `${r.match_api_id}|${r.user_id}`; guestRows.set(k, (guestRows.get(k) ?? 0) + 1);
+}
+const listPrice = new Map(matchRows.map((r) => [Number(r.api_id), Number(r.registration_price ?? 0) || 0]));
 for (const r of roster) {
   const mid = Number(r.match_api_id);
   if (!weekMadeIds.has(mid) || !kept(r) || !isReal(r)) continue;
-  const s = spotBy.get(mid) ?? spotBy.set(mid, { free: 0, fresh: 0, credits: 0, members: 0 }).get(mid)!;
+  const s = spotBy.get(mid) ?? spotBy.set(mid, { free: 0, paid: 0, fresh: 0, credits: 0, members: 0 }).get(mid)!;
   if (r.paid_status === "FREE") {
     const pt = payTypeOf.get(`${mid}|${r.user_id}|FREE`);
     if (pt === undefined) freeUnclassified += 1;
-    if (pt !== "MEMBER") s.free += 1;
+    if (pt !== "MEMBER") s.free += 1; else s.paid += 1;
+  } else if (r.user_type !== "PLAYER" || Number(r.credit_amount ?? 0) > 0) s.paid += 1;
+  else {
+    const own = (Number(r.amount ?? 0) || 0) - (guestRows.get(`${mid}|${r.user_id}`) ?? 0) * (listPrice.get(mid) ?? 0);
+    if (own <= 0) s.free += 1; else s.paid += 1;
   }
   if (r.is_first_match === true) s.fresh += 1;
   s.credits += Number(r.credit_amount ?? 0);
@@ -519,7 +536,7 @@ for (const r of regs) {
   if (!playedReg(r)) continue;
   const m = matchById.get(Number(r.match_api_id));
   if (!m) continue;
-  if (r.payment_type === "MEMBER" && r.user_type !== "GUEST") { const s = spotBy.get(m.id) ?? spotBy.set(m.id, { free: 0, fresh: 0, credits: 0, members: 0 }).get(m.id)!; s.members += 1; }
+  if (r.payment_type === "MEMBER" && r.user_type !== "GUEST") { const s = spotBy.get(m.id) ?? spotBy.set(m.id, { free: 0, paid: 0, fresh: 0, credits: 0, members: 0 }).get(m.id)!; s.members += 1; }
 }
 
 // Launch: fin_venues.launch_date (the field launch plan), else the venue's first played match.
@@ -535,7 +552,7 @@ const firstPlayed = async (fieldIds: number[]) => {
 const launchFallbacks: string[] = [];
 
 type FieldMoney = { place: string; rateLabel: string; launched: string | null; liveWeeks: number | null; total: number; made: number; cxl: number;
-  cash: number; members: number; memberRate: number; memberRateFromCity: boolean; memberValue: number; revenue: number; cost: number; net: number; free: number; fresh: number; credits: number };
+  cash: number; members: number; memberRate: number; memberRateFromCity: boolean; memberValue: number; revenue: number; cost: number; net: number; free: number; paid: number; spots: number; fresh: number; credits: number };
 type CityMoney = { key: string; label: string; memberRate: number; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; financeWithFee: number; venmo: number };
 const isCharged = isLowPlayerCharged;
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000);
@@ -548,7 +565,7 @@ for (const c of cities) {
   const rowOf = (m: M) => {
     const p = placeOf(m);
     const r = rows.get(p) ?? rows.set(p, { place: p, rateLabel: "", launched: null, liveWeeks: null, total: 0, made: 0, cxl: 0, cash: 0, members: 0, memberRate: 0, memberRateFromCity: false, memberValue: 0, revenue: 0, cost: 0, net: 0,
-      free: 0, fresh: 0, credits: 0, rates: new Set(), slots: new Set(), partnerVenues: new Set(), venueId: m.fieldId != null ? venueOfField.get(m.fieldId) ?? null : null, fieldIds: new Set() }).get(p)!;
+      free: 0, paid: 0, spots: 0, fresh: 0, credits: 0, rates: new Set(), slots: new Set(), partnerVenues: new Set(), venueId: m.fieldId != null ? venueOfField.get(m.fieldId) ?? null : null, fieldIds: new Set() }).get(p)!;
     if (m.fieldId != null) r.fieldIds.add(m.fieldId);
     return r;
   };
@@ -565,7 +582,7 @@ for (const c of cities) {
     if (m.cancelled) row.cxl += 1; else {
       row.made += 1;
       row.cash += (revByMatch.get(m.id) ?? 0) / 100;
-      const s = spotBy.get(m.id); if (s) { row.free += s.free; row.fresh += s.fresh; row.credits += s.credits / 100; row.members += s.members; }
+      const s = spotBy.get(m.id); if (s) { row.free += s.free; row.paid += s.paid; row.spots += m.real; row.fresh += s.fresh; row.credits += s.credits / 100; row.members += s.members; }
     }
     if (!v) continue;
     if (isPartner(v)) { row.partnerVenues.add(v.id); continue; }
@@ -595,12 +612,12 @@ for (const c of cities) {
     const revenue = r.cash + memberValue;
     out.push({ place: r.place, rateLabel: [...rates, ...shareLabels].join("/") || "no rate", launched: launch?.ymd ?? null,
       liveWeeks: launch ? Math.max(0, Math.floor(daysBetween(launch.ymd, weekEnd) / 7)) : null, total: r.total, made: r.made, cxl: r.cxl,
-      cash: r.cash, members: r.members, memberRate: mr.rate, memberRateFromCity: mr.fromCity, memberValue, revenue, cost, net: revenue - cost, free: r.free, fresh: r.fresh, credits: r.credits });
+      cash: r.cash, members: r.members, memberRate: mr.rate, memberRateFromCity: mr.fromCity, memberValue, revenue, cost, net: revenue - cost, free: r.free, paid: r.paid, spots: r.spots, fresh: r.fresh, credits: r.credits });
   }
   out.sort((a, b) => a.net - b.net || a.place.localeCompare(b.place));
-  const sum = (k: "total" | "made" | "cxl" | "cash" | "members" | "memberValue" | "revenue" | "cost" | "net" | "free" | "fresh" | "credits") => out.reduce((s, r) => s + r[k], 0);
+  const sum = (k: "total" | "made" | "cxl" | "cash" | "members" | "memberValue" | "revenue" | "cost" | "net" | "free" | "paid" | "spots" | "fresh" | "credits") => out.reduce((s, r) => s + r[k], 0);
   const total: FieldMoney = { place: "Total", rateLabel: "", launched: null, liveWeeks: null, total: sum("total"), made: sum("made"), cxl: sum("cxl"), cash: sum("cash"),
-    members: sum("members"), memberRate, memberRateFromCity: true, memberValue: sum("memberValue"), revenue: sum("revenue"), cost: sum("cost"), net: sum("net"), free: sum("free"), fresh: sum("fresh"), credits: sum("credits") };
+    members: sum("members"), memberRate, memberRateFromCity: true, memberValue: sum("memberValue"), revenue: sum("revenue"), cost: sum("cost"), net: sum("net"), free: sum("free"), paid: sum("paid"), spots: sum("spots"), fresh: sum("fresh"), credits: sum("credits") };
   const dRows = daily.filter((d) => String(d.city) === c.label && String(d.type) === "DPP");
   money.push({ key: c.key, label: c.label, memberRate, rows: out, total,
     financeCharged: dRows.filter((d) => d.source === "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100,
@@ -613,9 +630,9 @@ const fmtLaunch = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${N
 const moneyTable = (cm: CityMoney) => {
   const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
     + `<td class="d">${total ? "" : r.launched ? fmtLaunch(r.launched) : "Not launched"}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.cash)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td><td>${usd(r.revenue)}</td>`
-    + `<td>${usd(r.cost)}</td><td class="nt${Math.round(r.net) < 0 ? " neg" : Math.round(r.net) > 0 ? " pos" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
+    + `<td>${usd(r.cost)}</td><td class="nt${Math.round(r.net) < 0 ? " neg" : Math.round(r.net) > 0 ? " pos" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.paid}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
   return `<div class="money"><div class="k">Money by Field</div><div class="tw"><table>
-<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Cash</th><th>Members</th><th>Member<br>value</th><th>Total<br>revenue</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>New</th><th>Credits</th></tr></thead>
+<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Cash</th><th>Members</th><th>Member<br>value</th><th>Total<br>revenue</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>Paid</th><th>New</th><th>Credits</th></tr></thead>
 <tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></div>`;
 };
 
@@ -740,7 +757,7 @@ for (const cm of money) {
   const t = cm.total;
   console.log(`\n${cm.label}: total ${t.total}, played ${t.made}, charged cancels ${t.cxl}; cash ${usd(t.cash)} + member value ${usd(t.memberValue)} (${t.members} members; city paid rate $${cm.memberRate.toFixed(2)}) = revenue ${usd(t.revenue)}; cost ${usd(t.cost)}; net ${usd(t.net)}; free ${t.free}, new ${t.fresh}, credits ${usd(t.credits)}`);
   console.log(`  Finance DPP by charge day in the week (fin_txn_daily, Stripe): ${usd(cm.financeCharged)} as Finance shows it, ${usd(cm.financeWithFee)} with the service fee; Venmo DPP ${usd(cm.venmo)}`);
-  for (const r of cm.rows) console.log(`  ${r.place} [${r.rateLabel}] launched ${r.launched ?? "?"} (${r.liveWeeks ?? "?"}w) ${r.total}/${r.made}/${r.cxl}cx cash ${usd(r.cash)} mem ${r.members} x $${r.memberRate.toFixed(2)}${r.memberRateFromCity ? " (city)" : ""}=${usd(r.memberValue)} rev ${usd(r.revenue)} cost ${usd(r.cost)} net ${usd(r.net)} free ${r.free} new ${r.fresh} cr ${usd(r.credits)}`);
+  for (const r of cm.rows) console.log(`  ${r.place} [${r.rateLabel}] launched ${r.launched ?? "?"} (${r.liveWeeks ?? "?"}w) ${r.total}/${r.made}/${r.cxl}cx cash ${usd(r.cash)} mem ${r.members} x $${r.memberRate.toFixed(2)}${r.memberRateFromCity ? " (city)" : ""}=${usd(r.memberValue)} rev ${usd(r.revenue)} cost ${usd(r.cost)} net ${usd(r.net)} free ${r.free} paid ${r.paid} spots ${r.spots}${r.free + r.paid === r.spots ? "" : " FREE+PAID MISMATCH"} new ${r.fresh} cr ${usd(r.credits)}`);
 }
 const cardMade = new Map(cities.map((c) => [c.label, c.made]));
 for (const cm of money) if (cardMade.get(cm.label) !== cm.total.made) console.log(`MISMATCH: ${cm.label} card made ${cardMade.get(cm.label)} vs money ${cm.total.made}`);
