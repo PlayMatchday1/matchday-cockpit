@@ -21,7 +21,7 @@ import { savedAnswersForModel } from "@/lib/botQuestions";
 import {
   buildDraftContext, buildDraftRequest, capReached, draftCostUsd, draftEligibility, guardDraft,
   monthStartUtcIso, parseDraftOutput, finalStaffNotes, MONTHLY_CAP_USD, SKIP_REASON_TEXT, AI_DRAFT_MODEL,
-  accountConfirmed, unconfirmedReason, extractPhoneNumbers, extractEmails, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
+  accountConfirmed, unconfirmedReason, extractPhoneNumbers, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
   pastExchanges, selectPastAnswers, type PastMsg,
   type DraftContext, type DraftContextIn, type DraftImage, type DraftMsg, type DraftOutput, type DraftRequest, type SkipReason, type LinkSuggestion,
 } from "@/lib/aiDraftModel";
@@ -44,17 +44,13 @@ export function lastBotDraftBefore(msgs: readonly DraftMsg[], beforeIso: string)
   return out?.auto_sent_draft_id ?? null;
 }
 
-// The one account a phone number or an email the player typed is on; null for none or several.
+// The one account the phone number the player typed is on; null for none or several. PHONE ONLY (Ryan,
+// 2026-12-10): an email never links or relinks a chat.
 async function accountFromTyped(deps: DraftDeps, pending: readonly DraftMsg[]): Promise<number | null> {
   const phones = pending.flatMap((m) => extractPhoneNumbers(m.body ?? ""));
   if (phones.length > 0) {
     const s = decideLinkSuggestion(phones[phones.length - 1], await deps.findAccountsByPhone(phones[phones.length - 1]).catch(() => []));
     if (s?.kind === "one") return s.player_id;
-  }
-  const emails = pending.flatMap((m) => extractEmails(m.body ?? ""));
-  if (emails.length > 0 && deps.findAccountsByEmail) {
-    const ids = [...new Set((await deps.findAccountsByEmail(emails[emails.length - 1]).catch(() => [])).map((a) => a.id))];
-    if (ids.length === 1) return ids[0];
   }
   return null;
 }
@@ -150,10 +146,8 @@ export type DraftDeps = {
   countAccounts: () => Promise<number | null>;
   /** Accounts whose phone is exactly this 10-digit number, in either stored shape. */
   findAccountsByPhone: (digits10: string) => Promise<{ id: number; first_name: string | null }[]>;
-  /** Accounts whose email is exactly this address, case ignored (Ryan, 2026-12-10). Absent = emails aren't looked up. */
   /** The flags on a stored draft ("[flags: …]" in staff_notes). */
   draftFlags?: (draftId: string) => Promise<string[]>;
-  findAccountsByEmail?: (email: string) => Promise<{ id: number; first_name: string | null }[]>;
   /** Recent messages from OTHER chats, oldest first, for past staff answers to similar questions. Optional. */
   loadPastMessages?: () => Promise<PastMsg[]>;
   /** Why the last draft for this message couldn't be sent: the tick's one retry (Ryan, 2026-12-10). */
@@ -236,14 +230,6 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     if (typed.length > 0) link_suggestion = decideLinkSuggestion(typed[typed.length - 1], await deps.findAccountsByPhone(typed[typed.length - 1]));
     // ONE ACCOUNT ON THE NUMBER THEY TYPED: link it now and answer with the account in hand, in this
     // same reply. No "give me a sec to find your account" (2026-11-02). Several or none: a person.
-    // AN EMAIL ON EXACTLY ONE ACCOUNT links the same way (Ryan, 2026-12-10), when no number did.
-    if (link_suggestion?.kind !== "one" && deps.findAccountsByEmail) {
-      const emails = elig.pending.flatMap((m) => extractEmails(m.body ?? ""));
-      if (emails.length > 0) {
-        const found = [...new Map((await deps.findAccountsByEmail(emails[emails.length - 1]).catch(() => [])).map((a) => [a.id, a])).values()];
-        if (found.length === 1) link_suggestion = { kind: "one", player_id: found[0].id, first_name: found[0].first_name?.trim() || null, last4: "" };
-      }
-    }
     if (link_suggestion?.kind === "one" && deps.autoLink) {
       const landed = await deps.autoLink(link_suggestion.player_id).catch(() => false);
       const reread = landed ? await deps.loadThread() : null;
@@ -257,7 +243,7 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     }
   }
   // THE WRONG ACCOUNT, ANSWERED (Ryan, 2026-12-10). Our last message asked which account is theirs because the
-  // question didn't fit the linked one (flag account_mismatch). A phone or email they send now that is on exactly
+  // question didn't fit the linked one (flag account_mismatch). A phone number they send now that is on exactly
   // one OTHER account relinks the chat, through the same linkThread as the Link button, before the model writes.
   if (confirmed && thread.player_id != null && deps.autoLink && deps.draftFlags) {
     const askedId = lastBotDraftBefore(msgs, elig.pending[0]?.sent_at ?? elig.basedOn.sent_at);

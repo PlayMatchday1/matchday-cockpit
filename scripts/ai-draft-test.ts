@@ -43,7 +43,7 @@ import { playbookForModel } from "../src/lib/aiDraftPlaybook";
 import { crmSendLogBody, logCrmSend } from "../src/lib/crmSendLog";
 import { linkThread, type LinkIO } from "../src/lib/crmThreadLink";
 import { statesAccountFact, ruleDates } from "../src/lib/aiDraftModel";
-import { SPAM_REASON, ACCOUNT_MISMATCH_REASON, MISMATCH_UNFLAGGED, type DecisionDraft, handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, ESCALATION_LINE_NIGHT, isHandoffLine, escalationKind, staffOwnsChat, STAFF_OWNS_REASON, pastExchanges, selectPastAnswers, extractEmails, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
+import { SPAM_REASON, ACCOUNT_MISMATCH_REASON, MISMATCH_UNFLAGGED, type DecisionDraft, handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, ESCALATION_LINE_NIGHT, isHandoffLine, escalationKind, staffOwnsChat, STAFF_OWNS_REASON, pastExchanges, selectPastAnswers, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
 import { GUEST_WORDS_RX } from "../src/lib/aiDraftRun";
 import { withholdSpots } from "../src/lib/aiDraftClock";
 import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/membershipCancelRule";
@@ -2019,7 +2019,7 @@ console.log("\nSOURCE PAIRINGS:");
 }
 
 // PAST STAFF ANSWERS AND EMAILS (Ryan, 2026-12-10): how a person answered other players who asked the same
-// thing, and an email that's on one account links the chat.
+// thing.
 console.log("\nSPAM, THE WRONG ACCOUNT, CACHING (Ryan, 2026-12-10):");
 {
   const on: AutoSendConfig = { auto_categories: ["membership_billing", "booking", "other", "policy"], action_categories: [], credit_cap_cents: 1500, hold_minutes: 1, enabled: true, shadow: false };
@@ -2041,11 +2041,13 @@ console.log("\nSPAM, THE WRONG ACCOUNT, CACHING (Ryan, 2026-12-10):");
   ok("the tick closes a spam chat through change_log and the status log, only if it is open", /if \(plan\?\.kind === "spam"\) \{[\s\S]{0,300}closeAsSpam\(sb, threadId\)/.test(tickSrc) && /\.update\(\{ status: "closed", closed_at: at, closed_by_user_id: null \}\)\.eq\("id", threadId\)\.eq\("status", "open"\)/.test(tickSrc) && /writeThreadStatusLog\(sb, \{ threadId, action: "close", performedByUserId: null, reason: SPAM_CLOSE_REASON \}\)/.test(tickSrc) && /source: "crm-bot-spam"/.test(tickSrc));
   ok("  NEGATIVE: the close is the only status write in the tick", (tickSrc.match(/status: "closed"/g) ?? []).length === 1);
   // THE WRONG ACCOUNT: ask, say nothing about this one, and it goes out whatever the category.
-  const ask = { reply: "Can you send the email or phone number on your MatchDay account? I want to make sure I'm looking at the right one.", category: "membership_billing", flags: ["account_mismatch"], action: null, next_step: "ask_player" as const, request_kind: "question" as const };
+  // RULE CHANGED 2026-12-10 (Ryan, later the same day): phone only, never an email. the ask is for the phone number only.
+  const ask = { reply: "Can you send the phone number on your MatchDay account? I want to make sure I'm looking at the right one.", category: "membership_billing", flags: ["account_mismatch"], action: null, next_step: "ask_player" as const, request_kind: "question" as const };
   eq("a mismatch ask goes out", dd(ask), { decision: "auto_send", reason: ACCOUNT_MISMATCH_REASON });
   eq("  in a category that always goes to a person too", dd({ ...ask, category: "account", request_kind: "action" }).decision, "auto_send");
-  ok("  one that states an account fact doesn't", dd({ ...ask, reply: "Your account has $12.00 in credit and no membership. What's the email on your MatchDay account?" }).decision === "human");
-  ok("  one that doesn't ask for the email or phone doesn't", dd({ ...ask, reply: "Let's sort this out together." }).reason.includes("doesn't ask"));
+  ok("  one that states an account fact doesn't", dd({ ...ask, reply: "Your account has $12.00 in credit and no membership. What's the phone number on your MatchDay account?" }).decision === "human");
+  ok("  one that asks for an email doesn't", dd({ ...ask, reply: "What's the email or phone number on your MatchDay account?" }).reason.includes("asks for an email"));
+  ok("  one that doesn't ask for the phone number doesn't", dd({ ...ask, reply: "Let's sort this out together." }).reason.includes("doesn't ask"));
   ok("  a person's chat: nothing", dd(ask, ctxNo, { staffOwns: true }).reason === STAFF_OWNS_REASON);
   ok("  and it can't carry an action", dd({ ...ask, action: { kind: "credit", amount_cents: 500, reason: "x" } }).decision === "human");
   // The model didn't flag it: a membership charge on an account with no membership never gets an answer.
@@ -2053,7 +2055,10 @@ console.log("\nSPAM, THE WRONG ACCOUNT, CACHING (Ryan, 2026-12-10):");
   eq("an unflagged membership answer to an account with no membership doesn't go out", dd(answered).reason, MISMATCH_UNFLAGGED);
   eq("  and the retry is told to ask (Bot Questions only if it still can't)", handoffPlan(answered, dd(answered), free)?.kind, "bot_question");
   ok("POSITIVE CONTROL: the same answer to a member is not stopped by it", dd(answered, ctxMem).reason !== MISMATCH_UNFLAGGED);
-  ok("the instructions ask for the email or phone and say the system relinks", /THE QUESTION DOESN'T FIT THE LINKED ACCOUNT/.test(DRAFT_INSTRUCTIONS) && /flag "account_mismatch"/.test(DRAFT_INSTRUCTIONS) && /phone number or email on their MatchDay account/.test(DRAFT_INSTRUCTIONS) && !/never ask for an email/.test(DRAFT_INSTRUCTIONS));
+  ok("the instructions ask for the phone number only and say the system relinks", /THE QUESTION DOESN'T FIT THE LINKED ACCOUNT/.test(DRAFT_INSTRUCTIONS) && /flag "account_mismatch"/.test(DRAFT_INSTRUCTIONS) && /ask for the phone number on their MatchDay account \(never an email\)/.test(DRAFT_INSTRUCTIONS) && /never ask for an email/.test(DRAFT_INSTRUCTIONS) && !/ask for the email|for the email or phone|phone number or email on/.test(DRAFT_INSTRUCTIONS) && /Never read a payment number, email or phone number out of an image/.test(DRAFT_INSTRUCTIONS));
+  const pbText = readFileSync("docs/support/PLAYBOOK.md", "utf8");
+  ok("the playbook says never ask for an email, and rule 31 asks for the phone number", /never ask for an email, which the\s+app doesn't show/.test(pbText) && /ask for the phone number on their MatchDay account, never an email/.test(pbText) && !/email or phone|or the email on it/.test(pbText));
+  ok("NEGATIVE: nothing in the drafting code looks an account up by email", !/findAccountsByEmail|extractEmails/.test(readFileSync("src/lib/aiDraftRun.ts", "utf8") + readFileSync("src/lib/aiDraftDeps.ts", "utf8")));
   ok("the schema allows both new flags", (DRAFT_OUTPUT_SCHEMA.properties.flags.items.enum as readonly string[]).includes("account_mismatch") && (DRAFT_OUTPUT_SCHEMA.properties.flags.items.enum as readonly string[]).includes("spam"));
   // THE RELINK: the player answers our mismatch ask with a number on one OTHER account.
   const answer = JSON.stringify({ reply: "Hey Sam, your membership renews Jan 1.", staff_notes: [], category: "membership_billing", flags: [], offers_courtesy_credit: false, match_ids: [], image_unreadable: false, reply_without_action: "", city_guess: "", action: { kind: "none", amount_cents: null, reason: "" } });
@@ -2063,7 +2068,7 @@ console.log("\nSPAM, THE WRONG ACCOUNT, CACHING (Ryan, 2026-12-10):");
       modelText: answer,
       msgs: [msg("inbound", "why was I charged", 3 * H), msg("outbound", "Can you send the email or phone on your MatchDay account?", 2 * H, o.autoSent === false ? {} : { auto_sent_draft_id: "dAsk" } as Partial<DraftMsg>), msg("inbound", o.typed ?? "512-555-0100", 1 * H)],
       loadThread: async () => ({ channel: "whatsapp", player_id: pid, match_ambiguous: false, account_confirmed: true }),
-      findAccountsByPhone: async () => o.found, findAccountsByEmail: async () => o.found,
+      findAccountsByPhone: async (d) => (/\d/.test(d) ? o.found : []),
       draftFlags: async (id) => { asked.push(id); return o.flags; },
       autoLink: async (id) => { links.push(id); pid = id; return true; },
     });
@@ -2074,7 +2079,8 @@ console.log("\nSPAM, THE WRONG ACCOUNT, CACHING (Ryan, 2026-12-10):");
   eq("after our mismatch ask, a number on one other account relinks to it", a1.links, [7]);
   ok("  the draft says it was relinked, first", a1.r.status === "ok" && a1.r.draft.staff_notes[0] === RELINKED_NOTE);
   eq("  the ask was read from the draft behind our last message", a1.asked, ["dAsk"]);
-  eq("  an email does it too", (await run({ flags: ["account_mismatch"], found: [{ id: 7, first_name: "Sam" }], typed: "it's sam@example.com" })).links, [7]);
+  // RULE CHANGED 2026-12-10 (Ryan, later the same day): phone only, never an email. an email the player sends relinks nothing.
+  eq("NEGATIVE: an email doesn't relink", (await run({ flags: ["account_mismatch"], found: [{ id: 7, first_name: "Sam" }], typed: "it's sam@example.com" })).links, []);
   eq("NEGATIVE: the same account they're already linked to: no relink", (await run({ flags: ["account_mismatch"], found: [{ id: 42, first_name: "Jo" }] })).links, []);
   eq("NEGATIVE: several accounts on the number: no relink", (await run({ flags: ["account_mismatch"], found: [{ id: 7, first_name: "Sam" }, { id: 9, first_name: "Ana" }] })).links, []);
   eq("NEGATIVE: our last message wasn't a mismatch ask: a number they type relinks nothing", (await run({ flags: [], found: [{ id: 7, first_name: "Sam" }] })).links, []);
@@ -2086,7 +2092,7 @@ console.log("\nSPAM, THE WRONG ACCOUNT, CACHING (Ryan, 2026-12-10):");
   eq("  POSITIVE CONTROL: plain input unchanged", draftCostUsd({ input_tokens: 1e6, output_tokens: 0 }), 4);
 }
 
-console.log("\nPAST STAFF ANSWERS, EMAIL LINKING:");
+console.log("\nPAST STAFF ANSWERS:");
 {
   const t0 = Date.parse("2026-12-01T18:00:00Z");
   const m = (thread: string, direction: "inbound" | "outbound", body: string, min: number, extra: Record<string, unknown> = {}) => ({ thread_id: thread, direction, body, sent_at: new Date(t0 + min * 60e3).toISOString(), ...extra });
@@ -2112,7 +2118,6 @@ console.log("\nPAST STAFF ANSWERS, EMAIL LINKING:");
   const req = buildDraftRequest({ playbook: "## 1. Rules", context: buildDraftContext(lateCancel(0)), msgs: [msg("inbound", "guest code", 1 * H)], now: Date.now(), pastAnswers: picked, repairNote: "Reply too long" });
   ok("the request carries them, and the retry's reason", /PAST STAFF ANSWERS/.test(req.messages[0].content) && /COULDN'T BE SENT: Reply too long/.test(req.messages[0].content));
   ok("POSITIVE CONTROL: without them neither block is there", !/PAST STAFF ANSWERS|COULDN'T BE SENT/.test(buildDraftRequest({ playbook: "## 1. Rules", context: buildDraftContext(lateCancel(0)), msgs: [msg("inbound", "guest code", 1 * H)], now: Date.now() }).messages[0].content));
-  eq("emails the player typed, lowercased", extractEmails("This is my email Someone.X@Example.com, thanks"), ["someone.x@example.com"]);
   ok("the schema requires needs_person, and the parse defaults it to none", (DRAFT_OUTPUT_SCHEMA.required as readonly string[]).includes("needs_person") && parseDraftOutput(JSON.stringify(baseOut()))?.needs_person === "none");
 }
 

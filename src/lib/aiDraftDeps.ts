@@ -103,12 +103,6 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       return (r.data ?? []) as { id: number; first_name: string | null }[];
     },
 
-    async findAccountsByEmail(email) {
-      const r = await supabase.from("mdapi_users").select("id, first_name").ilike("email", email.replace(/[%_\\]/g, (c) => `\\${c}`)).limit(10);
-      if (r.error) throw new Error(r.error.message);
-      return (r.data ?? []) as { id: number; first_name: string | null }[];
-    },
-
     // OTHER CHATS' QUESTIONS AND HOW A PERSON ANSWERED (Ryan, 2026-12-10): the last 120 days, this chat left out.
     // Two reads: the replies people typed, then the messages in those chats over the same days.
     async loadPastMessages() {

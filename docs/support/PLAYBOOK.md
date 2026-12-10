@@ -1,7 +1,7 @@
 # Player Chats playbook
 
 Draft 7, 2026-12-10 (no membership refund eligibility: a person decides; a question that doesn't
-fit the linked account asks for the email or phone and relinks; spam is marked done; rules 22, 31, 32).
+fit the linked account asks for the phone number and relinks; spam is marked done; rules 22, 31, 32).
 Draft 6, 2026-12-10 (escalation only for the five things staff do by hand; a bot question still
 answers; nothing escalates on a timer; a night line; the bot stays out of a chat a person has).
 Draft 5, 2026-11-29 (escalation is a last resort with one fixed line; no promises to check later;
@@ -81,8 +81,8 @@ numbers or codes appear.
     parent or guardian's permission.** Flag any player who says they are under 16.
 14. **Unconfirmed account.** When no account matches the phone, or the phone is on more than one
     account and staff haven't confirmed which, the draft **asks for the phone number on their
-    MatchDay account** (it shows in their profile in the app) **or the email on it** (Ryan,
-    2026-12-10: an email on exactly one account links the chat too) and states **no account facts** (no credits, bookings, membership, strikes
+    MatchDay account** (it shows in their profile in the app; never ask for an email, which the
+    app doesn't show) and states **no account facts** (no credits, bookings, membership, strikes
     or matches) until the account is confirmed. **The rules are not account facts:** the draft
     still explains the rule that applies to what they asked, then asks for the number. See 2.0.
     A question about how something works (membership billing and cancelling, with today's real dates
@@ -172,8 +172,8 @@ numbers or codes appear.
 31. **The question doesn't fit the linked account (Ryan, 2026-12-10).** When a player asks about a
     membership charge and the linked account has no membership, or a booking, credit or strike the
     account doesn't show, it's probably someone else's account. Don't answer and say nothing about
-    the account: ask for the email or phone number on their MatchDay account. When they send it and
-    it's on one other account, the chat is relinked and the bot answers from that account. If it
+    the account: ask for the phone number on their MatchDay account, never an email. When they send
+    it and it's on exactly one other account, the chat is relinked and the bot answers from that account. If it
     still doesn't fit, escalate as account access.
 32. **Spam (Ryan, 2026-12-10).** Sales pitches, vendors, ads and promotions get no reply, and the
     chat is marked done.
@@ -634,7 +634,7 @@ bugs.
 - Password: use the forgot password link, or Profile → change password.
 - Bugs: "Try updating the app."
 - Deleted accounts can't be looked up by phone. Staff asked for the email. A draft asks for the
-  phone number or email (rule 14); if that finds nothing, escalate as account access (rule 27).
+  phone number, never an email (rule 14); if that finds nothing, escalate as account access (rule 27).
 
 **Suggested answer (unlinked or different phone)**
 > Happy to help! What's the phone number on your MatchDay account? It's in your profile in the
