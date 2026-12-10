@@ -61,8 +61,16 @@ export function useAppActivity(env: string, playerId: number | null, days: numbe
   return { state, loadOlder, spanDays: Math.min(days + extraDays, KEPT_DAYS) };
 }
 
-export default function AppActivityCard({ env, playerId, city, startOpen }: {
+/** The 30-day summary, lifted for Player Lookup 2.0's stat strip and its App activity row. */
+export type ActivitySummary =
+  | { phase: "loading" } | { phase: "error"; error: string }
+  | { phase: "ok"; lastSeen: string | null; lastSeenLabel: string | null; actions: number; failures: number };
+
+export default function AppActivityCard({ env, playerId, city, startOpen, embedded = false, onSummary }: {
   env: string; playerId: number; city: string | null; startOpen: boolean;
+  /** Inside Player Lookup 2.0's "More" card: always open, no title, no Show/Hide of its own. */
+  embedded?: boolean;
+  onSummary?: (s: ActivitySummary) => void;
 }) {
   const [rangeIdx, setRangeIdx] = useState(2);
   const range = RANGES[rangeIdx];
@@ -88,14 +96,25 @@ export default function AppActivityCard({ env, playerId, city, startOpen }: {
   useEffect(() => {
     if (open === null && state.phase === "ok") setOpen(recent != null);
   }, [open, state.phase, recent]);
-  const isOpen = open === true;
+  const isOpen = embedded || open === true;
   const spanLabel = spanDays === range.days ? range.short : `${spanDays} days`;
+
+  /* THE STRIP'S NUMBERS ARE THE 30-DAY ONES. Changing the range inside the card does not move the
+   * strip: it keeps the last 30-day reading rather than relabel a 7-day count as 30. */
+  const thirty = range.days === 30 && spanDays === 30;
+  useEffect(() => {
+    if (!onSummary) return;
+    if (state.phase === "loading") { if (thirty) onSummary({ phase: "loading" }); return; }
+    if (state.phase === "error") { onSummary({ phase: "error", error: state.error }); return; }
+    if (!thirty) return;
+    onSummary({ phase: "ok", lastSeen: sum.lastSeen ?? null, lastSeenLabel: sum.lastSeen ? shortStamp(sum.lastSeen, tz) : null, actions: sum.actions, failures: sum.failures });
+  }, [onSummary, state, thirty, sum, tz]);
 
   const subline = (i: Item): string | null => i.matchRef != null ? matchLine(matches[i.matchRef], i.matchRef) : i.detail;
 
   const header = (
     <div className="aa-head">
-      <span className="aa-h3">APP ACTIVITY</span>
+      {!embedded && <span className="aa-h3">APP ACTIVITY</span>}
       {!isOpen && state.phase === "ok" && (
         <span className="aa-collapsed" data-testid="aa-collapsed-line">
           {sum.lastSeen ? <>Last seen{recent ? "" : " in the app"} <b>{shortStamp(sum.lastSeen, tz)}</b></> : "No app activity"}
@@ -114,12 +133,12 @@ export default function AppActivityCard({ env, playerId, city, startOpen }: {
           {RANGES.map((r, i) => <option key={r.days} value={i}>{r.label}</option>)}
         </select>
       )}
-      <button className="aa-link" data-testid="aa-toggle" aria-expanded={isOpen} onClick={() => setOpen(!isOpen)}>{isOpen ? "Hide" : "Show"}</button>
+      {!embedded && <button className="aa-link" data-testid="aa-toggle" aria-expanded={isOpen} onClick={() => setOpen(!isOpen)}>{isOpen ? "Hide" : "Show"}</button>}
     </div>
   );
 
   return (
-    <section className={`aa${isOpen ? " open" : ""}${recent ? " hasfail" : ""}`} data-testid="app-activity">
+    <section className={`aa${isOpen ? " open" : ""}${recent ? " hasfail" : ""}${embedded ? " embedded" : ""}`} data-testid="app-activity">
       <style>{CSS}</style>
       {header}
       {isOpen && state.phase === "loading" && <p className="aa-empty">Loading app activity…</p>}
@@ -222,6 +241,8 @@ const CSS = `
 .aa{--ink:#0e1a13;--ink2:#3d5349;--ink3:#5c7168;--line:#dde6e1;--red:#b3241f;--redbg:#fdf1f0;--redln:#f0a9a4;--grn:#1fae5b;
   background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:14px;font-size:14px;color:var(--ink)}
 .aa.open{border:1.5px solid #3fcf86}
+.aa.embedded,.aa.embedded.open{border:0;border-radius:0;margin:0;background:transparent}
+.aa.embedded .aa-head{padding:4px 0 10px}
 .aa *{box-sizing:border-box}
 .aa-head{display:flex;align-items:center;gap:12px;padding:13px 16px;flex-wrap:wrap}
 .aa-h3{font-size:11.5px;font-weight:800;letter-spacing:.1em;color:var(--ink2)}

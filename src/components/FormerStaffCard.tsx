@@ -18,7 +18,7 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", year: "numeric" }) : "");
 
-export default function FormerStaffCard({ playerId }: { playerId: number }) {
+export default function FormerStaffCard({ playerId, onSummary }: { playerId: number; onSummary?: (s: string) => void }) {
   const [st, setSt] = useState<State | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
@@ -30,6 +30,8 @@ export default function FormerStaffCard({ playerId }: { playerId: number }) {
     else setMsg({ text: b.error ?? `HTTP ${r.status}`, ok: false });
   }, [playerId]);
   useEffect(() => { setSt(null); setMsg(null); void load(); }, [load]);
+  // Player Lookup 2.0's Staff & roles row. Only once the flag has been read.
+  useEffect(() => { if (st && onSummary) onSummary(st.formerStaff ? "Former staff" : "Not staff"); }, [st, onSummary]);
 
   const toggle = async () => {
     if (!st || busy) return;

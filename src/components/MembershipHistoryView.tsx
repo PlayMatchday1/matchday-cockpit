@@ -148,9 +148,11 @@ function Stat({ k, v, sub, color }: { k: string; v: React.ReactNode; sub?: React
 }
 
 /** Player Lookup's Membership card body. `actions` is the card's Actions menu, unchanged writes. */
-export function MembershipHistoryFull({ read, history, neverLine, actions, notes }: {
+export function MembershipHistoryFull({ read, history, neverLine, actions, notes, narrow = false }: {
   read: HistoryRead | null; history: History | null; neverLine: string;
   actions?: React.ReactNode; notes?: React.ReactNode;
+  /** Player Lookup 2.0's 360px right column: two stats a row, compact history, sentence-case title. */
+  narrow?: boolean;
 }) {
   const h = history;
   const current = h && !h.never && (h.now.title === "Active" || h.now.title === "Cancelling" || h.now.title === "Comped" || h.now.badge === "PAST DUE");
@@ -158,7 +160,9 @@ export function MembershipHistoryFull({ read, history, neverLine, actions, notes
   return (
     <div data-testid="mh-full" className="rounded-2xl border bg-white px-4 py-4 sm:px-5" style={{ borderColor: LINE }}>
       <div className="flex items-center gap-3">
-        <h3 className="m-0 text-[11.5px] font-bold tracking-[0.1em]" style={{ color: MUTED }}>MEMBERSHIP</h3>
+        {narrow
+          ? <h3 className="m-0 text-[15px] font-bold" style={{ color: INK }}>Membership</h3>
+          : <h3 className="m-0 text-[11.5px] font-bold tracking-[0.1em]" style={{ color: MUTED }}>MEMBERSHIP</h3>}
         <div className="ml-auto">{actions}</div>
       </div>
       {(!read || read.phase === "loading") && <p className="py-4 text-[12.5px]" style={{ color: FAINT }}>Loading membership history…</p>}
@@ -172,7 +176,7 @@ export function MembershipHistoryFull({ read, history, neverLine, actions, notes
       {h && !h.never && s && (
         <>
           {current ? (
-            <div data-testid="mh-stats" className="mt-3 grid grid-cols-2 gap-x-4 gap-y-4 lg:grid-cols-4">
+            <div data-testid="mh-stats" className={`mt-3 grid grid-cols-2 gap-x-4 gap-y-4${narrow ? "" : " lg:grid-cols-4"}`}>
               <Stat k="NOW" v={<span className="inline-flex flex-wrap items-center gap-2">{h.now.title}{h.now.badge && h.now.badge !== "ACTIVE" && <Badge text={h.now.badge} />}</span>}
                 color={NOW_COLOR[h.now.tone]} sub={<>{h.now.sub}{h.now.sub2 && <span className="block">{h.now.sub2}</span>}</>} />
               <Stat k="MEMBER SINCE" v={s.memberSince ?? "—"} sub={`${s.memberships} membership${s.memberships === 1 ? "" : "s"}`} />
@@ -198,9 +202,9 @@ export function MembershipHistoryFull({ read, history, neverLine, actions, notes
             <>
               <div className="mt-5 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span className="text-[11px] font-semibold tracking-[0.08em]" style={{ color: FAINT }}>HISTORY</span>
-                <span className="sm:ml-auto"><Legend /></span>
+                <span className={narrow ? "" : "sm:ml-auto"}><Legend /></span>
               </div>
-              <Items items={h.items} compact={false} />
+              <Items items={h.items} compact={narrow} />
             </>
           )}
           <p className="mt-4 text-[11.5px]" style={{ color: FAINT }} data-testid="mh-footer">{h.footer}</p>

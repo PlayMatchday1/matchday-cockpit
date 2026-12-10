@@ -17,8 +17,14 @@ import FormerStaffCard from "@/components/FormerStaffCard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { useAuth, canEditMatches, canManagePlayers, canEditCredits, canEditMemberships, canViewActivity } from "@/lib/useAuth";
-import AppActivityCard from "./AppActivityCard";
+import { useAuth, canEditMatches, canManagePlayers, canEditCredits, canEditMemberships, canViewActivity, canAccess } from "@/lib/useAuth";
+import AppActivityCard, { type ActivitySummary } from "./AppActivityCard";
+import MatchSidePanel, { MATCH_SIDE_PANEL_CSS, type PanelTab } from "./MatchSidePanel";
+import type { PlayerPushes } from "@/lib/playerPushes";
+import { canGetView } from "@/lib/playerPushes";
+import { paidLabel, isUnfinished } from "@/lib/lookupPaid";
+import type { LastCredit } from "@/lib/lookupEnrich";
+import { useCrmConversationOptional } from "@/lib/crmConversation";
 import PlayerPushesCard from "./pushes/PlayerPushesCard";
 import { MembershipHistoryFull, useMembershipHistory, useBuiltHistory } from "./MembershipHistoryView";
 import { neverMemberLine, type LiveMembership } from "@/lib/membershipHistory";
@@ -27,7 +33,7 @@ import PlayerFinder from "./PlayerFinder";
 import MatchManagersPanel from "./MatchManagersPanel";
 import MatchManagerRosterCard from "./MatchManagerRosterCard";
 import { validateAdjustment, fmtUsd, MAX_ADJUSTMENT_CENTS, REASON_REQUIRED } from "@/lib/creditsModel";
-import { MATCH_STATE_LABEL, atPitchClock, attachCharges, chargeLabel, hoursBeforeKickoff, isCancelled, type ChargeOnRow, type HistoryRow as MatchHistoryRow, type MatchState } from "@/lib/matchHistory";
+import { MATCH_STATE_LABEL, atPitchClock, attachCharges, hoursBeforeKickoff, isCancelled, type HistoryRow as MatchHistoryRow } from "@/lib/matchHistory";
 import { useDockSubject } from "@/lib/useDockSubject";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { gateStrikeRemove, STRIKE_BACKEND_FIX_LIVE, STRIKE_REMOVE_OFF_REASON } from "@/lib/membersPageModel";
@@ -60,7 +66,9 @@ type SearchRow = { id: number; name: string; email: string | null; phone: string
 /* ONE TYPE, NOT A HAND-COPY OF ONE. This was a structural duplicate of HistoryRow that had to be
  * kept in step by hand, and it stopped being in step the moment HistoryRow gained a field. */
 type MatchRow = MatchHistoryRow;
-type MatchBucket = "all" | "upcoming" | "played" | "noshow" | "cancelled";
+/* "unfinished" (Ryan, 2026-12-09): a WAITING checkout that never settled. Shown only under All, never
+ * counted as played or upcoming. It has no chip of its own. */
+type MatchBucket = "all" | "upcoming" | "played" | "noshow" | "cancelled" | "unfinished";
 // Single source of truth for the header facts AND the filter chips, so they can never
 // disagree. state partitions into upcoming/played/cancelled; no-show is carved out of
 // played (a no-show is not "played"), keeping the four buckets summing to the total.
@@ -101,12 +109,13 @@ function cancelLine(m: MatchRow): React.ReactNode {
 }
 
 function bucketOf(m: MatchRow): Exclude<MatchBucket, "all"> {
+  if (isUnfinished(m)) return "unfinished";
   if (isCancelled(m.state)) return "cancelled";
   if (m.state === "upcoming") return "upcoming";
   return m.userStatus === "NO_SHOW" ? "noshow" : "played";
 }
 function matchCounts(ms: MatchRow[]) {
-  const c = { all: ms.length, upcoming: 0, played: 0, noshow: 0, cancelled: 0 };
+  const c = { all: ms.length, upcoming: 0, played: 0, noshow: 0, cancelled: 0, unfinished: 0 };
   for (const m of ms) c[bucketOf(m)]++;
   return c;
 }
@@ -141,28 +150,15 @@ type Profile = {
   matches: MatchRow[];
   strikes: Strikes;
   accountHistory: HistoryRow[];
+  /** Player Lookup 2.0 (src/lib/lookupEnrich.ts). */
+  chatThreadId?: string | null;
+  lastCredit?: LastCredit | null;
+  enrichNotes?: string[];
 };
 
-// ---- optional facts, chosen by the operator (persisted) ----
-const OPTIONAL = [
-  { key: "uid", label: "Player ID", def: true },
-  { key: "city", label: "Preferable city", def: true },
-  { key: "level", label: "Soccer level", def: true },
-  { key: "joined", label: "Registered", def: true },
-  { key: "verified", label: "Phone verified", def: true },
-  { key: "goals", label: "Goals scored", def: false },
-  { key: "mgr", label: "City manager", def: false },
-] as const;
-type FieldKey = (typeof OPTIONAL)[number]["key"];
-const FIELDS_LS = "pl-fields-v1";
+/* THE FIELDS CHOOSER IS GONE (Ryan, 2026-12-09). The 2.0 header carries a fixed fact line; goals
+ * scored and the MatchDay city-manager flag moved into Staff & roles. */
 const RECENT_LS = "pl-recent-v1";
-
-function loadFields(): Record<FieldKey, boolean> {
-  const base = Object.fromEntries(OPTIONAL.map((f) => [f.key, f.def])) as Record<FieldKey, boolean>;
-  if (typeof window === "undefined") return base;
-  try { const s = JSON.parse(localStorage.getItem(FIELDS_LS) || "{}"); for (const f of OPTIONAL) if (typeof s[f.key] === "boolean") base[f.key] = s[f.key]; } catch { /* default */ }
-  return base;
-}
 
 // MatchDay stores wall-clock times labelled "Z" (startDate, activationDate, etc. are
 // the local clock, not a true instant). Format in UTC so the printed date/time is the
@@ -239,6 +235,9 @@ export default function PlayerLookup() {
   const canMember = canEditMemberships(appUser);
   // VIEW ACTIVITY (0257) — read only; the card is not rendered without it. The route re-checks.
   const canActivity = canViewActivity(appUser);
+  // PLAYER CHATS (Message). The same page right the Player Chats screen is drawn under.
+  const canChats = canAccess(appUser, "chats");
+  const crm = useCrmConversationOptional();
   // &activity=open (Player Chats' "See all") opens the card expanded for THAT player only.
   const [activityOpenFor, setActivityOpenFor] = useState<number | null>(null);
   const badge = envBadge(ENV);
@@ -258,8 +257,6 @@ export default function PlayerLookup() {
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [profileErr, setProfileErr] = useState<string | null>(null);
 
-  const [fields, setFields] = useState<Record<FieldKey, boolean>>(() => (typeof window === "undefined" ? Object.fromEntries(OPTIONAL.map((f) => [f.key, f.def])) as Record<FieldKey, boolean> : loadFields()));
-  const [fieldsOpen, setFieldsOpen] = useState(false);
   const [recent, setRecent] = useState<{ id: number; name: string }[]>([]);
   const [modal, setModal] = useState<{ type: "add" } | { type: "remove"; m: MatchRow } | { type: "suspend" | "expel" | "lift" } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -268,9 +265,6 @@ export default function PlayerLookup() {
   useEffect(() => { try { setRecent(JSON.parse(localStorage.getItem(RECENT_LS) || "[]")); } catch { /* none */ } }, []);
   const showToast = useCallback((s: string) => { setToast(s); window.setTimeout(() => setToast(null), 3200); }, []);
 
-  const setField = (k: FieldKey, on: boolean) => {
-    setFields((prev) => { const next = { ...prev, [k]: on }; try { localStorage.setItem(FIELDS_LS, JSON.stringify(next)); } catch { /* ignore */ } return next; });
-  };
 
   const runSearch = useCallback(async (raw: string, page = 1) => {
     const d = detectKind(raw);
@@ -371,24 +365,6 @@ export default function PlayerLookup() {
               onChange={(e) => { setQ(e.target.value); if (profile) setProfile(null); }}
               onKeyDown={(e) => { if (e.key === "Enter" && results && results.length === 1) openProfile(results[0].id); }}
             />
-          </span>
-          <span className="fieldswrap">
-            <button className="btn" aria-expanded={fieldsOpen} onClick={() => setFieldsOpen((o) => !o)}>Fields</button>
-            {fieldsOpen && (
-              <>
-                <span className="scrim-quiet" onClick={() => setFieldsOpen(false)} />
-                <div className="pop" role="dialog" aria-label="Optional fields">
-                  <h4>OPTIONAL FACTS</h4>
-                  <p>Pick what you actually read. Saved on this device.</p>
-                  {OPTIONAL.map((f) => (
-                    <label key={f.key}>
-                      <input type="checkbox" checked={fields[f.key]} onChange={(e) => setField(f.key, e.target.checked)} data-field={f.key} />
-                      {f.label}
-                    </label>
-                  ))}
-                </div>
-              </>
-            )}
           </span>
         </div>
         {/* NO ELEMENT WHEN THERE IS NOTHING TO SAY. SEARCH_HINT.empty is now "" — an always-
@@ -496,12 +472,15 @@ export default function PlayerLookup() {
               search at the top of this page takes phone, email, name OR ID, so it can reach the 14
               match managers on an Apple relay address — which Retool's email-only add modal cannot.
               Putting the action on their card means there is no second search box to rebuild. */}
-          <MatchManagerRosterCard playerId={profile.player.id} playerName={profile.player.name} />
-          <FormerStaffCard playerId={profile.player.id} />
-          <ProfileView p={profile} fields={fields} canEdit={canEdit} canManage={canManage} canCredit={canCredit} canMember={canMember}
-            canActivity={canActivity} activityStartOpen={activityOpenFor === profile.player.id}
-            onReload={reloadProfile}
-            onOpenMatch={(id) => router.push(`/match-ops/matches/${id}`)}
+          <ProfileView p={profile} canEdit={canEdit} canManage={canManage} canCredit={canCredit} canMember={canMember}
+            canActivity={canActivity} canChats={canChats} activityStartOpen={activityOpenFor === profile.player.id}
+            onReload={reloadProfile} showToast={showToast}
+            onMessage={(threadId) => {
+              /* THE PROVIDER IS MOUNTED IN THE MATCH OPS LAYOUT and reads ?threadId only once, at its
+               * own mount, so the selection is set on it first and the URL carries it for a refresh. */
+              crm?.selectThread(threadId);
+              router.push(`/match-ops/player-chats?threadId=${encodeURIComponent(threadId)}`);
+            }}
             onAdd={() => setModal({ type: "add" })}
             onRemove={(m) => setModal({ type: "remove", m })}
             onSuspend={() => setModal({ type: "suspend" })}
@@ -534,23 +513,36 @@ function Fact({ k, v, big }: { k: string; v: React.ReactNode; big?: boolean }) {
   return <span className="f"><span className="k">{k}</span><span className={`v${big ? " big" : ""}`}>{v}</span></span>;
 }
 
-function ProfileView({ p, fields, canEdit, canManage, canCredit, canMember, canActivity, activityStartOpen, onOpenMatch, onAdd, onRemove, onSuspend, onExpel, onLift, onReload }: {
-  p: Profile; fields: Record<FieldKey, boolean>; canEdit: boolean; canManage: boolean; canCredit: boolean; canMember: boolean;
-  canActivity: boolean; activityStartOpen: boolean;
-  onOpenMatch: (id: number) => void; onAdd: () => void; onRemove: (m: MatchRow) => void;
+/* ── PLAYER LOOKUP 2.0 (Figma 9TgSk4sYqq4nNoTH73wRRs, frame 22546:45; Ryan, 2026-12-09) ─────────────
+ * LAYOUT ONLY. Every write, every permission check and every guard below is the one that was here;
+ * they moved, nothing about them changed. What is new is read-only: field and manager per match, the
+ * promo code's name, the chat thread and the last Clubhouse credit change (src/lib/lookupEnrich.ts),
+ * and the "Checkout not finished" rule for WAITING bookings (src/lib/lookupPaid.ts).
+ *
+ *   header card   name, chips, fact line, Message / Give credit / Add to a match / •••, the stat strip,
+ *                 one yellow line only when something needs attention
+ *   main          Match history + Payments (left); Credits, Membership, Strikes, Pushes (right, 360px,
+ *                 stacking under the left column below 900px)
+ *   more          App activity, Account history, Staff & roles: collapsed rows, each with a summary.
+ *                 Their bodies stay MOUNTED while collapsed so the summaries can be read. */
+function ProfileView({ p, canEdit, canManage, canCredit, canMember, canActivity, canChats, activityStartOpen, onAdd, onRemove, onSuspend, onExpel, onLift, onReload, onMessage, showToast }: {
+  p: Profile; canEdit: boolean; canManage: boolean; canCredit: boolean; canMember: boolean;
+  canActivity: boolean; canChats: boolean; activityStartOpen: boolean;
+  onAdd: () => void; onRemove: (m: MatchRow) => void;
   onSuspend: () => void; onExpel: () => void; onLift: () => void;
   /* Re-read the whole profile. The strike total is the SERVER's point sum and a removal must not
    * be applied client-side, so the panel asks for a refetch instead of decrementing anything. */
   onReload: () => void;
+  onMessage: (threadId: string) => void;
+  showToast: (s: string) => void;
 }) {
   const pl = p.player;
-  const tags = statusTags({ status: pl.status, hasMembership: !!p.membership && p.membership.status !== "canceled" });
   /* THE CHARGES ARE FETCHED HERE, NOT INSIDE PaymentsPanel, so the money can go on the MATCH rows
    * as well as in the payments list. It is still ONE live Stripe read per profile view, still on
    * its own request so an outage costs the charges and not the page — only the owner moved.
    *
    * `undefined` while it is in flight or unavailable means "not looked for", which a row renders as
-   * nothing. `null` would mean "looked and found none", which renders as "no charge found". */
+   * nothing. `null` would mean "looked and found none". */
   const payments = usePayments(p.player.id, p.player.email);
   const matches = useMemo(
     () => attachCharges(p.matches, payments.phase === "ok" ? (payments.data?.rows ?? []) : null),
@@ -560,68 +552,253 @@ function ProfileView({ p, fields, canEdit, canManage, canCredit, canMember, canA
   // The live balance, in CENTS, once an adjustment has landed — so the headline figure and the
   // panel below it can never disagree about what this player has.
   const [liveCredits, setLiveCredits] = useState<number | null>(null);
+  const [lastCredit, setLastCredit] = useState<LastCredit | null>(p.lastCredit ?? null);
+  const [creditOpen, setCreditOpen] = useState(false);
+  const creditRef = useRef<HTMLElement | null>(null);
+  const [pushes, setPushes] = useState<PlayerPushes | null>(null);
+  const [activity, setActivity] = useState<ActivitySummary | null>(null);
+  const [formerSum, setFormerSum] = useState<string | null>(null);
+  const [mgrSum, setMgrSum] = useState<string | null>(null);
+  const [open, setOpen] = useState({ activity: activityStartOpen, account: false, staff: false });
+  const [menu, setMenu] = useState(false);
+  const [panelMatch, setPanelMatch] = useState<number | null>(null);
+  const [panelTab, setPanelTab] = useState<PanelTab>("details");
+
+  /* THE MEMBERSHIP HISTORY IS READ HERE, not inside the card, because the chip and the stat strip
+   * say the same thing the card does and must not read it twice or disagree. The card's writes
+   * re-read it through bumpMem, exactly as before. */
+  const [memKey, setMemKey] = useState(0);
+  const memRead = useMembershipHistory(ENV, pl.id, memKey);
+  const memLive: LiveMembership = useMemo(() => (p.membership ? { id: p.membership.id, statusRaw: p.membership.statusRaw, canceledAt: p.membership.canceledAt, renews: p.membership.renews, priceCents: p.membership.price } : null),
+    [p.membership]);
+  const memHistory = useBuiltHistory(memRead, memLive);
+  const memCurrent = !!memHistory && !memHistory.never && (memHistory.now.title === "Active" || memHistory.now.title === "Cancelling" || memHistory.now.title === "Comped" || memHistory.now.badge === "PAST DUE");
+  // Before the history arrives, the live record decides the chip; it never claims "never".
+  const isMemberNow = memHistory ? memCurrent : !!p.membership && p.membership.status !== "canceled";
+  const pastDue = memHistory?.now.badge === "PAST DUE";
+
+  const byDesc = (a: MatchRow, b: MatchRow) => (Date.parse(b.startDateUtc ?? "") || 0) - (Date.parse(a.startDateUtc ?? "") || 0);
+  const lastPlayed = useMemo(() => matches.filter((m) => bucketOf(m) === "played").sort(byDesc)[0] ?? null, [matches]);
+  const nextUp = useMemo(() => matches.filter((m) => bucketOf(m) === "upcoming").sort((a, b) => -byDesc(a, b))[0] ?? null, [matches]);
+  const firstPlayed = useMemo(() => matches.filter((m) => m.state === "played" && !isUnfinished(m)).map((x) => x.startDate).filter((d): d is string => !!d).sort()[0] ?? null, [matches]);
+
+  const can = pushes ? canGetView(pushes) : null;
+  const alerts: string[] = [];
+  if (pl.status === "expelled") alerts.push(`Expelled${pl.banReason ? `: ${pl.banReason}` : ""}. ${fmtWhen(pl.bannedAt)}, permanent until lifted.`);
+  if (pl.status === "suspended") alerts.push(`Suspended${pl.banReason ? `: ${pl.banReason}` : ""}${pl.banExpiredAt ? `, until ${fmtDate(pl.banExpiredAt)}` : ""}.`);
+  if (p.strikes.isSuspended && pl.status !== "suspended") alerts.push(`Suspended by strikes${p.strikes.suspendedTo ? ` until ${fmtDate(p.strikes.suspendedTo)}` : ""}.`);
+  if (pastDue) alerts.push("Membership payment is past due.");
+  if (can && can.tone === "none") alerts.push("Pushes are off on this phone. They still see offers when they open the app.");
+
+  const copy = async (what: string, v: string | number | null) => {
+    setMenu(false);
+    if (v == null || v === "") return;
+    try { await navigator.clipboard.writeText(String(v)); showToast(`Copied ${what}`); }
+    catch { showToast(`Couldn't copy the ${what}`); }
+  };
+  const giveCredit = () => {
+    setCreditOpen(true);
+    window.setTimeout(() => creditRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
+  };
+  const msgWhy = !canChats ? "Needs Player Chats access" : !p.chatThreadId ? "No chat with this player yet. A thread starts when they text us." : undefined;
+
+  const initial = (pl.name || "?").trim().charAt(0).toUpperCase() || "?";
+  const shortName = (m: MatchRow) => m.name.split(" - ")[0].replace(/^[^\p{L}\p{N}]+/u, "").trim() || m.name;
+  const memStat = !memHistory ? (memRead?.phase === "error" ? { v: "Unknown", s: "History didn't load" } : { v: "…", s: "" })
+    : memHistory.never ? { v: "None", s: "Never been a member" }
+    : { v: memHistory.now.title, s: memHistory.now.badge && memHistory.now.badge !== "ACTIVE" ? memHistory.now.badge.toLowerCase().replace(/^./, (c) => c.toUpperCase()) : memHistory.now.sub ?? "" };
+
+  const activityLine = !activity || activity.phase === "loading" ? "Loading…"
+    : activity.phase === "error" ? `Couldn't load: ${activity.error}`
+    : activity.lastSeen ? `Last seen ${activity.lastSeenLabel} · ${activity.actions} action${activity.actions === 1 ? "" : "s"} in 30 days · ${activity.failures ? `${activity.failures} failed` : "no failures"}`
+    : "No app activity in 30 days";
+  const accountLine = (p.accountHistory.length === 0 ? "Clean record"
+    : p.accountHistory.map((h) => `${h.action === "expel" ? "Expelled" : "Suspended"} ${fmtDate(h.when)}${h.until ? `, until ${fmtDate(h.until)}` : ""}`).join(" · "))
+    + (canManage ? (pl.status === "ok" ? " · Suspend or expel inside" : " · Lift inside") : "");
+  const staffLine = [formerSum ?? "…", mgrSum ?? "…", `${pl.goals} goal${pl.goals === 1 ? "" : "s"}`, pl.cityManager ? "City manager in MatchDay" : null].filter(Boolean).join(" · ");
+
   return (
     <>
-      <div className="idcard" data-pid={pl.id}>
-        <div className="idtop">
-          <span className="who">
-            <h2>{pl.name}</h2>
-            <span className="sub"><span>{pl.email ?? "no email"}</span> · <span>{pl.phone ?? "no phone"}</span></span>
-          </span>
-          <span className="idtags">{tags.map(([c, l]) => <span key={l} className={`tag ${c}`}>{l}</span>)}</span>
+      {/* ── HEADER CARD ── */}
+      <section className="p2-card p2-hero" data-pid={pl.id} data-testid="p2-header">
+        <div className="p2-top">
+          <span className="p2-ava" aria-hidden>{initial}</span>
+          <div className="p2-who">
+            <div className="p2-nameline">
+              <h2>{pl.name}</h2>
+              {pl.city && <span className="p2-chip">{pl.city}</span>}
+              {pl.level != null && <span className="p2-chip">Level {pl.level}</span>}
+              <span className={`p2-chip${isMemberNow ? " member" : ""}`} data-testid="p2-memchip">{isMemberNow ? (memHistory?.now.title === "Comped" ? "Comped member" : "Member") : "Pay per match"}</span>
+              {pl.status === "expelled" && <span className="p2-chip bad">Expelled</span>}
+              {pl.status === "suspended" && <span className="p2-chip warn">Suspended</span>}
+            </div>
+            <div className="p2-facts">
+              <span>{pl.email ?? "no email"}</span>
+              <span>{pl.phone ?? "no phone"}{pl.phone && pl.phoneVerified ? <span className="p2-tick" title="Phone verified" aria-label="verified"> ✓</span> : null}</span>
+              <span>Joined {fmtDate(pl.registered)}</span>
+              <span>ID {pl.id}</span>
+            </div>
+          </div>
+          <div className="p2-acts">
+            <span title={msgWhy}>
+              <button type="button" className="p2-btn" data-testid="p2-message" disabled={!!msgWhy}
+                onClick={() => p.chatThreadId && onMessage(p.chatThreadId)}>Message</button>
+            </span>
+            <button type="button" className="p2-btn" data-testid="p2-give-credit" onClick={giveCredit}>Give credit</button>
+            <button type="button" className="p2-btn dark" data-testid="p2-add-match" disabled={!canEdit}
+              title={canEdit ? undefined : "Requires EDIT MATCHES"} onClick={onAdd}>+ Add to a match</button>
+            <span className="p2-menuwrap">
+              <button type="button" className="p2-btn" data-testid="p2-more" aria-label="More actions" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>•••</button>
+              {menu && (
+                <>
+                  <span className="scrim-quiet" onClick={() => setMenu(false)} />
+                  <div className="p2-menu" role="menu" data-testid="p2-more-menu">
+                    <button type="button" role="menuitem" onClick={() => void copy("player ID", pl.id)}>Copy player ID</button>
+                    <button type="button" role="menuitem" disabled={!pl.email} onClick={() => void copy("email", pl.email)}>Copy email</button>
+                    <button type="button" role="menuitem" disabled={!pl.phone} onClick={() => void copy("phone", pl.phone)}>Copy phone</button>
+                    <hr />
+                    {/* THE SAME THREE CONTROLS AND THE SAME GATE AS ACCOUNT HISTORY: shortcuts, not new powers. */}
+                    {pl.status === "ok" && <>
+                      <button type="button" role="menuitem" className="bad" data-testid="menu-suspend" disabled={!canManage} title={canManage ? undefined : "Needs MANAGE PLAYERS"} onClick={() => { setMenu(false); onSuspend(); }}>Suspend…</button>
+                      <button type="button" role="menuitem" className="bad" data-testid="menu-expel" disabled={!canManage} title={canManage ? undefined : "Needs MANAGE PLAYERS"} onClick={() => { setMenu(false); onExpel(); }}>Expel…</button>
+                    </>}
+                    {pl.status === "suspended" && <>
+                      <button type="button" role="menuitem" data-testid="menu-lift" disabled={!canManage} title={canManage ? undefined : "Needs MANAGE PLAYERS"} onClick={() => { setMenu(false); onLift(); }}>Lift suspension…</button>
+                      <button type="button" role="menuitem" className="bad" data-testid="menu-expel" disabled={!canManage} title={canManage ? undefined : "Needs MANAGE PLAYERS"} onClick={() => { setMenu(false); onExpel(); }}>Expel…</button>
+                    </>}
+                    {pl.status === "expelled" && (
+                      <button type="button" role="menuitem" data-testid="menu-lift" disabled={!canManage} title={canManage ? undefined : "Needs MANAGE PLAYERS"} onClick={() => { setMenu(false); onLift(); }}>Lift expulsion…</button>
+                    )}
+                  </div>
+                </>
+              )}
+            </span>
+          </div>
         </div>
 
-        {pl.status === "expelled" && (
-          <div className="banner expel"><span><b>Expelled{pl.banReason ? ` — ${pl.banReason}` : ""}</b>
-            <small>{fmtWhen(pl.bannedAt)} · permanent until lifted</small></span></div>
-        )}
-        {pl.status === "suspended" && (
-          <div className="banner susp"><span><b>Suspended{pl.banReason ? ` — ${pl.banReason}` : ""}</b>
-            <small>{fmtWhen(pl.bannedAt)}{pl.banExpiredAt ? ` · until ${fmtDate(pl.banExpiredAt)}` : ""}</small></span></div>
-        )}
+        {/* ── THE STAT STRIP. Played, Upcoming and No-shows are the SAME counts as the tabs below. ── */}
+        <div className="p2-stats" data-testid="p2-stats">
+          <Stat2 k="Credits" v={money(liveCredits ?? pl.credits)} testId="p2-stat-credits" />
+          <Stat2 k="Played" v={counts.played} s={lastPlayed ? `Last: ${fmtDayWall(lastPlayed.startDate)}, ${shortName(lastPlayed)}` : "Never played"} testId="p2-stat-played" />
+          <Stat2 k="Upcoming" v={counts.upcoming} s={nextUp ? `Next: ${fmtDayWall(nextUp.startDate)}, ${shortName(nextUp)}` : "Nothing booked"} testId="p2-stat-upcoming" />
+          <Stat2 k="No-shows" v={counts.noshow} testId="p2-stat-noshows" />
+          <Stat2 k="Membership" v={memStat.v} s={memStat.s} testId="p2-stat-membership" />
+          {canActivity && (
+            <Stat2 k="Last in app" testId="p2-stat-lastapp"
+              v={!activity || activity.phase === "loading" ? "…" : activity.phase === "error" ? "Unknown" : activity.lastSeenLabel ?? "Not in 30 days"}
+              s={activity?.phase === "ok" && activity.lastSeen ? `${activity.actions} action${activity.actions === 1 ? "" : "s"} in 30 days` : ""} />
+          )}
+        </div>
+        {alerts.length > 0 && <p className="p2-alert" data-testid="p2-alert">{alerts.join(" ")}</p>}
+      </section>
 
-        <div className="facts">
-          <Fact k="CREDITS" v={money(liveCredits ?? pl.credits)} big />
-          {/* facts come from the SAME counts as the match-history chips (single source) */}
-          <Fact k="PLAYED" v={counts.played} big />
-          <Fact k="UPCOMING" v={counts.upcoming} big />
-          {fields.uid && <Fact k="PLAYER ID" v={pl.id} />}
-          {fields.city && <Fact k="PREFERABLE CITY" v={pl.city ?? "—"} />}
-          {fields.level && <Fact k="SOCCER LEVEL" v={pl.level ?? "—"} />}
-          {fields.joined && <Fact k="REGISTERED" v={fmtDate(pl.registered)} />}
-          {fields.verified && <Fact k="PHONE VERIFIED" v={pl.phoneVerified ? "Yes" : "No"} />}
-          {fields.goals && <Fact k="GOALS SCORED" v={pl.goals} />}
-          {fields.mgr && <Fact k="CITY MANAGER" v={pl.cityManager ? "Yes" : "No"} />}
+      {/* ── MAIN: two columns, the right one stacks below 900px ── */}
+      <div className="p2-main">
+        <div className="p2-left">
+          <MatchHistoryPanel matches={matches} counts={counts} canEdit={canEdit} member={isMemberNow}
+            onOpenMatch={(id) => { setPanelTab("details"); setPanelMatch(id); }} onAdd={onAdd} onRemove={onRemove} />
+          <PaymentsPanel state={payments} email={pl.email} matches={matches} />
+          {(p.enrichNotes ?? []).length > 0 && <p className="p2-muted" data-testid="p2-enrich-notes">{(p.enrichNotes ?? []).join(" ")}</p>}
+        </div>
+        <div className="p2-right">
+          <CreditPanel playerId={pl.id} playerName={pl.name} balanceCents={liveCredits ?? pl.credits}
+            canCredit={canCredit} onBalance={setLiveCredits} open={creditOpen} onToggle={() => setCreditOpen((v) => !v)}
+            panelRef={creditRef} last={lastCredit}
+            onLanded={(delta, reason) => setLastCredit({ at: new Date().toISOString(), deltaCents: delta, afterCents: null, by: "you", reason })} />
+          <MembershipPanel m={p.membership} playerId={pl.id} playerName={pl.name} playerCity={pl.city}
+            canEdit={canMember} onChanged={onReload} played={counts.played} firstPlayed={firstPlayed}
+            read={memRead} history={memHistory} bumpHistory={() => setMemKey((k) => k + 1)} />
+          <StrikePanel s={p.strikes} isMember={!!p.membership} playerId={pl.id} playerName={pl.name}
+            canManage={canManage} onRemoved={onReload} />
+          {/* PUSHES (Figma 20877:72): Match Ops only; the card draws nothing for anyone the pushes
+              routes refuse, and then no pushes line reaches the alert either. */}
+          <PlayerPushesCard key={`pushes-${pl.id}`} playerId={pl.id} env={ENV} compact onData={setPushes} />
         </div>
       </div>
 
-      {/* APP ACTIVITY (0257): under the player card, above Credits. Keyed by player so Show/Hide
-          never carries from one player to the next. */}
-      {canActivity && <AppActivityCard key={pl.id} env={ENV} playerId={pl.id} city={pl.city} startOpen={activityStartOpen} />}
+      {/* ── MORE: collapsed rows. Bodies stay mounted (hidden) so their summaries load. ── */}
+      <section className="p2-card p2-more" data-testid="p2-more-card">
+        {canActivity && (
+          <MoreRow title="App activity" summary={activityLine} open={open.activity} testId="p2-row-activity"
+            onToggle={() => setOpen((o) => ({ ...o, activity: !o.activity }))}>
+            {/* Keyed by player so its range never carries from one player to the next. */}
+            <AppActivityCard key={pl.id} env={ENV} playerId={pl.id} city={pl.city} startOpen embedded onSummary={setActivity} />
+          </MoreRow>
+        )}
+        <MoreRow title="Account history" summary={accountLine} open={open.account} testId="p2-row-account"
+          onToggle={() => setOpen((o) => ({ ...o, account: !o.account }))}>
+          <AccountHistoryPanel p={p} canManage={canManage} onSuspend={onSuspend} onExpel={onExpel} onLift={onLift} />
+        </MoreRow>
+        <MoreRow title="Staff & roles" summary={staffLine} open={open.staff} testId="p2-row-staff"
+          onToggle={() => setOpen((o) => ({ ...o, staff: !o.staff }))}>
+          <div className="p2-staff-facts">
+            <span><b>Goals scored</b> {pl.goals}</span>
+            <span><b>City manager in MatchDay</b> {pl.cityManager ? "Yes" : "No"}</span>
+          </div>
+          {/* THE ADD LIVES HERE, ON THE PLAYER THE SEARCH FOUND: the search takes phone, email, name OR
+              ID, so it reaches the match managers on an Apple relay address that Retool's email-only
+              add modal cannot. */}
+          <FormerStaffCard playerId={pl.id} onSummary={setFormerSum} />
+          <MatchManagerRosterCard playerId={pl.id} playerName={pl.name} onSummary={setMgrSum} />
+        </MoreRow>
+      </section>
 
-      {/* PUSHES (Figma 20877:72): what this player got and whether a push can reach them. Match Ops only; the card draws
-          nothing for anyone the pushes routes refuse. */}
-      <PlayerPushesCard key={`pushes-${pl.id}`} playerId={pl.id} env={ENV} />
-
-      <CreditPanel playerId={pl.id} playerName={pl.name} balanceCents={liveCredits ?? pl.credits}
-        canCredit={canCredit} onBalance={setLiveCredits} />
-
-      <MembershipPanel m={p.membership} playerId={pl.id} playerName={pl.name} playerCity={pl.city}
-        canEdit={canMember} onChanged={onReload} played={pl.matchesPlayed}
-        firstPlayed={p.matches.filter((x) => x.state === "played").map((x) => x.startDate).filter((d): d is string => !!d).sort()[0] ?? null} />
-
-      <StrikePanel s={p.strikes} isMember={!!p.membership} playerId={pl.id} playerName={pl.name}
-        canManage={canManage} onRemoved={onReload} />
-
-      <MatchHistoryPanel matches={matches} counts={counts} canEdit={canEdit}
-        onOpenMatch={onOpenMatch} onAdd={onAdd} onRemove={onRemove} />
-
-      <PaymentsPanel state={payments} email={pl.email} matches={matches} />
-
-      <AccountHistoryPanel p={p} canManage={canManage} onSuspend={onSuspend} onExpel={onExpel} onLift={onLift} />
+      {/* THE SHARED GAMEDAY MATCH PANEL, unchanged, with its own permission checks. */}
+      {panelMatch != null && (
+        <>
+          <style>{MATCH_SIDE_PANEL_CSS}</style>
+          <MatchSidePanel matchId={panelMatch} width={600} tab={panelTab} onTab={setPanelTab}
+            onClose={() => setPanelMatch(null)} onCancelLanded={onReload} />
+        </>
+      )}
     </>
   );
 }
+
+function Stat2({ k, v, s, testId }: { k: string; v: React.ReactNode; s?: string; testId: string }) {
+  return (
+    <div className="p2-stat" data-testid={testId}>
+      <span className="k">{k}</span>
+      <span className="v">{v}</span>
+      {s ? <span className="s">{s}</span> : null}
+    </div>
+  );
+}
+
+function MoreRow({ title, summary, open, onToggle, children, testId }: {
+  title: string; summary: string; open: boolean; onToggle: () => void; children: React.ReactNode; testId: string;
+}) {
+  return (
+    <div className={`p2-mrow${open ? " open" : ""}`} data-testid={testId}>
+      <button type="button" className="p2-mhead" aria-expanded={open} onClick={onToggle}>
+        <span className="t">{title}</span>
+        <span className="sum">{summary}</span>
+        <span className="go">{open ? "Hide ▾" : "Show ▸"}</span>
+      </button>
+      <div className="p2-mbody" hidden={!open}>{children}</div>
+    </div>
+  );
+}
+
+/** A wall-clock date with its weekday: "Mon Dec 8". The Z is not meant, so it prints in UTC. */
+const fmtDayWall = (iso: string | null) => {
+  if (!iso) return "—";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "—";
+  const d = new Date(t);
+  const thisYear = d.getUTCFullYear() === new Date().getUTCFullYear();
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(thisYear ? {} : { year: "numeric" }), timeZone: "UTC" });
+};
+const fmtRowWhen = (iso: string | null) => {
+  if (!iso) return "—";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "—";
+  const d = new Date(t);
+  const thisYear = d.getUTCFullYear() === new Date().getUTCFullYear();
+  const day = d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...(thisYear ? {} : { year: "numeric" }), timeZone: "UTC" }).replace(",", "");
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  return `${day} · ${time}`;
+};
 
 // ---------- CREDIT ADJUSTMENT (Phase 27) — the only control in Clubhouse that moves money ----------
 //
@@ -634,8 +811,11 @@ function ProfileView({ p, fields, canEdit, canManage, canCredit, canMember, canA
 //
 // The route is the control; every rule here is re-checked server-side against a fresh read of the
 // permission and a fresh read of the balance.
-function CreditPanel({ playerId, playerName, balanceCents, canCredit, onBalance }: {
+function CreditPanel({ playerId, playerName, balanceCents, canCredit, onBalance, open, onToggle, panelRef, last, onLanded }: {
   playerId: number; playerName: string; balanceCents: number; canCredit: boolean; onBalance: (cents: number) => void;
+  /** 2.0: the form is revealed by Adjust (or the header's Give credit). The form itself is unchanged. */
+  open: boolean; onToggle: () => void; panelRef: React.MutableRefObject<HTMLElement | null>;
+  last: LastCredit | null; onLanded: (deltaCents: number, reason: string) => void;
 }) {
   const [amt, setAmt] = useState("");
   const [reason, setReason] = useState("");
@@ -674,6 +854,7 @@ function CreditPanel({ playerId, playerName, balanceCents, canCredit, onBalance 
       if (typeof j.balanceCents === "number") onBalance(j.balanceCents);
       if (j.landed) {
         setRes({ verdict: "LANDED", text: `${playerName}'s balance is now ${fmtUsd(j.balanceCents)} — a re-read confirms it. Logged with your reason.` });
+        onLanded(v.deltaCents, reason.trim());
         setAmt(""); setReason("");
       } else {
         setRes({ verdict: "NOT APPLIED", text: `The server accepted the write (2xx) but a re-read shows ${fmtUsd(j.balanceCents)}, not ${fmtUsd(j.intendedAfterCents)}. Nothing was retried.` });
@@ -685,11 +866,22 @@ function CreditPanel({ playerId, playerName, balanceCents, canCredit, onBalance 
   };
 
   return (
-    <section className="panel credpanel" data-testid="credit-panel">
-      <h3>CREDITS</h3>
-      <p className="credbal" data-testid="credit-balance" data-cents={balanceCents}>
-        Balance <b>{fmtUsd(balanceCents)}</b>
-      </p>
+    <section className="p2-card credpanel" data-testid="credit-panel" ref={(el) => { panelRef.current = el; }}>
+      <div className="p2-chead">
+        <h3>Credits</h3>
+        <button type="button" className="p2-btn sm" data-testid="credit-adjust" aria-expanded={open} onClick={onToggle}>{open ? "Close" : "Adjust"}</button>
+      </div>
+      <p className="p2-bigmoney" data-testid="credit-balance" data-cents={balanceCents}>{fmtUsd(balanceCents)}</p>
+      {/* THE LAST CHANGE MADE THROUGH CLUBHOUSE, from the Change Log. Nothing else records where a
+          balance came from, so nothing else is claimed. The reason is shown to admins only, the
+          Change Log's own read gate. */}
+      {last && (
+        <p className="p2-muted" data-testid="credit-last">
+          Last change in Clubhouse: {last.deltaCents != null ? `${last.deltaCents > 0 ? "+" : "-"}${fmtUsd(Math.abs(last.deltaCents))}` : "a balance change"}
+          {last.by ? ` by ${last.by}` : ""}, {fmtDateCT(last.at)}{last.reason ? `. Reason: ${last.reason}` : ""}.
+        </p>
+      )}
+      {open && <div className="p2-credform" data-testid="credit-form">
       {!canCredit ? (
         <p className="credlock" data-testid="credit-locked">
           Adjusting credits needs <b>EDIT CREDITS</b>, which is granted separately from Match Ops — holding Match Ops does not include it.
@@ -727,6 +919,7 @@ function CreditPanel({ playerId, playerName, balanceCents, canCredit, onBalance 
         </span>
         <span className="credcap">max {fmtUsd(MAX_ADJUSTMENT_CENTS)}</span>
       </div>
+      </div>}
       {res && <p className="credres" data-testid="credit-result" data-verdict={res.verdict}><b>{res.verdict}</b> — {res.text}</p>}
     </section>
   );
@@ -769,11 +962,11 @@ function PaymentsPanel({ state, email, matches }: { state: PaymentsState; email:
   const byUserMatch = useMemo(() => new Map(matches.filter((m) => m.umId != null).map((m) => [String(m.umId), m.name])), [matches]);
 
   const head = (note: React.ReactNode) => (
-    <div className="ptitle"><h3>PAYMENTS · STRIPE</h3><span className="note">{note}</span></div>
+    <div className="ptitle"><h3>Payments</h3><span className="note">{note ? <>{note} · </> : null}Live from Stripe</span></div>
   );
 
   if (state.phase === "loading") {
-    return <div className="panel" data-testid="payments"><div className="ptitle"><h3>PAYMENTS · STRIPE</h3><span className="note">reading Stripe…</span></div><p className="empty small">Reading live charges from Stripe…</p></div>;
+    return <div className="panel" data-testid="payments"><div className="ptitle"><h3>Payments</h3><span className="note">reading Stripe…</span></div><p className="empty small">Reading live charges from Stripe…</p></div>;
   }
 
   // FAILURE MODE 2 — Stripe unreachable/erroring. Never degrade to an empty list.
@@ -782,7 +975,7 @@ function PaymentsPanel({ state, email, matches }: { state: PaymentsState; email:
       <div className="panel" data-testid="payments">
         {head(<span className="tag expel">STRIPE ERROR</span>)}
         <div className="warn hard" data-testid="pay-error" style={{ margin: 16 }}><b>Stripe could not be read right now.</b>
-          {state.data?.error ?? "Unknown error."} This does <b>NOT</b> mean the player has no payments — retry, or check Stripe directly.</div>
+          {state.data?.error ?? "Unknown error."} This does <strong>not</strong> mean the player has no payments. Retry, or check Stripe directly.</div>
       </div>
     );
   }
@@ -869,8 +1062,8 @@ function AccountHistoryPanel({ p, canManage, onSuspend, onExpel, onLift }: {
         : <><button className="sbtn danger" data-testid="act-suspend" onClick={onSuspend}>Suspend</button>
             <button className="sbtn danger" data-testid="act-expel" onClick={onExpel}>Expel</button></>;
   return (
-    <div className="panel" data-testid="account-history">
-      <div className="ptitle"><h3>ACCOUNT HISTORY</h3><span className="acts">{actions}</span></div>
+    <div className="p2-inner" data-testid="account-history">
+      <div className="p2-innerhead"><span className="acts">{actions}</span></div>
       <div className="rows">
         {p.accountHistory.length === 0
           ? <p className="empty small"><b>Clean record</b>No suspensions or expulsions on file.</p>
@@ -889,23 +1082,29 @@ function AccountHistoryPanel({ p, canManage, onSuspend, onExpel, onLift }: {
 }
 
 const PAGE_STEP = 25;
-const BUCKET_LABEL: Record<MatchBucket, string> = { all: "All", upcoming: "Upcoming", played: "Played", noshow: "No-show", cancelled: "Cancelled" };
+const BUCKET_LABEL: Record<MatchBucket, string> = { all: "All", upcoming: "Upcoming", played: "Played", noshow: "No-show", cancelled: "Cancelled", unfinished: "Checkout not finished" };
 
-function MatchHistoryPanel({ matches, counts, canEdit, onOpenMatch, onAdd, onRemove }: {
-  matches: MatchRow[]; counts: ReturnType<typeof matchCounts>; canEdit: boolean;
+/* ── MATCH HISTORY AS A TABLE (2.0) ──────────────────────────────────────────────────────────────
+ * When · Match (field, city, manager) · Status · Paid · chevron. The chevron (and the row) opens the
+ * shared Gameday match panel. Upcoming rows keep their Remove, exactly as gated before.
+ *
+ * NEITHER CANCELLATION IS RED. "They cancelled" is amber because it may carry a strike; "We
+ * cancelled" is blue-grey because the player did nothing wrong. A WAITING checkout is grey and lives
+ * under All only. */
+function MatchHistoryPanel({ matches, counts, canEdit, member, onOpenMatch, onAdd, onRemove }: {
+  matches: MatchRow[]; counts: ReturnType<typeof matchCounts>; canEdit: boolean; member: boolean;
   onOpenMatch: (id: number) => void; onAdd: () => void; onRemove: (m: MatchRow) => void;
 }) {
   const [filter, setFilter] = useState<MatchBucket>("all");
   const [pastShown, setPastShown] = useState(10);
   const setF = (f: MatchBucket) => { setFilter(f); setPastShown(10); };
-
   const asc = (a: MatchRow, b: MatchRow) => (Date.parse(a.startDateUtc ?? "") || 0) - (Date.parse(b.startDateUtc ?? "") || 0);
   const desc = (a: MatchRow, b: MatchRow) => (Date.parse(b.startDateUtc ?? "") || 0) - (Date.parse(a.startDateUtc ?? "") || 0);
 
-  // Upcoming ALWAYS pinned to the top, ALL of them, soonest first — they're the only
-  // actionable rows (the only ones with Remove), so none is ever hidden behind "show more".
+  // Upcoming ALWAYS pinned to the top, ALL of them, soonest first — they're the only actionable rows
+  // (the only ones with Remove), so none is ever hidden behind "show more".
   const upcoming = useMemo(() => matches.filter((m) => bucketOf(m) === "upcoming").sort(asc), [matches]);
-  // Past = everything else, newest first; paginated.
+  // Past = everything else (unfinished checkouts included, under All only), newest first; paginated.
   const pastAll = useMemo(() => {
     const inFilter = (m: MatchRow) => filter === "all" ? bucketOf(m) !== "upcoming" : bucketOf(m) === filter;
     return matches.filter((m) => bucketOf(m) !== "upcoming" && inFilter(m)).sort(desc);
@@ -916,86 +1115,77 @@ function MatchHistoryPanel({ matches, counts, canEdit, onOpenMatch, onAdd, onRem
   const totalInView = (showUpcoming ? upcoming.length : 0) + (filter === "upcoming" ? 0 : pastAll.length);
   const shownInView = (showUpcoming ? upcoming.length : 0) + pastVisible.length;
   const moreLeft = pastAll.length - pastVisible.length;
-
   const chips: MatchBucket[] = ["all", "upcoming", "played", "noshow", "cancelled"];
 
-  const row = (m: MatchRow) => (
-    <div className="row mrow" key={m.umId} data-match={m.matchId} data-bucket={bucketOf(m)}>
-      {/* A MIRROR-ONLY ROW HAS NO API BOOKING TO OPEN. matchId is still a real match id, so the
-          match opens; it is the removable/roster actions that do not apply, and `removable` is
-          already false on those rows. */}
-      <span className="mtitle" role="button" tabIndex={0}
-        onClick={() => m.matchId != null && onOpenMatch(m.matchId)}
-        onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && m.matchId != null) { e.preventDefault(); onOpenMatch(m.matchId); } }}>
-        <span className="l1">{m.name}</span>
-        {/* fmtWhen(m.startDate) — the WALL CLOCK, printed in UTC. startDateUtc orders; it never
+  const statusOf = (m: MatchRow): { cls: string; label: string } => {
+    const b = bucketOf(m);
+    if (b === "unfinished") return { cls: "unfinished", label: "Checkout not finished" };
+    if (b === "noshow") return { cls: "noshow", label: "No-show" };
+    return { cls: m.state, label: MATCH_STATE_LABEL[m.state] };
+  };
+
+  const row = (m: MatchRow, i: number) => {
+    const st = statusOf(m);
+    const w = m.where;
+    const sub = [w?.city, w?.manager ? `${w.manager}${w.coManaged ? " and 1 more" : ""}` : null,
+      m.team != null ? `Team ${m.team}${m.num != null ? `, #${m.num}` : ""}` : null].filter(Boolean).join(" · ");
+    const open = () => { if (m.matchId != null) onOpenMatch(m.matchId); };
+    return (
+      <div className={`p2-tr${st.cls === "unfinished" ? " unf" : ""}`} role="row" key={`${m.umId ?? "m"}-${m.matchId ?? i}`}
+        data-match={m.matchId} data-bucket={bucketOf(m)} tabIndex={m.matchId != null ? 0 : -1}
+        onClick={open} onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); open(); } }}>
+        {/* fmtRowWhen(m.startDate) — the WALL CLOCK, printed in UTC. startDateUtc orders; it never
             displays. Formatting the instant is what turned a Saturday match into Sunday. */}
-        <span className="l2">
-          {fmtWhen(m.startDate)}{m.team != null ? ` · T${m.team}` : ""}{m.num != null ? ` · #${m.num}` : ""}
-          {/* THE MONEY ON THE ROW. A row with no charge says so; it never says $0.00, because zero
-              is a claim about money and this does not know it. */}
-          {/* AN UNKNOWN PRICE PRINTS AS UNKNOWN. A mirror-only row has no booking price, and
-              rendering 0 as "$0.00" directly above a Stripe block reading "$25.98 SUCCEEDED" says
-              "he was not charged", which is exactly backwards in a billing conversation. */}
-          {" · "}<span data-testid="mrow-charge">
-            {chargeLabel(m) ?? (m.price != null ? money(m.price)
-              : <i className="unk" title="Our mirror does not carry what this booking cost. The Stripe payments block below is what he was actually charged.">not in the mirror</i>)}
-          </span>
-          {m.mirrorOnly && <span className="mirroronly" title="Our mirror has this booking; the MatchDay API does not send it"> · from our mirror</span>}
+        <span className="c-when" role="cell">{fmtRowWhen(m.startDate)}</span>
+        <span className="c-match" role="cell">
+          <b>{m.name}</b>
+          {sub && <small>{sub}</small>}
+          {/* HOW CLOSE TO KICKOFF THEY PULLED OUT, on its own line: it decides whether he is owed anything. */}
+          {m.playerCancelled && <small className="l3" data-testid="mrow-cancel">{cancelLine(m)}</small>}
         </span>
-        {/* ── HOW CLOSE TO KICKOFF THEY PULLED OUT ────────────────────────────────────────────
-            A date does not answer a billing question. The distance to kickoff does, because it is
-            what decides whether he is owed anything, and it is the difference between "cancelled
-            the day before" and "cancelled ninety minutes out".
-
-            HOURS FIRST, CLOCK SECOND, on its own line rather than as a tail on the date. The clock
-            is the PITCH's, never raw UTC, which would put a Central cancellation five hours out. */}
-        {m.playerCancelled && <span className="l3" data-testid="mrow-cancel">{cancelLine(m)}</span>}
-      </span>
-      {/* FOUR LABELS FOR FOUR EVENTS. NEITHER CANCELLATION IS RED: a player who pulled out is amber
-          because it may carry a strike, and a match we called off is informational — he did nothing
-          wrong, and red while he asks about money is the wrong note entirely. */}
-      <span className={`st ${m.state}`} data-state={m.state}>
-        {bucketOf(m) === "noshow" ? "NO SHOW" : MATCH_STATE_LABEL[m.state].toUpperCase()}
-      </span>
-      <span className="mid c-team">{m.team != null ? `T${m.team}` : ""}{m.num != null ? ` · #${m.num}` : ""}</span>
-      <span className="num">
-        {m.removable
-          ? <button className="rowbtn" data-remove={m.matchId} disabled={!canEdit}
-            title={canEdit ? undefined : "Requires EDIT MATCHES"} onClick={() => onRemove(m)}>Remove</button>
-          : <span className="mid">{m.price != null ? money(m.price)
-            : <i className="unk" title="Our mirror does not carry what this booking cost. See the Stripe payments block below.">not in the mirror</i>}</span>}
-      </span>
-    </div>
-  );
-
-  return (
-    <div className="panel" data-testid="match-history">
-      <div className="ptitle">
-        <h3>MATCH HISTORY</h3>
-        <span className="acts">
-          <button className="sbtn go" data-testid="add-match" disabled={!canEdit}
-            title={canEdit ? undefined : "Requires EDIT MATCHES"} onClick={onAdd}>+ Add to a match</button>
+        <span className="c-st" role="cell"><span className={`p2-st ${st.cls}`} data-state={m.state}>{st.label}</span></span>
+        <span className="c-paid" role="cell" data-testid="mrow-charge">{paidLabel(m, { member })}</span>
+        <span className="c-go" role="cell">
+          {m.removable && (
+            <button type="button" className="rowbtn" data-remove={m.matchId} disabled={!canEdit}
+              title={canEdit ? undefined : "Requires EDIT MATCHES"} onClick={(e) => { e.stopPropagation(); onRemove(m); }}>Remove</button>
+          )}
+          <button type="button" className="p2-chev" aria-label={`Open ${m.name}`} disabled={m.matchId == null}
+            onClick={(e) => { e.stopPropagation(); open(); }}>›</button>
         </span>
       </div>
-      <div className="chips" data-testid="match-chips">
+    );
+  };
+
+  return (
+    <section className="p2-card p2-mh" data-testid="match-history">
+      <div className="p2-chead">
+        <h3>Match history</h3>
+        <button type="button" className="p2-btn sm" data-testid="add-match" disabled={!canEdit}
+          title={canEdit ? undefined : "Requires EDIT MATCHES"} onClick={onAdd}>+ Add to a match</button>
+      </div>
+      <div className="p2-tabs" data-testid="match-chips">
         {chips.map((c) => (
-          <button key={c} className={`chip${filter === c ? " on" : ""}`} data-chip={c} aria-pressed={filter === c} onClick={() => setF(c)}>
+          <button key={c} type="button" className={`chip${filter === c ? " on" : ""}`} data-chip={c} aria-pressed={filter === c} onClick={() => setF(c)}>
             {BUCKET_LABEL[c]} <b>{counts[c]}</b>
           </button>
         ))}
       </div>
-      <p className="pfoot topline" data-testid="match-showing">Showing {shownInView} of {totalInView}{canEdit ? "" : <> · <span className="locked">write actions need EDIT MATCHES</span></>}</p>
-      <div className="rows">
-        {matches.length === 0 && <p className="empty small">No matches on record.</p>}
+      <div className="p2-table" role="table">
+        <div className="p2-tr p2-th" role="row">
+          <span role="columnheader">When</span><span role="columnheader">Match</span><span role="columnheader">Status</span><span role="columnheader">Paid</span><span />
+        </div>
+        {matches.length === 0 && <p className="p2-muted pad">No matches on record.</p>}
         {showUpcoming && upcoming.map(row)}
         {pastVisible.map(row)}
-        {matches.length > 0 && shownInView === 0 && <p className="empty small">No {BUCKET_LABEL[filter].toLowerCase()} matches.</p>}
+        {matches.length > 0 && shownInView === 0 && <p className="p2-muted pad">No {BUCKET_LABEL[filter].toLowerCase()} matches.</p>}
       </div>
+      <p className="p2-muted" data-testid="match-showing">Showing {shownInView} of {totalInView}{canEdit ? "" : <> · <span className="locked">write actions need EDIT MATCHES</span></>}
+        {counts.unfinished > 0 && filter === "all" ? <> · {counts.unfinished} unfinished checkout{counts.unfinished === 1 ? "" : "s"}, not counted as played or upcoming</> : null}</p>
       {filter !== "upcoming" && moreLeft > 0
-        ? <button className="showmore" data-testid="show-more" onClick={() => setPastShown((n) => n + PAGE_STEP)}>Show {Math.min(PAGE_STEP, moreLeft)} more ({moreLeft} left)</button>
-        : filter !== "upcoming" && pastAll.length > 10 ? <p className="pfoot" data-testid="all-shown">All {pastAll.length} shown.</p> : null}
-    </div>
+        ? <button type="button" className="showmore" data-testid="show-more" onClick={() => setPastShown((n) => n + PAGE_STEP)}>Show {Math.min(PAGE_STEP, moreLeft)} more ({moreLeft} left)</button>
+        : filter !== "upcoming" && pastAll.length > 10 ? <p className="p2-muted" data-testid="all-shown">All {pastAll.length} shown.</p> : null}
+    </section>
   );
 }
 
@@ -1018,27 +1208,20 @@ function MatchHistoryPanel({ matches, counts, canEdit, onOpenMatch, onAdd, onRem
  *   stripe.subscriptions.cancel() and ends it the moment it is pressed, with no refund. Shipping
  *   End without splitting that sentence would put a false reassurance on screen.
  */
-function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChanged, played, firstPlayed }: {
+function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChanged, played, firstPlayed, read, history, bumpHistory }: {
   m: Membership; playerId: number; playerName: string; playerCity: string | null;
   canEdit: boolean; onChanged: () => void;
   /** For the never-a-member line: matches played and the first one's wall-clock start. */
   played: number; firstPlayed: string | null;
+  /** 2.0: read once by ProfileView (the chip and the strip say the same thing); a write re-reads it. */
+  read: ReturnType<typeof useMembershipHistory>; history: ReturnType<typeof useBuiltHistory>; bumpHistory: () => void;
 }) {
   const [dlg, setDlg] = useState<null | "price" | "end" | "add">(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
 
-  /* THE HISTORY (Figma 20865:45). Our own records, read once per player; the live membership from
-   * the profile supplies what only the API knows (status now, price, period end). A write below
-   * re-reads both. The writes, their guards and their dialogs are UNCHANGED — they moved into the
-   * Actions menu, nothing else. */
-  const read = useMembershipHistory(ENV, playerId, reloadKey);
-  const live: LiveMembership = useMemo(() => (m ? { id: m.id, statusRaw: m.statusRaw, canceledAt: m.canceledAt, renews: m.renews, priceCents: m.price } : null),
-    [m]);
-  const history = useBuiltHistory(read, live);
 
   const facts: MemFacts | null = m ? {
     id: m.id, statusRaw: m.statusRaw, stripeSubscriptionId: m.stripeSubscriptionId,
@@ -1064,7 +1247,7 @@ function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChang
        * two facts; nothing here re-derives a verdict from a status code. */
       setNote(j?.message || (j?.status === "LANDED" ? ok : `Reported ${j?.status ?? "UNKNOWN"} — the panel below is a fresh read.`));
       onChanged();
-      setReloadKey((k) => k + 1);
+      bumpHistory();
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
@@ -1166,7 +1349,7 @@ function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChang
 
   return (
     <div data-testid="mempanel" data-kind={m ? kind : "none"}>
-      <MembershipHistoryFull read={read} history={history} neverLine={neverMemberLine(played, firstPlayed)} actions={actions} notes={notes} />
+      <MembershipHistoryFull narrow read={read} history={history} neverLine={neverMemberLine(played, firstPlayed)} actions={actions} notes={notes} />
 
       {dlg === "price" && m && m.id != null && (
         <PriceDialog m={m} comped={comped} busy={busy} onCancel={() => setDlg(null)}
@@ -1320,10 +1503,10 @@ function StrikePanel({ s, isMember, playerId, playerName, canManage, onRemoved }
   // forfeits the fee (the 24h refund rule), so there is no strike to show.
   if (!isMember && s.logs.length === 0 && s.activeCount === 0) {
     return (
-      <div className="panel" data-testid="strikes-members-only">
-        <div className="ptitle"><h3>STRIKES</h3></div>
-        <div className="nomem"><b>Members only</b></div>
-      </div>
+      <section className="p2-card" data-testid="strikes-members-only">
+        <div className="p2-chead"><h3>Strikes</h3></div>
+        <p className="p2-muted">Members only. Not a member, so no strikes apply.</p>
+      </section>
     );
   }
   const active = s.activeCount;         // POINT SUM from the server, not a row count
@@ -1331,8 +1514,8 @@ function StrikePanel({ s, isMember, playerId, playerName, canManage, onRemoved }
   const over = Math.max(0, active - s.limit);
   const remaining = Math.max(0, s.limit - active);
   return (
-    <div className="panel" data-testid="strikes">
-      <div className="ptitle"><h3>STRIKES</h3><span className="note" data-testid="strike-count">{active} of {s.limit} points</span></div>
+    <div className="panel p2-strikes" data-testid="strikes">
+      <div className="ptitle"><h3>Strikes</h3><span className="note" data-testid="strike-count">{active} of {s.limit} points</span></div>
 
       {s.isSuspended && (
         <div className="banner susp" data-testid="strike-suspended"><span><b>Suspended by strikes</b>
@@ -1754,7 +1937,7 @@ const CSS = `
 .pl{--ink:#0e1a13;--ink2:#3d5349;--ink3:#5c7168;--line:#dde6e1;--bg:#f2f6f4;--card:#fff;
   --grn:#146c43;--grnbg:#e6f4ec;--grnln:#9fd3b6;--amb:#8a5600;--ambbg:#fdf2e0;--ambln:#e8c383;
   --red:#b3241f;--redbg:#fdecea;--redln:#f0a9a4;--blu:#1d4f8f;--blubg:#e8f0fa;--bluln:#a8c4e6;--focus:#0b6bcb;
-  color:var(--ink);font-size:14px;line-height:1.45;max-width:1180px;margin:0 auto;padding:4px 2px 64px}
+  color:var(--ink);font-size:14px;line-height:1.45;max-width:1240px;margin:0 auto;padding:4px 2px 64px}
 .pl *{box-sizing:border-box}
 .pl .head{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px}
 .pl .headtop{display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap}
@@ -2072,4 +2255,158 @@ const CSS = `
 .pl .credres[data-verdict="FAILED"],.pl .credres[data-verdict="NOT APPLIED"]{background:#fbeeec;border-color:#e6b7b0;color:#8a2018}
 .pl .credres[data-verdict="UNKNOWN"],.pl .credres[data-verdict="ABORTED"]{background:#fdf8ee;border-color:#dcbc71;color:#6b4a09}
 @media (max-width:560px){.pl .credrow{flex-direction:column}.pl .credf,.pl .credf.grow{min-width:0;width:100%}}
+/* ── PLAYER LOOKUP 2.0 (Figma 22546:45) ─────────────────────────────────────────────────────────── */
+.pl .p2-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:16px;min-width:0}
+.pl .p2-chead{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.pl .p2-chead h3{margin:0;font-size:15px;font-weight:700;color:var(--ink);letter-spacing:0}
+.pl .p2-chead > :last-child:not(h3){margin-left:auto}
+.pl .p2-btn{border:1px solid var(--line);background:#fff;border-radius:9px;padding:0 14px;min-height:38px;font:inherit;font-size:13px;font-weight:600;color:var(--ink);cursor:pointer;white-space:nowrap}
+.pl .p2-btn:hover:not(:disabled){background:#f6faf8}
+.pl .p2-btn:disabled{opacity:.45;cursor:not-allowed}
+.pl .p2-btn.dark{background:#12301f;border-color:#12301f;color:#fff}
+.pl .p2-btn.dark:hover:not(:disabled){background:#1b4630}
+.pl .p2-btn.sm{min-height:34px;padding:0 12px;font-size:12.5px}
+.pl .p2-link{background:none;border:0;padding:0;font:inherit;font-size:12.5px;font-weight:700;color:var(--grn);cursor:pointer;text-align:left}
+.pl .p2-muted{margin:6px 0 0;font-size:12.5px;color:var(--ink3);line-height:1.5}
+.pl .p2-muted.pad{padding:14px 0}
+.pl .p2-bad{margin:6px 0 0;font-size:12.5px;color:var(--red)}
+.pl .p2-line{margin:2px 0 0;font-size:13.5px;color:var(--ink)}
+.pl .p2-note{margin:8px 0 0;font-size:12.5px;color:var(--ink2);line-height:1.45}
+.pl .p2-note.amber{color:var(--amb)}
+.pl .p2-pill{display:inline-block;font-size:11.5px;font-weight:600;padding:3px 10px;border-radius:999px;background:#f0f4f2;color:var(--ink2);white-space:nowrap}
+.pl .p2-pill.amber{background:#fdf0cf;color:#8a5600}
+.pl .p2-pill.green{background:var(--grnbg);color:var(--grn)}
+
+/* header */
+.pl .p2-top{display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap}
+.pl .p2-ava{flex:0 0 auto;width:60px;height:60px;border-radius:50%;background:#12301f;color:#fff;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700}
+.pl .p2-who{flex:1 1 320px;min-width:0}
+.pl .p2-nameline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pl .p2-nameline h2{margin:0 6px 0 0;font-size:26px;font-weight:700;letter-spacing:-.02em;overflow-wrap:anywhere}
+.pl .p2-chip{display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;background:#eef1ee;color:var(--ink2);white-space:nowrap}
+.pl .p2-chip.member{background:var(--blubg);color:var(--blu)}
+.pl .p2-chip.warn{background:var(--ambbg);color:var(--amb)}
+.pl .p2-chip.bad{background:var(--redbg);color:var(--red)}
+.pl .p2-facts{display:flex;flex-wrap:wrap;gap:4px 0;margin-top:6px;font-size:13px;color:var(--ink3)}
+.pl .p2-facts > span{overflow-wrap:anywhere}
+.pl .p2-facts > span + span::before{content:"·";margin:0 8px;color:#b7c2bc}
+.pl .p2-tick{color:var(--grn);font-weight:700}
+.pl .p2-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-left:auto}
+.pl .p2-menuwrap{position:relative}
+.pl .p2-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:200px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(16,36,29,.14);padding:6px;display:flex;flex-direction:column}
+.pl .p2-menu button{background:none;border:0;text-align:left;font:inherit;font-size:13px;padding:9px 10px;border-radius:8px;cursor:pointer;color:var(--ink)}
+.pl .p2-menu button:hover:not(:disabled){background:#f2f6f4}
+.pl .p2-menu button:disabled{opacity:.45;cursor:not-allowed}
+.pl .p2-menu button.bad{color:var(--red)}
+.pl .p2-menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+
+/* stat strip */
+.pl .p2-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.pl .p2-stat{display:flex;flex-direction:column;gap:2px;min-width:0;padding:0 16px;border-left:1px solid var(--line)}
+.pl .p2-stat:first-child{padding-left:0;border-left:0}
+.pl .p2-stat .k{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3)}
+.pl .p2-stat .v{font-size:20px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.pl .p2-stat .s{font-size:12px;color:var(--ink3);overflow-wrap:anywhere}
+.pl .p2-alert{margin:16px 0 0;padding:10px 14px;border-radius:10px;background:#fdf3d8;color:#7a5200;font-size:13px}
+
+/* main grid */
+.pl .p2-main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;align-items:start}
+.pl .p2-left,.pl .p2-right{min-width:0}
+.pl .p2-right > *{margin-bottom:16px}
+.pl .p2-left .panel{border-radius:14px}
+.pl .p2-main .panel .ptitle{background:#fff;border-bottom:0;padding:16px 20px 6px}
+.pl .p2-main .panel .ptitle h3{font-size:15px;font-weight:700;letter-spacing:0;color:var(--ink)}
+.pl .p2-main .panel .nomem{padding:4px 20px 16px}
+.pl .p2-main .panel .pfoot{padding:10px 20px}
+
+/* match table */
+.pl .p2-tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px}
+.pl .p2-tabs .chip{background:#eef1ee;border-color:transparent}
+.pl .p2-tabs .chip.on{background:#12301f;color:#fff}
+.pl .p2-table{display:block}
+.pl .p2-tr{display:grid;grid-template-columns:150px minmax(0,1fr) 150px minmax(110px,170px) 92px;gap:12px;align-items:center;padding:11px 4px;border-top:1px solid var(--line);cursor:pointer}
+.pl .p2-tr:hover:not(.p2-th){background:#f8fbf9}
+.pl .p2-tr:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.pl .p2-th{cursor:default;border-top:0;padding-top:4px;padding-bottom:6px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3)}
+.pl .p2-tr .c-when{font-size:13px;color:var(--ink3);font-variant-numeric:tabular-nums}
+.pl .p2-tr .c-match{min-width:0}
+.pl .p2-tr .c-match b{display:block;font-size:13.5px;font-weight:600;overflow-wrap:anywhere}
+.pl .p2-tr .c-match small{display:block;font-size:12px;color:var(--ink3);overflow-wrap:anywhere}
+.pl .p2-tr .c-match small.l3{color:var(--amb)}
+.pl .p2-tr .c-paid{font-size:13px;color:var(--ink);overflow-wrap:anywhere}
+.pl .p2-tr .c-go{display:flex;justify-content:flex-end;align-items:center;gap:6px}
+.pl .p2-tr.unf .c-when,.pl .p2-tr.unf .c-match b,.pl .p2-tr.unf .c-paid{color:var(--ink3)}
+.pl .p2-chev{border:0;background:none;font-size:20px;line-height:1;color:var(--ink3);cursor:pointer;min-width:28px;min-height:32px}
+.pl .p2-chev:disabled{opacity:.3;cursor:not-allowed}
+.pl .p2-st{display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;white-space:nowrap;background:#f0f4f2;color:var(--ink2)}
+.pl .p2-st.played{background:var(--grnbg);color:var(--grn)}
+.pl .p2-st.upcoming{background:var(--blubg);color:var(--blu)}
+.pl .p2-st.player_cancelled{background:var(--ambbg);color:var(--amb)}
+.pl .p2-st.club_cancelled{background:#eef1f8;color:#4a539a}
+.pl .p2-st.both_cancelled{background:#fdeccd;color:#8a4b00}
+.pl .p2-st.noshow{background:var(--redbg);color:var(--red)}
+.pl .p2-st.unfinished{background:#eef0ee;color:#6b7570}
+.pl .p2-mh .showmore{width:100%;margin:10px 0 0}
+
+/* right column cards */
+.pl .p2-bigmoney{margin:4px 0 0;font-size:30px;font-weight:700;letter-spacing:-.02em;color:var(--ink);font-variant-numeric:tabular-nums}
+.pl .credpanel.p2-card{padding:18px 20px}
+.pl .credpanel .p2-chead h3{padding:0;border:0;font-size:15px;font-weight:700;letter-spacing:0;color:var(--ink)}
+.pl .p2-credform{margin-top:6px}
+.pl .p2-credform .credrow,.pl .p2-credform .credlock,.pl .p2-credform .credconseq,.pl .p2-credform .crederrs,.pl .p2-credform .credacts,.pl .credpanel .credres{margin-left:0;margin-right:0}
+.pl .p2-credform .credf,.pl .p2-credform .credf.grow{min-width:0;flex:1 1 100%}
+.pl .p2-strikes .strikebar,.pl .p2-strikes .row{padding-left:20px;padding-right:20px}
+.pl .p2-right .panel{margin-bottom:16px}
+.pl .p2-right .srow{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px}
+.pl .p2-right .srow .rm{grid-column:2;justify-self:end}
+.pl .p2-plist{margin-top:8px;border-top:1px solid var(--line)}
+.pl .p2-prow{padding:8px 0;border-bottom:1px solid var(--line)}
+.pl .p2-ptitle{font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.pl .p2-psub{font-size:11.5px;color:var(--ink3);margin-top:2px}
+.pl .p2-plist > .p2-psub{padding-top:8px}
+
+/* more card */
+.pl .p2-more{padding:4px 20px}
+.pl .p2-mrow + .p2-mrow{border-top:1px solid var(--line)}
+.pl .p2-mhead{display:grid;grid-template-columns:190px minmax(0,1fr) auto;gap:16px;align-items:center;width:100%;background:none;border:0;padding:14px 0;font:inherit;text-align:left;cursor:pointer;color:var(--ink)}
+.pl .p2-mhead .t{font-size:14px;font-weight:700}
+.pl .p2-mhead .sum{font-size:13px;color:var(--ink3);overflow-wrap:anywhere}
+.pl .p2-mhead .go{font-size:12.5px;font-weight:700;color:var(--grn);white-space:nowrap}
+.pl .p2-mbody{padding:0 0 16px}
+.pl .p2-mbody .panel,.pl .p2-mbody .mmr{margin-bottom:12px}
+.pl .p2-inner .p2-innerhead{display:flex;padding:0 0 10px}
+.pl .p2-inner .acts{margin-left:0}
+.pl .p2-inner .row{padding-left:0;padding-right:0}
+.pl .p2-staff-facts{display:flex;gap:20px;flex-wrap:wrap;margin:0 0 12px;font-size:13px;color:var(--ink2)}
+.pl .p2-staff-facts b{font-weight:600;color:var(--ink3);margin-right:6px}
+
+@media (max-width:1100px){
+  .pl .p2-stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:14px}
+  .pl .p2-stat:nth-child(3n+1){padding-left:0;border-left:0}
+}
+@media (max-width:899.98px){
+  .pl .p2-main{grid-template-columns:minmax(0,1fr)}
+  .pl .p2-acts{margin-left:0;width:100%}
+}
+@media (max-width:700px){
+  .pl .p2-card{padding:16px}
+  .pl .p2-more{padding:2px 16px}
+  .pl .p2-ava{width:46px;height:46px;font-size:20px}
+  .pl .p2-nameline h2{font-size:22px}
+  .pl .p2-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pl .p2-stat,.pl .p2-stat:nth-child(3n+1){padding:0 12px;border-left:1px solid var(--line)}
+  .pl .p2-stat:nth-child(2n+1){padding-left:0;border-left:0}
+  .pl .p2-th{display:none}
+  .pl .p2-tr{grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:12px 0}
+  .pl .p2-tr .c-match{grid-column:1;grid-row:1}
+  .pl .p2-tr .c-go{grid-column:2;grid-row:1 / span 2}
+  .pl .p2-tr .c-when{grid-column:1;grid-row:2;font-size:12px}
+  .pl .p2-tr .c-st{grid-column:1;grid-row:3}
+  .pl .p2-tr .c-paid{grid-column:1;grid-row:4}
+  .pl .p2-mhead{grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}
+  .pl .p2-mhead .sum{grid-column:1 / -1;grid-row:2}
+  .pl .p2-mhead .go{grid-column:2;grid-row:1}
+  /* THE SHARED MATCH PANEL COVERS THE WHOLE PHONE. Host-side only; the panel itself is unchanged. */
+  .pl .gpanel{width:100vw}
+}
 `;

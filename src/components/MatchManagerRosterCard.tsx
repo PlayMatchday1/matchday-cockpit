@@ -26,7 +26,11 @@ type Payload = {
   confined: boolean; error?: string;
 };
 
-export default function MatchManagerRosterCard({ playerId, playerName }: { playerId: number; playerName: string }) {
+export default function MatchManagerRosterCard({ playerId, playerName, onSummary }: {
+  playerId: number; playerName: string;
+  /** Player Lookup 2.0's Staff & roles row: one phrase, only once the roster has arrived. */
+  onSummary?: (s: string) => void;
+}) {
   const [data, setData] = useState<Payload | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [pickCity, setPickCity] = useState<number | "">("");
@@ -55,6 +59,9 @@ export default function MatchManagerRosterCard({ playerId, playerName }: { playe
   const me = data?.people.find((p) => p.userId === playerId) ?? null;
   const held = new Set((me?.cities ?? []).map((c) => c.cityId));
   const addable = (data?.cities ?? []).filter((c) => !held.has(c.id));
+  const summary = err ? "Match manager roster not read" : !loaded ? null
+    : me && me.cities.length ? `Match manager in ${me.cities.length} ${me.cities.length === 1 ? "city" : "cities"}` : "Not a match manager";
+  useEffect(() => { if (summary && onSummary) onSummary(summary); }, [summary, onSummary]);
 
   /* ONE WRITE, NEVER RETRIED, and the verdict is the ROUTE's — which reads the roster back rather
    * than trusting a status code. There is no retry button on purpose: a duplicate add is a

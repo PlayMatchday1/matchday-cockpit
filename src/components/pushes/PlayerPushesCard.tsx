@@ -15,7 +15,13 @@ const PILL: Record<PushKind, { bg: string; ink: string }> = {
 };
 const GREEN_BG = "#e8f8ef", GREEN_INK = "#1b7a4e", AMBER_BG = "#fff7e6";
 
-export default function PlayerPushesCard({ playerId, env }: { playerId: number; env: string }) {
+/* PLAYER LOOKUP 2.0 (2026-12-09): `compact` is the 360px right-column card (this week, opened, the
+ * off-on-phone pill, the list behind Show). `onData` hands the reading to the page for the yellow
+ * alert line, so the page never fetches pushes a second time. Same route, same gate. */
+export default function PlayerPushesCard({ playerId, env, compact = false, onData }: {
+  playerId: number; env: string; compact?: boolean; onData?: (d: PlayerPushes | null) => void;
+}) {
+  const [listOpen, setListOpen] = useState(false);
   const [data, setData] = useState<PlayerPushes | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "hidden" | "error" | "mismatch">("loading");
   const [err, setErr] = useState<string | null>(null);
@@ -33,6 +39,7 @@ export default function PlayerPushesCard({ playerId, env }: { playerId: number; 
       if (r.json.envMismatch === true) { setState("mismatch"); return; }
       if (!r.ok) { setErr(String(r.json.error)); setState("error"); return; }
       setData(r.json as unknown as PlayerPushes); setState("ready");
+      onData?.(r.json as unknown as PlayerPushes);
     })();
     return () => { cancelled = true; };
   }, [playerId, env, all]);
@@ -40,6 +47,59 @@ export default function PlayerPushesCard({ playerId, env }: { playerId: number; 
   if (state === "hidden") return null;
   const can = data ? canGetView(data) : null;
   const older = data ? olderAppNote(data) : null;
+  if (compact) {
+    const none = can && can.tone === "none" ? can : null;
+    return (
+      <section data-testid="lookup-pushes" className="p2-card">
+        <div className="p2-chead">
+          <h3>Pushes</h3>
+          {data && can && (can.tone === "none"
+            ? <span className="p2-pill amber" data-testid="lookup-pushes-can" data-tone="none">Off on phone</span>
+            : can.tone === "off"
+              ? <span className="p2-pill amber" data-testid="lookup-pushes-can" data-tone="off" title={can.sub}>Account setting off</span>
+              : <span className="p2-pill green" data-testid="lookup-pushes-can" data-tone={can.tone} title={can.sub}>Can get pushes</span>)}
+        </div>
+        {state === "loading" ? <p className="p2-muted">Loading pushes…</p>
+          : state === "mismatch" ? <p className="p2-muted" data-testid="lookup-pushes-mismatch">Pushes are read from the {env === "production" ? "staging" : "production"} backend on this server, so they don&apos;t match this player.</p>
+          : state === "error" || !data || !can ? <p className="p2-bad" data-testid="lookup-pushes-error">Couldn&apos;t load pushes: {err}</p>
+          : (
+            <>
+              <p className="p2-line">
+                <span data-testid="lookup-pushes-week">{data.thisWeek.count} of {data.thisWeek.limit} this week</span>
+                {" · "}
+                <span data-testid="lookup-pushes-opened" title={data.opened.trackable < data.opened.total ? `${data.opened.total - data.opened.trackable} automated pushes aren't counted: their opens aren't reported.` : undefined}>
+                  {data.opened.opened} of {data.opened.trackable} opened in 30 days</span>
+              </p>
+              {data.thisWeek.atLimit && <p className="p2-note amber">At the weekly limit.</p>}
+              {none && <p className="p2-note">{none.note}</p>}
+              <p className="p2-muted">{footerLine(0, 0)}</p>
+              {older && <p className="p2-note" data-testid="lookup-pushes-older">{older.title} {older.note}</p>}
+              {data.items.length === 0
+                ? <p className="p2-muted" data-testid="lookup-pushes-empty">No pushes in the last 30 days.</p>
+                : <button type="button" className="p2-link" aria-expanded={listOpen} onClick={() => setListOpen((v) => !v)}>
+                    {listOpen ? "Hide pushes" : `Show pushes (${data.total})`}</button>}
+              {listOpen && (
+                <div className="p2-plist">
+                  {data.items.map((p) => (
+                    <div key={p.pushId} data-testid="lookup-pushes-row" className="p2-prow">
+                      <div className="p2-ptitle" title={p.name ?? undefined}>{p.title}</div>
+                      <div className="p2-psub">
+                        {sentLabel(p.sentAt)} · {KIND_LABEL[p.kind] ?? p.kind} · {p.countsTowardLimit ? "counts" : "doesn't count"} · <span title={p.opened === null ? "Opens of automated pushes aren't reported." : undefined}>{openedCell(p.opened)}</span>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="p2-psub">
+                    {footerLine(data.items.length, data.total).replace(footerLine(0, 0), "").trim()}
+                    {data.total > data.items.length && <> {" "}<button type="button" data-testid="lookup-pushes-all" disabled={busyAll} className="p2-link" onClick={() => setAll(true)}>{busyAll ? "Loading…" : "View all"}</button></>}
+                    {all && data.items.length > 5 && <> {" "}<button type="button" className="p2-link" onClick={() => setAll(false)}>Show 5</button></>}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+      </section>
+    );
+  }
   return (
     <section data-testid="lookup-pushes" className="mb-3.5 flex flex-col gap-4 rounded-[14px] border px-6 py-[22px]" style={{ background: O.surface, borderColor: O.line }}>
       <div className="flex items-center gap-2.5">

@@ -97,6 +97,8 @@ export async function buildProfile(args: {
       state: deriveMatchState({ playerCancelled, clubCancelled, upcoming }),
       removable: upcoming, // only a future booking can be pulled
       mirrorOnly: false,
+      paidStatus: str(um.paidStatus), isFirstMatch: typeof um.isFirstMatch === "boolean" ? um.isFirstMatch : null,
+      promocodeId: num(um.promocodeId), refunded: typeof um.refunded === "boolean" ? um.refunded : null,
     } satisfies HistoryRow;
   });
 

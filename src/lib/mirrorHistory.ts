@@ -32,7 +32,7 @@ export async function loadMirrorHistory(
       /* canceled_at IS THE AMERICAN SPELLING, as the column is. Two other call sites already
        * select it; this path did not, which is why the row could say THAT he cancelled and never
        * WHEN. How close to kickoff he pulled out is the fact that decides the money. */
-      .select("match_api_id, is_cancelled, canceled_at")
+      .select("match_api_id, is_cancelled, canceled_at, paid_status, user_type, amount, credit_amount, is_first_match, promocode_id, refunded")
       .eq("user_id", playerId)
       .is("deleted_at", null);
     if (regs.error) throw new Error(regs.error.message);
@@ -51,6 +51,17 @@ export async function loadMirrorHistory(
     // A player who booked two spots has two registration rows for one match; a cancellation on
     // ANY of them is a cancellation by the player. De-duplication to one row per match happens in
     // mergeHistory.
+    /* ONE REGISTRATION SPEAKS FOR THE MATCH'S MONEY. A retried checkout leaves a WAITING row per
+     * attempt beside the one that settled, and a host's guests are GUEST rows of their own. Rank:
+     * the player's own row over a guest's, settled over WAITING, not cancelled over cancelled. A
+     * match whose only rows are WAITING keeps a WAITING row, which is what marks it unfinished. */
+    type Reg = { paid_status: string | null; user_type: string | null; amount: number | null; credit_amount: number | null; is_first_match: boolean | null; promocode_id: number | null; refunded: boolean | null; is_cancelled: boolean | null };
+    const rank = (r: Reg) => (r.user_type === "GUEST" ? 0 : 4) + (r.paid_status === "WAITING" ? 0 : 2) + (r.is_cancelled ? 0 : 1);
+    const money = new Map<number, Reg>();
+    for (const r of (regs.data ?? []) as (Reg & { match_api_id: number })[]) {
+      const cur = money.get(r.match_api_id);
+      if (!cur || rank(r) > rank(cur)) money.set(r.match_api_id, r);
+    }
     const playerCancelled = new Map<number, boolean>();
     /* THE EARLIEST cancellation across a player's registrations for one match. Two spots booked and
      * cancelled a minute apart is one decision, and the first instant is the one that describes it. */
@@ -84,6 +95,13 @@ export async function loadMirrorHistory(
         clubCancelled: cc,
         playerCancelledAt: playerCancelledAt.get(m.api_id as number) ?? null,
         state: deriveMatchState({ playerCancelled: pc, clubCancelled: cc, upcoming }),
+        ...(() => {
+          const r = money.get(m.api_id as number);
+          return r ? {
+            amount: r.amount ?? null, credit: r.credit_amount ?? null, paidStatus: r.paid_status ?? null,
+            isFirstMatch: r.is_first_match ?? null, promocodeId: r.promocode_id ?? null, refunded: r.refunded ?? null,
+          } : {};
+        })(),
       } satisfies MirrorRow;
     });
   } catch (e) {

@@ -151,7 +151,20 @@ export type HistoryRow = {
   mirrorOnly: boolean;
   /** The Stripe charge for this booking, once joined. Undefined means "not looked for yet". */
   charge?: ChargeOnRow | null;
+  /* THE BOOKING'S OWN MONEY FACTS, for the Paid column (Player Lookup 2.0, 2026-12-09). All optional:
+   * the chat pane and older callers never set them, and absent means "not known", never "no". */
+  /** PAID / FREE / WAITING. WAITING is a checkout that never settled: not a played match. */
+  paidStatus?: string | null;
+  isFirstMatch?: boolean | null;
+  promocodeId?: number | null;
+  /** The promo code's name, filled by the lookup route from mdapi_promocodes. */
+  promoCode?: string | null;
+  refunded?: boolean | null;
+  /** Field, city and manager from our match mirror; the API's booking list carries only ids. */
+  where?: MatchWhere | null;
 };
+
+export type MatchWhere = { field: string | null; city: string | null; manager: string | null; coManaged: boolean };
 
 export type MirrorRow = {
   matchId: number;
@@ -162,6 +175,14 @@ export type MirrorRow = {
   clubCancelled: boolean;
   playerCancelledAt: string | null;
   state: MatchState;
+  /* THE REGISTRATION'S MONEY, chosen per match by loadMirrorHistory (a settled PLAYER row over a
+   * WAITING one). Optional so a caller that has none keeps the old null-price behaviour. */
+  amount?: number | null;
+  credit?: number | null;
+  paidStatus?: string | null;
+  isFirstMatch?: boolean | null;
+  promocodeId?: number | null;
+  refunded?: boolean | null;
 };
 
 /* THE MERGE. The API's rows are authoritative where they exist — they carry the price, the charge
@@ -179,9 +200,12 @@ export function mergeHistory(apiRows: readonly HistoryRow[], mirrorRows: readonl
       umId: null, matchId: m.matchId, name: m.name,
       startDate: m.startDate, startDateUtc: m.startDateUtc,
       team: null, num: null,
-      // NOT ZERO. The mirror does not carry what this booking cost, and 0 is a claim about money.
-      // It is NULL now, and the screen prints null as unknown rather than as $0.00.
-      price: null, charged: null,
+      // NOT ZERO WHEN UNKNOWN. The mirror's registration amount when loadMirrorHistory chose one,
+      // else null, and the screen prints null as unknown rather than as $0.00.
+      price: m.amount ?? null, charged: null,
+      credit: m.credit ?? null,
+      paidStatus: m.paidStatus ?? null, isFirstMatch: m.isFirstMatch ?? null,
+      promocodeId: m.promocodeId ?? null, refunded: m.refunded ?? null,
       userStatus: null,
       playerCancelled: m.playerCancelled, clubCancelled: m.clubCancelled,
       playerCancelledAt: m.playerCancelledAt,
