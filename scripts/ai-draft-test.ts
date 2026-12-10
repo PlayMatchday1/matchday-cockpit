@@ -23,7 +23,7 @@ import {
   parseDraftOutput, priorCourtesyFromLog, staffRepliesConfirmAccount, selectExamples, discardReasonText, DISCARD_CHIPS,
   type DraftMsg, type DraftContextIn, type DraftRequest,
 } from "../src/lib/aiDraftModel";
-import { runDraft, CONFIRMED_BY_STAFF_NOTE, AUTO_LINKED_NOTE, REFUND_WITHOUT_ACTION, type MembershipCharge, type DraftDeps, type NewDraftRow, type StoredDraft } from "../src/lib/aiDraftRun";
+import { runDraft, lastBotDraftBefore, RELINKED_NOTE, CONFIRMED_BY_STAFF_NOTE, AUTO_LINKED_NOTE, REFUND_WITHOUT_ACTION, type MembershipCharge, type DraftDeps, type NewDraftRow, type StoredDraft } from "../src/lib/aiDraftRun";
 import {
   stallPhrase, isHoldingReply, waitingOnLookup, WAITING_ON_LOOKUP, membershipRefundEligibility, membershipChargeFor, matchesPlayedSince, policyExplainedBefore,
   priorMembershipRefundFromLog, MEMBERSHIP_REFUND_REASON_PREFIX, complainsCutShort, cutShortProblem, NOT_MARKED_CUT_SHORT, nextThreadCity, cityPushRecipients, ESCALATE_AFTER_MS,
@@ -43,7 +43,7 @@ import { playbookForModel } from "../src/lib/aiDraftPlaybook";
 import { crmSendLogBody, logCrmSend } from "../src/lib/crmSendLog";
 import { linkThread, type LinkIO } from "../src/lib/crmThreadLink";
 import { statesAccountFact, ruleDates } from "../src/lib/aiDraftModel";
-import { handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, ESCALATION_LINE_NIGHT, isHandoffLine, escalationKind, staffOwnsChat, STAFF_OWNS_REASON, pastExchanges, selectPastAnswers, extractEmails, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
+import { SPAM_REASON, ACCOUNT_MISMATCH_REASON, MISMATCH_UNFLAGGED, type DecisionDraft, handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, ESCALATION_LINE_NIGHT, isHandoffLine, escalationKind, staffOwnsChat, STAFF_OWNS_REASON, pastExchanges, selectPastAnswers, extractEmails, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
 import { GUEST_WORDS_RX } from "../src/lib/aiDraftRun";
 import { withholdSpots } from "../src/lib/aiDraftClock";
 import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/membershipCancelRule";
@@ -852,10 +852,14 @@ console.log("\nLENGTH, EXAMPLES AND CAMERAS:");
   const fx = fake({ ctx: lateCancel(0), priorCategory: async () => "veo", loadExampleMessages: async (c) => { seen.push(c); return [m("Awesome!"), m("Yes it's on")]; } });
   await runDraft(fx.deps);
   eq("examples come from the thread's last category", seen, ["veo"]);
-  ok("  they reach the request under the agreed heading", fx.calls.model[0].messages[0].content.includes("EXAMPLES OF HOW THE TEAM WRITES") && fx.calls.model[0].messages[0].content.includes("- Yes it's on"));
+  // RULE CHANGED 2026-12-10 (Ryan): the examples moved from the player's message into the cached system blocks.
+  const fxSys = fx.calls.model[0].system;
+  ok("  they reach the request under the agreed heading, as the second cached system block", fxSys.length === 2 && fxSys[1].text.startsWith("EXAMPLES OF HOW THE TEAM WRITES") && fxSys[1].text.includes("- Yes it's on") && !fx.calls.model[0].messages[0].content.includes("EXAMPLES OF"));
+  ok("  both system blocks are cached for an hour; the player's message isn't", fxSys.every((b) => b.cache_control.type === "ephemeral" && b.cache_control.ttl === "1h") && typeof fx.calls.model[0].messages[0].content === "string");
+  ok("  the playbook block carries nothing about this player", fxSys[0].text.startsWith(DRAFT_INSTRUCTIONS) && !/"account_confirmed"|CONVERSATION \(|Draft the next reply from MatchDay/.test(fxSys.map((b) => b.text).join("\n")) && /"account_confirmed"/.test(fx.calls.model[0].messages[0].content));
   ok("  and are counted in context_keys", fx.calls.inserts[0].context_keys.includes("examples:2"));
   const fy = fake({ loadExampleMessages: async () => { throw new Error("db down"); } });
-  ok("an examples read that fails still drafts, with no block", (await runDraft(fy.deps)).status === "ok" && !fy.calls.model[0].messages[0].content.includes("EXAMPLES OF") && fy.calls.inserts[0].context_keys.includes("examples:0"));
+  ok("an examples read that fails still drafts, with no block", (await runDraft(fy.deps)).status === "ok" && fy.calls.model[0].system.length === 1 && !JSON.stringify(fy.calls.model[0]).includes("EXAMPLES OF HOW THE TEAM WRITES (") && fy.calls.inserts[0].context_keys.includes("examples:0"));
 
   const at = (id: number, name: string, field: number, title: string, startUtc: string, cancelled = false): CameraRow => ({ field_id: field, field_title: title, name, start_date: startUtc, start_date_utc: startUtc, is_cancelled: cancelled });
   const CN = Date.parse("2026-10-31T12:00:00Z");
@@ -1341,12 +1345,16 @@ console.log("\nMEMBERSHIP REFUND RULE:");
   const mctx = (refund: RefundEligibility | null) => buildDraftContext({ ...lateCancel(0, true), membership: { status: "ACTIVE", since: "2026-06-01T00:00:00Z", renews: "2026-12-01T00:00:00Z", canceledAt: null, price: 7199 }, membershipRefund: refund });
   const ask = [msg("inbound", "I forgot to cancel, can I get a refund for Nov 1?", 1 * H)];
   const dm = (reply: string, refund: RefundEligibility | null) => decideAutoSend({ reply, category: "membership_billing", flags: [], action: null }, { context: mctx(refund), windowClosed: false, staffOwns: false, guestPass: null, msgs: ask }, on);
-  eq("eligible → never auto: a person with EDIT MEMBERSHIPS", dm("We've refunded your $71.99 charge and ended your membership.", { eligible: true, amountCents: 7199 }), { decision: "human", reason: "Membership refund eligible: $71.99" });
+  // RULE CHANGED 2026-12-10 (Ryan): the eligibility rule is deleted. No eligibility reaches the model or the decision; a membership
+  // refund request is escalated by the model as a refund, and a reply that promises one never sends.
+  ok("a reply that claims the refund was made never sends", dm("We've refunded your $71.99 charge and ended your membership.", null).decision === "human");
+  ok("the context carries no membership_refund", !("membership_refund" in mctx(null)));
+  ok("a membership refund request the model escalates is a refund", escalationKind({ needs_person: "refund", flags: [] }, ESCALATE_REASON) === "refund");
   eq("not eligible → the policy answer auto-sends", dm("The Nov 1 charge stands under our 25-day policy. Cancel in the app: Profile tab, Membership Details, Cancel Membership.", { eligible: false, reason: "Asked after the 5th." }).decision, "auto_send");
   ok("not eligible and the reply promises a refund anyway → human", dm("We'll refund that for you.", { eligible: false, reason: "Asked after the 5th." }).decision === "human");
-  ok("the model sees the answer, not the facts behind it", JSON.stringify(mctx({ eligible: true, amountCents: 7199 }).membership_refund) === JSON.stringify({ eligible: true, amount: "$71.99" }));
   const pb = playbookForModel(readFileSync("docs/support/PLAYBOOK.md", "utf8"));
-  ok("PLAYBOOK carries the rule as a house rule", /22\. \*\*Membership charge refunds/.test(pb) && /on or before the 5th/.test(pb) && /never had this refund before/.test(pb));
+  ok("PLAYBOOK rule 22: a person decides, no eligibility", /22\. \*\*Membership charge refunds \(Ryan, 2026-12-10/.test(pb) && /never says whether they qualify/.test(pb) && !/never had this refund before/.test(pb));
+  ok("  and the instructions say the same", /MEMBERSHIP REFUNDS \(Ryan, 2026-12-10\)[^\n]*needs_person "refund"[^\n]*never say whether they qualify/.test(DRAFT_INSTRUCTIONS) && !/membership_refund/.test(DRAFT_INSTRUCTIONS));
   // Through runDraft: the facts are read and the answer reaches the request.
   const f = fake({
     now: () => Date.parse("2026-11-03T15:00:00Z"), msgs: [msg("inbound", "can I get a refund", 0)],
@@ -1356,7 +1364,7 @@ console.log("\nMEMBERSHIP REFUND RULE:");
   });
   f.deps.loadMessages = async () => [{ id: "z1", direction: "inbound", body: "can I get a refund", sent_at: "2026-11-03T14:59:00Z" }];
   await runDraft(f.deps);
-  ok("through runDraft: eligible on Nov 3 reaches the request", f.calls.model[0].messages[0].content.includes('"membership_refund": {\n    "eligible": true,\n    "amount": "$71.99"'));
+  ok("through runDraft: no eligibility reaches the request on Nov 3", !f.calls.model[0].messages[0].content.includes("membership_refund") && f.calls.model[0].messages[0].content.includes('"membership"'));
 }
 
 console.log("\nTHE REFUND BUTTON:");
@@ -1427,15 +1435,16 @@ console.log("\nTHE REFUND BUTTON:");
   };
   const fe = mkF({ at: "2026-11-01T06:00:00Z", amountCents: 7199, chargeId: "ch_nov" });
   const re = await runDraft(fe.deps);
-  eq("eligible: the draft carries the refund button with STRIPE's amount (tax included), the charge and the membership", re.status === "ok" ? [re.draft.action?.kind, re.draft.action?.amount_cents, re.draft.action?.charge_id, re.draft.action?.membership_id] : null, ["refund_membership", 7199, "ch_nov", 9001]);
-  ok("  and \"Use draft\" without pressing claims nothing", re.status === "ok" && re.draft.text_without_action === REFUND_WITHOUT_ACTION && !/refunded/.test(REFUND_WITHOUT_ACTION));
+  // RULE CHANGED 2026-12-10 (Ryan): no draft carries the refund button any more: the rule that attached it is deleted.
+  ok("no refund button, even for what the old rule called eligible", re.status === "ok" && re.draft.action === null);
+  ok("POSITIVE CONTROL: the same draft still went out of runDraft", re.status === "ok" && re.draft.category === "membership_billing");
   ok("  the membership id never reaches the model", !fe.calls.model[0].messages[0].content.includes("9001"));
   const fp = mkF({ at: "2026-11-01T06:00:00Z", amountCents: 7199, chargeId: "ch_nov" }, true);
   const rp = await runDraft(fp.deps);
-  ok("an earlier refund (our log or Stripe's history) → no button, and the model is told not eligible", rp.status === "ok" && rp.draft.action === null && fp.calls.model[0].messages[0].content.includes("Already had a membership refund."));
+  ok("an earlier refund → no button, and nothing about eligibility reaches the model", rp.status === "ok" && rp.draft.action === null && !fp.calls.model[0].messages[0].content.includes("Already had a membership refund."));
   const fn = mkF(null);
   const rn = await runDraft(fn.deps);
-  ok("no paid renewal in our Stripe copy → no button, said why", rn.status === "ok" && rn.draft.action === null && fn.calls.model[0].messages[0].content.includes("No paid renewal this month in our Stripe copy."));
+  ok("no paid renewal in our Stripe copy → no button, nothing said to the model", rn.status === "ok" && rn.draft.action === null && !fn.calls.model[0].messages[0].content.includes("No paid renewal"));
 }
 
 console.log("\nMATCHES CUT SHORT:");
@@ -1610,7 +1619,8 @@ console.log("\nESCALATION AND BOT QUESTIONS:");
   eq("  its handoff is the escalation line", handoffPlan(esc, decideAutoSend(esc, ctx, on), free)?.kind, "escalate");
   ok("  even in a category that always goes to a person (complaint)", handoffPlan(d("", "complaint", { next_step: "escalate", needs_person: "angry" }), decideAutoSend(d("", "complaint", { next_step: "escalate", needs_person: "angry" }), ctx, on), free)?.kind === "escalate");
   for (const k of ["refund", "strike_removal", "membership_change", "account_access", "angry"] as const) ok(`  each of the five escalates: ${k}`, handoffPlan(d("", "other", { next_step: "escalate", needs_person: k }), { decision: "human", reason: ESCALATE_REASON }, free)?.kind === "escalate");
-  ok("  the code's own refund rules escalate as refunds", escalationKind({ flags: [] }, "Membership refund eligible: $71.99") === "refund" && escalationKind({ flags: [] }, "Refund pushback") === "refund");
+  // RULE CHANGED 2026-12-10 (Ryan): "Membership refund eligible" no longer exists as a reason.
+  ok("  the code's own refund rule (pushback) escalates as a refund", escalationKind({ flags: [] }, "Refund pushback") === "refund" && escalationKind({ flags: [] }, "Membership refund eligible: $71.99") === null);
   ok("  a membership mention of a chargeback is angry, a broken in-app cancel is a membership change", escalationKind({ flags: [] }, "Mentions chargeback") === "angry" && escalationKind({ flags: [] }, "In-app cancel isn't working") === "membership_change");
   ok("  POSITIVE CONTROL: a reply that was too long is none of them", escalationKind({ flags: [] }, "Reply too long") === null);
   ok("an answer that sends has no handoff", handoffPlan(d("Yes", "logistics"), decideAutoSend(d("Yes", "logistics"), ctx, on), free) === null);
@@ -2010,6 +2020,72 @@ console.log("\nSOURCE PAIRINGS:");
 
 // PAST STAFF ANSWERS AND EMAILS (Ryan, 2026-12-10): how a person answered other players who asked the same
 // thing, and an email that's on one account links the chat.
+console.log("\nSPAM, THE WRONG ACCOUNT, CACHING (Ryan, 2026-12-10):");
+{
+  const on: AutoSendConfig = { auto_categories: ["membership_billing", "booking", "other", "policy"], action_categories: [], credit_cap_cents: 1500, hold_minutes: 1, enabled: true, shadow: false };
+  const free = { windowClosed: false, staffOwns: false, agentOff: false };
+  const mem = { status: "ACTIVE", since: "2026-06-01T00:00:00Z", renews: "2026-12-01T00:00:00Z", canceledAt: null, price: 4900 };
+  const ctxNo = buildDraftContext({ ...lateCancel(0, true), membership: null });
+  const ctxMem = buildDraftContext({ ...lateCancel(0, true), membership: mem });
+  const asks = [msg("inbound", "Why was I charged $49 for my membership on Dec 1?", 1 * H)];
+  const dd = (o: Partial<DecisionDraft>, c = ctxNo, extra: Partial<DecisionContext> = {}) => decideAutoSend({ reply: "", category: "other", flags: [], action: null, ...o }, { context: c, windowClosed: false, staffOwns: false, guestPass: null, msgs: asks, ...extra }, on);
+  // SPAM: nothing sent, the chat marked done.
+  const spam = { reply: "", category: "other", flags: ["spam"], action: null, next_step: "answer" as const };
+  eq("spam → human with the spam reason", dd(spam), { decision: "human", reason: SPAM_REASON });
+  eq("  its handoff marks the chat done", handoffPlan(spam, dd(spam), free)?.kind, "spam");
+  eq("  even with a reply written, nothing goes out", dd({ ...spam, reply: "Thanks, not interested." }).decision, "human");
+  eq("  even with the WhatsApp window closed it is marked done", handoffPlan(spam, dd(spam), { ...free, windowClosed: true })?.kind, "spam");
+  eq("  but a chat a person has is left alone (silent, not closed)", handoffPlan(spam, dd(spam), { ...free, staffOwns: true })?.kind, "silent");
+  ok("POSITIVE CONTROL: an empty reply with no spam flag is silent, not closed", handoffPlan({ ...spam, flags: [] }, dd({ ...spam, flags: [] }), free)?.kind === "silent");
+  const tickSrc = readFileSync("src/lib/aiDraftAutoRun.ts", "utf8");
+  ok("the tick closes a spam chat through change_log and the status log, only if it is open", /if \(plan\?\.kind === "spam"\) \{[\s\S]{0,300}closeAsSpam\(sb, threadId\)/.test(tickSrc) && /\.update\(\{ status: "closed", closed_at: at, closed_by_user_id: null \}\)\.eq\("id", threadId\)\.eq\("status", "open"\)/.test(tickSrc) && /writeThreadStatusLog\(sb, \{ threadId, action: "close", performedByUserId: null, reason: SPAM_CLOSE_REASON \}\)/.test(tickSrc) && /source: "crm-bot-spam"/.test(tickSrc));
+  ok("  NEGATIVE: the close is the only status write in the tick", (tickSrc.match(/status: "closed"/g) ?? []).length === 1);
+  // THE WRONG ACCOUNT: ask, say nothing about this one, and it goes out whatever the category.
+  const ask = { reply: "Can you send the email or phone number on your MatchDay account? I want to make sure I'm looking at the right one.", category: "membership_billing", flags: ["account_mismatch"], action: null, next_step: "ask_player" as const, request_kind: "question" as const };
+  eq("a mismatch ask goes out", dd(ask), { decision: "auto_send", reason: ACCOUNT_MISMATCH_REASON });
+  eq("  in a category that always goes to a person too", dd({ ...ask, category: "account", request_kind: "action" }).decision, "auto_send");
+  ok("  one that states an account fact doesn't", dd({ ...ask, reply: "Your account has $12.00 in credit and no membership. What's the email on your MatchDay account?" }).decision === "human");
+  ok("  one that doesn't ask for the email or phone doesn't", dd({ ...ask, reply: "Let's sort this out together." }).reason.includes("doesn't ask"));
+  ok("  a person's chat: nothing", dd(ask, ctxNo, { staffOwns: true }).reason === STAFF_OWNS_REASON);
+  ok("  and it can't carry an action", dd({ ...ask, action: { kind: "credit", amount_cents: 500, reason: "x" } }).decision === "human");
+  // The model didn't flag it: a membership charge on an account with no membership never gets an answer.
+  const answered = { reply: "Your membership renews on the 1st of each month. Cancel by Dec 5, 2026 to skip the Jan 1, 2027 charge.", category: "membership_billing", flags: [], action: null, next_step: "answer" as const, request_kind: "question" as const };
+  eq("an unflagged membership answer to an account with no membership doesn't go out", dd(answered).reason, MISMATCH_UNFLAGGED);
+  eq("  and the retry is told to ask (Bot Questions only if it still can't)", handoffPlan(answered, dd(answered), free)?.kind, "bot_question");
+  ok("POSITIVE CONTROL: the same answer to a member is not stopped by it", dd(answered, ctxMem).reason !== MISMATCH_UNFLAGGED);
+  ok("the instructions ask for the email or phone and say the system relinks", /THE QUESTION DOESN'T FIT THE LINKED ACCOUNT/.test(DRAFT_INSTRUCTIONS) && /flag "account_mismatch"/.test(DRAFT_INSTRUCTIONS) && /phone number or email on their MatchDay account/.test(DRAFT_INSTRUCTIONS) && !/never ask for an email/.test(DRAFT_INSTRUCTIONS));
+  ok("the schema allows both new flags", (DRAFT_OUTPUT_SCHEMA.properties.flags.items.enum as readonly string[]).includes("account_mismatch") && (DRAFT_OUTPUT_SCHEMA.properties.flags.items.enum as readonly string[]).includes("spam"));
+  // THE RELINK: the player answers our mismatch ask with a number on one OTHER account.
+  const answer = JSON.stringify({ reply: "Hey Sam, your membership renews Jan 1.", staff_notes: [], category: "membership_billing", flags: [], offers_courtesy_credit: false, match_ids: [], image_unreadable: false, reply_without_action: "", city_guess: "", action: { kind: "none", amount_cents: null, reason: "" } });
+  const run = async (o: { flags: string[]; found: { id: number; first_name: string }[]; typed?: string; autoSent?: boolean }) => {
+    let pid = 42; const links: number[] = []; const asked: string[] = [];
+    const f = fake({
+      modelText: answer,
+      msgs: [msg("inbound", "why was I charged", 3 * H), msg("outbound", "Can you send the email or phone on your MatchDay account?", 2 * H, o.autoSent === false ? {} : { auto_sent_draft_id: "dAsk" } as Partial<DraftMsg>), msg("inbound", o.typed ?? "512-555-0100", 1 * H)],
+      loadThread: async () => ({ channel: "whatsapp", player_id: pid, match_ambiguous: false, account_confirmed: true }),
+      findAccountsByPhone: async () => o.found, findAccountsByEmail: async () => o.found,
+      draftFlags: async (id) => { asked.push(id); return o.flags; },
+      autoLink: async (id) => { links.push(id); pid = id; return true; },
+    });
+    const r = await runDraft(f.deps);
+    return { r, links, asked };
+  };
+  const a1 = await run({ flags: ["account_mismatch"], found: [{ id: 7, first_name: "Sam" }] });
+  eq("after our mismatch ask, a number on one other account relinks to it", a1.links, [7]);
+  ok("  the draft says it was relinked, first", a1.r.status === "ok" && a1.r.draft.staff_notes[0] === RELINKED_NOTE);
+  eq("  the ask was read from the draft behind our last message", a1.asked, ["dAsk"]);
+  eq("  an email does it too", (await run({ flags: ["account_mismatch"], found: [{ id: 7, first_name: "Sam" }], typed: "it's sam@example.com" })).links, [7]);
+  eq("NEGATIVE: the same account they're already linked to: no relink", (await run({ flags: ["account_mismatch"], found: [{ id: 42, first_name: "Jo" }] })).links, []);
+  eq("NEGATIVE: several accounts on the number: no relink", (await run({ flags: ["account_mismatch"], found: [{ id: 7, first_name: "Sam" }, { id: 9, first_name: "Ana" }] })).links, []);
+  eq("NEGATIVE: our last message wasn't a mismatch ask: a number they type relinks nothing", (await run({ flags: [], found: [{ id: 7, first_name: "Sam" }] })).links, []);
+  eq("NEGATIVE: a person sent our last message: nothing", (await run({ flags: ["account_mismatch"], found: [{ id: 7, first_name: "Sam" }], autoSent: false })).links, []);
+  eq("lastBotDraftBefore skips the out-of-hours auto reply", lastBotDraftBefore([msg("outbound", "ask", 3 * H, { auto_sent_draft_id: "d1" } as Partial<DraftMsg>), msg("outbound", "We're closed", 2 * H, { is_auto_reply: true } as Partial<DraftMsg>), msg("inbound", "x", 1 * H)], new Date(NOW - 1 * H).toISOString()), "d1");
+  // CACHE COST: a 1-hour write is 2x input, a read 0.05x.
+  eq("a 1-hour cache write costs 2x input", draftCostUsd({ input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1e6, cache_creation: { ephemeral_1h_input_tokens: 1e6 } }), 8);
+  eq("  a read 0.05x", draftCostUsd({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1e6 }), 0.2);
+  eq("  POSITIVE CONTROL: plain input unchanged", draftCostUsd({ input_tokens: 1e6, output_tokens: 0 }), 4);
+}
+
 console.log("\nPAST STAFF ANSWERS, EMAIL LINKING:");
 {
   const t0 = Date.parse("2026-12-01T18:00:00Z");

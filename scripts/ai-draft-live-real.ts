@@ -56,7 +56,7 @@ async function main() {
       latestDraftFor: async () => null,
       supersedePending: async () => {},
       callModel: async (req) => {
-        exampleBlock = req.messages[0].content.includes("EXAMPLES OF HOW THE TEAM WRITES");
+        exampleBlock = req.system.some((b) => b.text.includes("EXAMPLES OF HOW THE TEAM WRITES"));
         const t0 = Date.now();
         const reply = await real.callModel(req);
         cost = draftCostUsd(reply.usage);

@@ -41,6 +41,7 @@ import { loadAttention, strikeHoldingThreadIds } from "@/lib/crmAttentionLoad";
 import { escalateAtMs, questionToSave } from "@/lib/botQuestions";
 import { isWithinBusinessHours } from "@/lib/businessHours";
 import { botHandbackPath } from "@/lib/botHandback";
+import { writeThreadStatusLog } from "@/lib/crmThreadStatus";
 import { finalRecipients, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "@/lib/appPush";
 import { withRyan } from "@/lib/appPushHumanRules";
 import { POST as sendPOST } from "@/app/api/crm/send/route";
@@ -79,6 +80,39 @@ async function routeToHuman(sb: SupabaseClient, id: string, reason: string): Pro
   const staff_notes = [flags, `- ${reason}`, ...bullets].filter(Boolean).join("\n");
   const r = await sb.from("crm_ai_drafts").update({ decision: "human", decision_reason: reason, staff_notes }).eq("id", id);
   if (r.error) console.error("[auto-send] route to human failed", r.error.message);
+}
+
+// SPAM IS MARKED DONE (Ryan, 2026-12-10): the same change Mark done makes (status, closed_at, the status log),
+// by the bot, with no person (closed_by_user_id null), and into change_log. Only an open chat is closed, so a
+// person who reopened it in the meantime wins. True when the chat is now closed.
+export const SPAM_CLOSE_REASON = "Spam: marked done by the bot";
+async function closeAsSpam(sb: SupabaseClient, threadId: string): Promise<boolean> {
+  const at = new Date().toISOString();
+  const read = async () => {
+    const r = await sb.from("crm_threads").select("status, closed_at").eq("id", threadId).maybeSingle();
+    if (r.error) throw new Error(r.error.message);
+    return (r.data ?? {}) as Record<string, unknown>;
+  };
+  const res = await recordWrite(
+    {
+      env: "production", source: "crm-bot-spam", actorName: AUTO_SEND_ACTOR, actorEmail: AUTO_SEND_ACTOR, saveId: randomUUID(),
+      matchId: null, matchName: null, method: "POST", path: `/api/crm/threads/${threadId}/status`, body: { thread_id: threadId, action: "close", reason: SPAM_CLOSE_REASON },
+      keys: [], label: (k) => k, applied: (b, after) => b.status === "open" && after.status === "closed",
+      changes: [{ key: "status", field: "Status", before: "Open", after: "Done (spam)" }],
+    },
+    {
+      readResource: read,
+      write: async () => {
+        const u = await sb.from("crm_threads").update({ status: "closed", closed_at: at, closed_by_user_id: null }).eq("id", threadId).eq("status", "open");
+        if (u.error) throw new Error(u.error.message);
+      },
+      now: () => at,
+    },
+    supabaseLogStore(),
+  ).catch(() => null);
+  if (!res || res.error || res.outcome !== "landed") return false;
+  await writeThreadStatusLog(sb, { threadId, action: "close", performedByUserId: null, reason: SPAM_CLOSE_REASON });
+  return true;
 }
 
 // The draft becomes the escalation line: no action (a hold that sends it must never move money), the
@@ -386,6 +420,13 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
           const esc = await escalateDraft(sb, draftId, plan.why, plan.line);
           if (!esc) { await routeToHuman(sb, draftId, `${plan.why} (the escalation line couldn't be set up, nothing was sent)`); return; }
           await hold(draftId);
+          return;
+        }
+        if (plan?.kind === "spam") {
+          // SPAM (Ryan, 2026-12-10): nothing goes out, and the chat is marked done like a person's Mark done.
+          await routeToHuman(sb, draftId, plan.why);
+          const closed = await closeAsSpam(sb, threadId);
+          if (!closed) console.error(`[auto-send] spam chat ${threadId} not marked done`);
           return;
         }
         if (plan?.kind === "bot_question" && repairNote == null && output.next_step !== "bot_question") {

@@ -1,5 +1,7 @@
 # Player Chats playbook
 
+Draft 7, 2026-12-10 (no membership refund eligibility: a person decides; a question that doesn't
+fit the linked account asks for the email or phone and relinks; spam is marked done; rules 22, 31, 32).
 Draft 6, 2026-12-10 (escalation only for the five things staff do by hand; a bot question still
 answers; nothing escalates on a timer; a night line; the bot stays out of a chat a person has).
 Draft 5, 2026-11-29 (escalation is a last resort with one fixed line; no promises to check later;
@@ -79,8 +81,8 @@ numbers or codes appear.
     parent or guardian's permission.** Flag any player who says they are under 16.
 14. **Unconfirmed account.** When no account matches the phone, or the phone is on more than one
     account and staff haven't confirmed which, the draft **asks for the phone number on their
-    MatchDay account** (it shows in their profile in the app; never ask for an email, which the
-    app doesn't show) and states **no account facts** (no credits, bookings, membership, strikes
+    MatchDay account** (it shows in their profile in the app) **or the email on it** (Ryan,
+    2026-12-10: an email on exactly one account links the chat too) and states **no account facts** (no credits, bookings, membership, strikes
     or matches) until the account is confirmed. **The rules are not account facts:** the draft
     still explains the rule that applies to what they asked, then asks for the number. See 2.0.
     A question about how something works (membership billing and cancelling, with today's real dates
@@ -107,25 +109,14 @@ numbers or codes appear.
 21. **Refund requests get the credit answer directly,** stated positively: the money goes to their
     MatchDay account as credit and applies automatically to their next booking. Escalate only if
     they push back after hearing that (rule 7).
-22. **Membership charge refunds (Ryan, 2026-11-02).** Membership charges run on the 1st. A refund of
-    that charge is eligible only when **all** of these hold:
-    - the player asks **on or before the 5th** of the month of the charge;
-    - they have **played no match** since that charge;
-    - they have **never had this refund before** (the refund writes a change log reason starting
-      "Membership refund:", and that is what is checked);
-    - **no earlier conversation** shows we already explained the cancel rule (rule 8) or the
-      cancel cutoff to them, in any of their threads.
-
-    The system works this out and puts it in the context as `membership_refund`. **Eligible:** the
-    reply is written as done ("We've refunded your $71.99 charge and ended your membership.") and it
-    **never goes out on its own**: a person with EDIT MEMBERSHIPS refunds the charge and ends the
-    membership, then sends it. **Not eligible** (after the 5th, or any other reason): no refund, and
-    the reply may go out on its own. If they already cancelled: confirm no more charges and that they
-    can play through the end of the current paid month (`cancel_policy.last_day_to_play`). If they
-    haven't: give the in-app cancel steps and say, per rule 8 and with real dates, whether one more
-    charge comes and the date to cancel by to skip the one after. Firm and friendly, **no apology for the policy.** If they push back after
-    hearing it, a person takes over ("Refund pushback"). A reply that goes out on its own never
-    promises a refund.
+22. **Membership charge refunds (Ryan, 2026-12-10; the 2026-11-02 eligibility rule is deleted).** A
+    player who wants a membership charge back goes to a person: escalate as a refund (rule 27). The
+    bot never says whether they qualify, that they'll get it, or that they won't. A question about how
+    cancelling works, with no refund asked for, is answered: if they already cancelled, confirm no
+    more charges and that they can play through the end of the current paid month
+    (`cancel_policy.last_day_to_play`); if they haven't, give the in-app cancel steps and say, per
+    rule 8 and with real dates, whether one more charge comes and the date to cancel by to skip the
+    one after. Firm and friendly, no apology for the policy.
 23. **Never promise to do something later (Ryan, 2026-11-29).** No "give me a sec", "let me check",
     "let me find", "let me take a look", "the team will confirm", "we'll ask", "we'll send you the
     link", "we'll get back to you", "by tonight". Nobody follows those up. Before handing anything
@@ -178,6 +169,14 @@ numbers or codes appear.
     "we can cancel it for you". When a player asks this about their own membership, escalate (rule 27).
     When someone asks in general ("can I get my money back if I never played?"), say plainly that the
     team looks at those case by case, promise nothing, and escalate if it's about their membership.
+31. **The question doesn't fit the linked account (Ryan, 2026-12-10).** When a player asks about a
+    membership charge and the linked account has no membership, or a booking, credit or strike the
+    account doesn't show, it's probably someone else's account. Don't answer and say nothing about
+    the account: ask for the email or phone number on their MatchDay account. When they send it and
+    it's on one other account, the chat is relinked and the bot answers from that account. If it
+    still doesn't fit, escalate as account access.
+32. **Spam (Ryan, 2026-12-10).** Sales pitches, vendors, ads and promotions get no reply, and the
+    chat is marked done.
 
 ### What a draft must never do
 
@@ -188,8 +187,8 @@ numbers or codes appear.
   a time for it (rule 23).
 - Say staff will move or switch a player (rule 28).
 - Close with an offer like "just message us if anything comes up." Default to one short sentence.
-- Use the word "refund" for a credit, or promise a refund (the only refund is rule 22's, when the
-  context says `membership_refund.eligible` is true).
+- Use the word "refund" for a credit, or promise a refund (rule 22: a person decides every membership
+  refund).
 - Hold the player with nothing behind it ("give me a sec", "the team's checking") (rule 23).
 - Offer a courtesy credit to anyone the context doesn't mark as `courtesy_credit_eligible`.
 - Guess an amount, a date or a match. If the context doesn't show it, ask the player or
@@ -635,7 +634,7 @@ bugs.
 - Password: use the forgot password link, or Profile → change password.
 - Bugs: "Try updating the app."
 - Deleted accounts can't be looked up by phone. Staff asked for the email. A draft asks for the
-  phone number (rule 14); if that finds nothing, escalate as account access (rule 27).
+  phone number or email (rule 14); if that finds nothing, escalate as account access (rule 27).
 
 **Suggested answer (unlinked or different phone)**
 > Happy to help! What's the phone number on your MatchDay account? It's in your profile in the

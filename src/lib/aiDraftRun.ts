@@ -29,12 +29,35 @@ import {
   buildClock, matchKey, scheduleWindow, selectSchedule, staleDraftReason, tzForCity, FALLBACK_TZ, type ScheduleRow,
 } from "@/lib/aiDraftClock";
 import {
-  membershipChargeFor, matchesPlayedSince, membershipRefundEligibility, nextThreadCity, policyExplainedBefore,
-  type CitySource, type RefundEligibility,
+  nextThreadCity, type CitySource,
 } from "@/lib/aiDraftPolicy";
 import { CITY_SCOPES } from "@/lib/cityScope";
 import { guestCodeToFill, type GuestPassAnswer } from "@/lib/guestPass";
 import { staffConfirmedMembership } from "@/lib/aiDraftAction";
+
+export const RELINKED_NOTE = "Relinked: the question didn't fit the old account, and the player sent this one's details.";
+
+// The draft behind our last auto-sent message before the player's latest run, if that was the bot.
+export function lastBotDraftBefore(msgs: readonly DraftMsg[], beforeIso: string): string | null {
+  const t = Date.parse(beforeIso);
+  const out = [...msgs].reverse().find((m) => m.direction === "outbound" && m.is_auto_reply !== true && Date.parse(m.sent_at) < t);
+  return out?.auto_sent_draft_id ?? null;
+}
+
+// The one account a phone number or an email the player typed is on; null for none or several.
+async function accountFromTyped(deps: DraftDeps, pending: readonly DraftMsg[]): Promise<number | null> {
+  const phones = pending.flatMap((m) => extractPhoneNumbers(m.body ?? ""));
+  if (phones.length > 0) {
+    const s = decideLinkSuggestion(phones[phones.length - 1], await deps.findAccountsByPhone(phones[phones.length - 1]).catch(() => []));
+    if (s?.kind === "one") return s.player_id;
+  }
+  const emails = pending.flatMap((m) => extractEmails(m.body ?? ""));
+  if (emails.length > 0 && deps.findAccountsByEmail) {
+    const ids = [...new Set((await deps.findAccountsByEmail(emails[emails.length - 1]).catch(() => [])).map((a) => a.id))];
+    if (ids.length === 1) return ids[0];
+  }
+  return null;
+}
 
 export type MembershipCharge = { at: string; amountCents: number; chargeId: string | null };
 
@@ -128,6 +151,8 @@ export type DraftDeps = {
   /** Accounts whose phone is exactly this 10-digit number, in either stored shape. */
   findAccountsByPhone: (digits10: string) => Promise<{ id: number; first_name: string | null }[]>;
   /** Accounts whose email is exactly this address, case ignored (Ryan, 2026-12-10). Absent = emails aren't looked up. */
+  /** The flags on a stored draft ("[flags: …]" in staff_notes). */
+  draftFlags?: (draftId: string) => Promise<string[]>;
   findAccountsByEmail?: (email: string) => Promise<{ id: number; first_name: string | null }[]>;
   /** Recent messages from OTHER chats, oldest first, for past staff answers to similar questions. Optional. */
   loadPastMessages?: () => Promise<PastMsg[]>;
@@ -205,6 +230,7 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   let confirmed = accountConfirmed(flags);
   let link_suggestion: LinkSuggestion | null = null;
   let autoLinked = false;
+  let relinked = false;
   if (!confirmed) {
     const typed = elig.pending.flatMap((m) => extractPhoneNumbers(m.body ?? ""));
     if (typed.length > 0) link_suggestion = decideLinkSuggestion(typed[typed.length - 1], await deps.findAccountsByPhone(typed[typed.length - 1]));
@@ -227,6 +253,26 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
         confirmed = accountConfirmed(flags);
         autoLinked = confirmed;
         if (autoLinked) link_suggestion = null;
+      }
+    }
+  }
+  // THE WRONG ACCOUNT, ANSWERED (Ryan, 2026-12-10). Our last message asked which account is theirs because the
+  // question didn't fit the linked one (flag account_mismatch). A phone or email they send now that is on exactly
+  // one OTHER account relinks the chat, through the same linkThread as the Link button, before the model writes.
+  if (confirmed && thread.player_id != null && deps.autoLink && deps.draftFlags) {
+    const askedId = lastBotDraftBefore(msgs, elig.pending[0]?.sent_at ?? elig.basedOn.sent_at);
+    if (askedId && (await deps.draftFlags(askedId).catch(() => [] as string[])).includes("account_mismatch")) {
+      const found = await accountFromTyped(deps, elig.pending);
+      if (found != null && found !== thread.player_id) {
+        const landed = await deps.autoLink(found).catch(() => false);
+        const reread = landed ? await deps.loadThread() : null;
+        if (reread && reread.player_id === found) {
+          thread = reread;
+          flags = { linked: true, ambiguous: thread.match_ambiguous, confirmed: thread.account_confirmed };
+          confirmed = accountConfirmed(flags);
+          autoLinked = confirmed;
+          relinked = true;
+        }
       }
     }
   }
@@ -282,20 +328,15 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     if ("forbidden" in loaded) return { status: "forbidden", message: "This player is outside your city." };
     ctxIn = { ...loaded.ctx, confirmed: thread.account_confirmed, nowMs: deps.now() };
     keys = loaded.keys;
-    if (autoLinked) reason = AUTO_LINKED_NOTE;
+    if (autoLinked) reason = relinked ? RELINKED_NOTE : AUTO_LINKED_NOTE;
   } else {
     const accountCount = flags.linked ? await deps.countAccounts() : 0;
     ctxIn = { ...flags, accountCount, firstName: null, city: null, isMember: null, membership: null, creditsCents: null, matchesPlayed: null, strikes: null, matches: [], nowMs: deps.now() };
     keys = ["account"];
     reason = unconfirmedReason(ctxIn);
   }
-  // RYAN'S MEMBERSHIP REFUND RULE, worked out here so the model only reads the answer. Unknown is a no.
-  let refund: { eligibility: RefundEligibility; chargeId: string | null } | null = null;
-  if (accountConfirmed({ ...flags, confirmed: ctxIn.confirmed }) && ctxIn.membership && thread.player_id != null) {
-    refund = await refundFor(deps, thread.player_id, ctxIn, keys, elig.pending[0]?.sent_at ?? elig.basedOn.sent_at, elig.basedOn.sent_at);
-    ctxIn.membershipRefund = refund.eligibility;
-    keys = [...keys, "membership_refund"];
-  }
+  // THE MEMBERSHIP REFUND RULE IS GONE (Ryan, 2026-12-10): no eligibility is worked out and none reaches the
+  // model. A player who wants a membership charge back is escalated as a refund, and a person decides.
 
   // GUEST PASSES (Ryan 2026-11-08): worked out here, from our copy, so the model only reads the answer.
   if (GUEST_WORDS_RX.test(elig.pending.map((m) => m.body ?? "").join("\n"))) {
@@ -401,23 +442,15 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   // Flags ride at the front of staff_notes so the table needs no extra column for them.
   const notes = [out.flags.length ? `[flags: ${out.flags.join(", ")}]` : "", ...staffNotes.map((n) => `- ${n}`)].filter(Boolean).join("\n");
   // Which schedule matches the reply mentions, with their start: the draft goes stale at kickoff.
-  // THE REFUND BUTTON comes from the rule, never from the model: an eligible refund on a membership
-  // reply that says so, with Stripe's charge id and the membership row to end. Never automatic
-  // (decideAutoSend sends it to a person, applyDraftAction refuses it with no person pressing).
-  const refundAction: StoredAction | null = refund?.eligibility.eligible && refund.chargeId && thread.player_id != null && !out.action
-    && out.category === "membership_billing" && /\brefund/i.test(out.reply) && ctxIn.membership?.id != null ? {
-      kind: "refund_membership", amount_cents: refund.eligibility.amountCents,
-      reason: `charge on ${new Date(Date.parse(elig.basedOn.sent_at)).toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "short" })} 1, asked by the 5th, nothing played since`,
-      is_courtesy: false, player_id: thread.player_id, balance_cents: null, charge_id: refund.chargeId, membership_id: ctxIn.membership.id,
-    } : null;
+  // No draft carries a membership refund any more (2026-12-10), so the refund button has nothing to show.
   const action: StoredAction | null = out.action && thread.player_id != null ? {
     kind: out.action.kind, amount_cents: out.action.amount_cents, reason: out.action.reason,
     is_courtesy: out.offers_courtesy_credit, player_id: thread.player_id, balance_cents: ctxIn.creditsCents,
-  } : refundAction;
+  } : null;
   const mentioned = out.match_ids.filter((id) => schedule.startsById.get(id)).map((id) => matchKey(id, schedule.startsById.get(id)!));
   const row = await deps.insertDraft({
     ...base, context_keys: [...base.context_keys, ...mentioned], category: out.category, draft_text: out.reply, staff_notes: notes || null,
-    reply_without_action: refundAction && action === refundAction ? REFUND_WITHOUT_ACTION : action ? out.reply_without_action ?? null : null, action,
+    reply_without_action: action ? out.reply_without_action ?? null : null, action,
     input_tokens: reply.usage.input_tokens ?? null, output_tokens: reply.usage.output_tokens ?? null,
     cost_usd: draftCostUsd(reply.usage), error: null, outcome: "pending",
   });
@@ -430,38 +463,8 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     status: "ok", reused: false,
     draft: {
       id: row.id, text: out.reply, staff_notes: staffNotes, category: out.category, flags: out.flags, created_at: row.created_at,
-      text_without_action: refundAction && action === refundAction ? REFUND_WITHOUT_ACTION : action ? out.reply_without_action ?? null : null, action, action_status: null, decision: null, decision_reason: null,
+      text_without_action: action ? out.reply_without_action ?? null : null, action, action_status: null, decision: null, decision_reason: null,
     },
   });
 }
 
-// The facts behind membershipRefundEligibility, read for this player. Anything that can't be read
-// makes the answer no, with the reason saying what was missing. The charge is Stripe's own (the
-// mirrored renewal invoice, tax included, as charged) when the dep is wired; tests fall back to the
-// membership's price.
-async function refundFor(deps: DraftDeps, playerId: number, c: DraftContextIn, keys: readonly string[], burstStartIso: string, askedAt: string): Promise<{ eligibility: RefundEligibility; chargeId: string | null }> {
-  const no = (reason: string) => ({ eligibility: { eligible: false as const, reason }, chargeId: null });
-  let charge: MembershipCharge | null;
-  if (deps.membershipCharge) {
-    const [y, m] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(Date.parse(askedAt)).split("-").map(Number);
-    try { charge = await deps.membershipCharge(playerId, new Date(Date.UTC(y, m - 1, 1)).toISOString()); }
-    catch { return no("The Stripe charge couldn't be read."); }
-    if (!charge) return no("No paid renewal this month in our Stripe copy.");
-  } else {
-    const f = membershipChargeFor(c.membership, askedAt);
-    charge = f ? { ...f, chargeId: null } : null;
-    if (!charge) return no("No membership charge this month.");
-  }
-  if (!deps.priorMembershipRefund || !deps.loadPlayerOutbound) return no("Refund history couldn't be read.");
-  let priorRefund: boolean | null = null;
-  try { priorRefund = await deps.priorMembershipRefund(playerId); } catch { priorRefund = null; }
-  let explained: boolean;
-  try { explained = policyExplainedBefore(await deps.loadPlayerOutbound(playerId), burstStartIso); } catch { return no("Earlier conversations couldn't be read."); }
-  return {
-    eligibility: membershipRefundEligibility({
-      askedAt, charge: { at: charge.at, amountCents: charge.amountCents }, priorRefund, policyExplained: explained,
-      matchesSinceCharge: keys.includes("matches") ? matchesPlayedSince(c.matches, charge.at) : null,
-    }),
-    chargeId: charge.chargeId,
-  };
-}

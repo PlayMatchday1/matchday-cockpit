@@ -63,6 +63,13 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       return r.error ? null : r.count ?? null;
     },
 
+    async draftFlags(draftId) {
+      const r = await supabase.from("crm_ai_drafts").select("staff_notes").eq("id", draftId).eq("thread_id", threadId).maybeSingle();
+      if (r.error) throw new Error(r.error.message);
+      const m = ((r.data?.staff_notes as string | null) ?? "").match(/^\[flags: ([^\]]*)\]/);
+      return m ? m[1].split(",").map((x) => x.trim()).filter(Boolean) : [];
+    },
+
     // THE AUTOMATIC LINK: the same linkThread the Link button uses, logged with its reason. A confined
     // caller can only link inside its city, exactly as by hand.
     async autoLink(playerId) {

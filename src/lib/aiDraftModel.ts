@@ -23,7 +23,7 @@ export { cancelPolicyFor, LAST_FREE_CANCEL_DAY, type CancelPolicy } from "@/lib/
 import { STRIKE_DISPUTE_NOTE, ackOnly } from "@/lib/crmAttention";
 import { dayAndTime, lateReplyProblem, unscheduledTimes, FALLBACK_TZ, type DraftClock, type ScheduleEntry } from "@/lib/aiDraftClock";
 import { guestPassForModel, guestReplyProblem, type GuestPassAnswer } from "@/lib/guestPass";
-import { stallPhrase, waitingOnLookup, complainsCutShort, WAITING_ON_LOOKUP, NOT_MARKED_CUT_SHORT, type CutShort, type RefundEligibility } from "@/lib/aiDraftPolicy";
+import { stallPhrase, waitingOnLookup, complainsCutShort, WAITING_ON_LOOKUP, NOT_MARKED_CUT_SHORT, type CutShort } from "@/lib/aiDraftPolicy";
 
 export const AI_DRAFT_MODEL = "claude-opus-5-5";
 export const ANTHROPIC_HOST = "api.anthropic.com";
@@ -197,7 +197,6 @@ export type DraftContextIn = {
   /** Camera coverage for the player's city, field by field (src/lib/aiDraftCamera). */
   recordedFields?: RecordedField[];
   /** Ryan's membership refund rule, worked out by runDraft (aiDraftPolicy). Omitted = not worked out. */
-  membershipRefund?: RefundEligibility | null;
   /** The thread has no city yet: the reply asks which city or field they play at. */
   cityUnknown?: boolean;
   /** The city codes a city_guess may name. */
@@ -254,7 +253,6 @@ export function buildDraftContext(c: DraftContextIn) {
       matches_played: null, courtesy_credit_eligible: false, strikes: null,
       recent_matches: [] as never[],
       recorded_fields: [] as RecordedField[],
-      membership_refund: null,
       city_unknown: c.cityUnknown === true,
       known_cities: c.knownCities ?? [],
       guest_pass: c.guestPass ? guestPassForModel({ kind: "ask_phone" }) : null,
@@ -299,9 +297,6 @@ export function buildDraftContext(c: DraftContextIn) {
     })),
     recorded_fields: c.recordedFields ?? [],
     membership_rule_today: cancelPolicyFor(null, c.nowMs ?? Date.now()),
-    membership_refund: c.membershipRefund
-      ? c.membershipRefund.eligible ? { eligible: true as const, amount: usd(c.membershipRefund.amountCents) } : { eligible: false as const, why_not: c.membershipRefund.reason }
-      : null,
     city_unknown: c.cityUnknown === true,
     known_cities: c.knownCities ?? [],
     guest_pass: guestPassForModel(c.guestPass),
@@ -346,14 +341,16 @@ How to write the reply:
 - PAST STAFF ANSWERS, when present, are real questions from OTHER players that look like this one, each with how a person on the team answered. Use them for how things work (rules, app steps, what's true at a field), as long as they don't contradict the playbook or SAVED ANSWERS, which win. Never take an account fact from them (an amount, date, match, code or name belongs to that other player), and never repeat a one-off exception, courtesy credit or refund a person gave there.
 - EXAMPLES OF HOW THE TEAM WRITES, when present, show length and voice only. Copy how they sound. Never take a fact, amount, date, match or name from them.
 - POLICY QUESTIONS ARE ANSWERED FOR EVERYONE (Ryan, 2026-11-29). How membership billing and cancelling works, how booking, credits, guests, spot swaps and cancels work, how refunds and payments work: these rules are the same for every player, so answer them even when account_confirmed is false. For membership, membership_rule_today gives today's real dates (if they cancel today: charged_again, charge_date, last_day_to_play; and cancel_by, skips_charge_on). Use category "policy" for a question about how something works that no other category fits, and set request_kind to "question". Only a request to DO something to a specific account (a refund, a credit, changing or cancelling a membership for them, a dispute, a charge to look into) is request_kind "action": that one escalates, or asks for the phone number on the account first if it isn't confirmed.
-- Answer what you can before you ask. If PLAYER CONTEXT says account_confirmed is false, we don't know which account is writing: state no account facts at all (no credits, bookings, membership, strikes or matches, and nothing about what happened to their booking). The rules themselves are not account facts, so still explain the rule that applies to what they asked (for example, a cancel more than 24 hours before kickoff goes back to their account automatically as credit), then ask for the phone number on their MatchDay account (it's in their profile in the app; never ask for an email). Don't make them wait a round trip just to learn the policy. When a player sends the phone number on their account and it matches exactly one account, the system links it before you write, so PLAYER CONTEXT already has their account: answer their real question in this reply. If account_confirmed is still false after they sent a number, answer the rule part of what they asked and ask once more for the phone number on their account; escalate (needs_person "account_access") only when they can't get into their account at all.
+- Answer what you can before you ask. If PLAYER CONTEXT says account_confirmed is false, we don't know which account is writing: state no account facts at all (no credits, bookings, membership, strikes or matches, and nothing about what happened to their booking). The rules themselves are not account facts, so still explain the rule that applies to what they asked (for example, a cancel more than 24 hours before kickoff goes back to their account automatically as credit), then ask for the phone number or email on their MatchDay account (the number is in their profile in the app). Don't make them wait a round trip just to learn the policy. When a player sends the phone number on their account and it matches exactly one account, the system links it before you write, so PLAYER CONTEXT already has their account: answer their real question in this reply. If account_confirmed is still false after they sent a number, answer the rule part of what they asked and ask once more for the phone number on their account; escalate (needs_person "account_access") only when they can't get into their account at all.
 - Time matters. CLOCK says what time it is now and when the player wrote. Read "today", "tonight" and "tomorrow" from when the PLAYER wrote, not from now. If what they asked about has already happened, say so kindly and point to the next real option.
 - Never work out how long ago a match was, or say a video should be up by now, unless the context gives that match's date and time. If it doesn't, ask the player which match.
 - SCHEDULE lists the real matches at the field they named (or in their city). Quote match times ONLY from SCHEDULE. Never state a match time that isn't there. If SCHEDULE is empty or missing what they need, ask the player which field and day, or point them to the app for times.
 - Apologize only when we actually caused a problem: a match we cancelled, a mistake on our side, or a wait over 24 hours (CLOCK says reply_is_very_late is true; then open with a short, natural sorry for the wait). Never open with an apology by default, and never apologize for a wait under 24 hours. (Separately, never apologize for how long a video takes.)
 - When a player asks for a refund, give the credit answer directly and positively: where the money goes (their MatchDay account, as credit) and how they use it (it applies automatically on their next booking). Don't escalate on the first ask. Escalate (flag "escalate" and "refund_pushback", needs_person "refund") only if they push back after hearing it.
 - A match in recent_matches with cut_short set was stopped early on our side (lights, weather, injury). Treat a question about it like a match we cancelled: category match_cancelled, propose a credit of its match_price. If the player says a match was stopped early (lights out, weather, no host) and no match in recent_matches has cut_short, escalate with needs_person "refund": don't promise anything.
-- MEMBERSHIP REFUNDS follow membership_refund in PLAYER CONTEXT and nothing else. eligible true: write the reply as done ("We've refunded your $71.99 charge and ended your membership."); staff refund it before sending. eligible false or null: no refund, and don't apologize for the policy. If they already cancelled, confirm there are no more charges and they can play through membership.cancel_policy.last_day_to_play. If they haven't, give the in-app cancel steps and say, from membership.cancel_policy, whether one more charge comes on charge_date. Firm and friendly. Never promise a membership refund when eligible isn't true.
+- MEMBERSHIP REFUNDS (Ryan, 2026-12-10): a player who wants a membership charge back goes to a person. Escalate with needs_person "refund", and never say whether they qualify, that they'll get it, or that they won't. A question about how cancelling works (no refund asked for) is answered: if they already cancelled, confirm there are no more charges and they can play through membership.cancel_policy.last_day_to_play; if they haven't, give the in-app cancel steps and say, from membership.cancel_policy, whether one more charge comes on charge_date. Firm and friendly.
+- THE QUESTION DOESN'T FIT THE LINKED ACCOUNT (Ryan, 2026-12-10): when account_confirmed is true but what the player says can't be this account (a membership charge and the account has no membership, a booking that isn't in recent_matches, a credit or a strike the account doesn't show), it is probably someone else's account. Don't answer and state nothing about the account (no name, credits, bookings, membership or strikes). Set flag "account_mismatch", next_step "ask_player", and ask for the email or phone number on their MatchDay account. When they send it the system links the right account before you write. If you already asked and the account still doesn't fit, escalate with needs_person "account_access".
+- SPAM (Ryan, 2026-12-10): a sales pitch, a vendor, an ad, a promotion or anything else not from a player about playing: reply "", flag "spam", next_step "answer". The system sends nothing and marks the chat done.
 - GUEST PASSES follow guest_pass in PLAYER CONTEXT and nothing else: do what its "say" says, category guest_pass. Never write a guest code yourself; the code only ever appears as the literal placeholder {code}, which the server fills in. If guest_pass is null, or its answer leaves it to a person, and they ask about guest passes, answer what the playbook says about guest passes, propose no action, and set a bot_question so a person checks their passes.
 - CITY: ask which city or field they play at ONLY when the answer depends on it (match times, a field's camera, a rental) and city_unknown is true. A policy answer is the same everywhere: answer it and stop, with no follow-up question (Ryan, 2026-11-29). Set city_guess to one code from known_cities only when the conversation makes their city clear, otherwise "".
 - A safety problem, a legal threat or an abusive player: escalate with needs_person "angry" and set the flag.
@@ -369,7 +366,7 @@ Output fields:
 - staff_notes: at most 3 short bullets for staff only, never shown to the player, most important first, plain words. Never repeat a line, and never restate that the account is unconfirmed or unlinked: when it is, the system adds that line itself as the first bullet and it counts as one of the 3. Name any action needed (with amounts) and anything you could not verify. Use the exact phrases the playbook requires ("Hold requested: tell Ryan", "Strike dispute: check with the match manager", "Guest passes: confirm the membership, then issue the code", "Under 16"). No recap of the conversation unless it changes what staff should do.
 - match_ids: the match_id of every SCHEDULE match the reply mentions. Empty if none.
 - category: one short label for the request type, like "membership_billing", "match_cancelled", "player_cancel", "needs_credit", "veo", "promo_code", "guest_pass", "strike", "booking", "logistics", "field_rental" (a private field rental or event), "refund", "payment", "account", "age", "complaint", "policy" (a question about how something works that no other category fits), "other".
-- flags: any of "escalate", "urgent", "hold_requested", "strike_dispute", "guest_pass", "under_16", "refund_pushback", "needs_credit", "team_follow_up" (a person has to follow up, like a field rental once every detail is in; escalate). Empty if none.
+- flags: any of "escalate", "urgent", "hold_requested", "strike_dispute", "guest_pass", "under_16", "refund_pushback", "needs_credit", "team_follow_up" (a person has to follow up, like a field rental once every detail is in; escalate), "account_mismatch" (the question doesn't fit the linked account; see above), "spam" (see above). Empty if none.
 - offers_courtesy_credit: true only if the reply offers a courtesy credit for a late cancel.
 - image_unreadable: true only if an image is attached and you couldn't read it.
 - city_guess: a code from known_cities when the conversation shows where the player plays, otherwise "".`;
@@ -382,7 +379,7 @@ export const DRAFT_OUTPUT_SCHEMA = {
     category: { type: "string" },
     flags: {
       type: "array",
-      items: { type: "string", enum: ["escalate", "urgent", "hold_requested", "strike_dispute", "guest_pass", "under_16", "refund_pushback", "needs_credit", "team_follow_up"] },
+      items: { type: "string", enum: ["escalate", "urgent", "hold_requested", "strike_dispute", "guest_pass", "under_16", "refund_pushback", "needs_credit", "team_follow_up", "account_mismatch", "spam"] },
     },
     offers_courtesy_credit: { type: "boolean" },
     match_ids: { type: "array", items: { type: "integer" } },
@@ -434,12 +431,18 @@ export function renderTranscript(msgs: readonly DraftMsg[], tz: string = FALLBAC
 export type DraftRequest = {
   model: string;
   max_tokens: number;
-  system: string;
+  /** The playbook, then the team's examples: each a cached block (Ryan, 2026-12-10). Nothing per-player here. */
+  system: SystemBlock[];
   messages: { role: "user"; content: string }[];
   output_config: { effort: "medium"; format: { type: "json_schema"; schema: typeof DRAFT_OUTPUT_SCHEMA } };
   /** Not an API field. toApiRequest turns these into image blocks, and is what the SDK is given. */
   images: readonly DraftImage[];
 };
+
+// PROMPT CACHING (Ryan, 2026-12-10). One hour, not five minutes: over the 30 days to Dec 10, 34% of drafts came
+// within 5 minutes of the one before and 73% within an hour. A 1-hour write costs 2x input and a read 0.05x.
+export const CACHE_1H = { type: "ephemeral", ttl: "1h" } as const;
+export type SystemBlock = { type: "text"; text: string; cache_control: typeof CACHE_1H };
 
 export type DraftImage = { messageId: string; mediaType: "image/jpeg"; data: string };
 
@@ -496,13 +499,16 @@ export function buildDraftRequest(args: {
     ? `\n\nYOUR LAST DRAFT FOR THIS MESSAGE COULDN'T BE SENT: ${args.repairNote}. Write it again so it can go out: same rules, fix that problem.`
     : "";
   const examplesBlock = args.examples?.length
-    ? `EXAMPLES OF HOW THE TEAM WRITES (real replies to other players, for length and voice only):\n${args.examples.map((e) => `- ${e}`).join("\n")}\n\n`
+    ? `EXAMPLES OF HOW THE TEAM WRITES (real replies to other players, for length and voice only):\n${args.examples.map((e) => `- ${e}`).join("\n")}`
     : "";
   return {
     model: AI_DRAFT_MODEL,
     // Medium effort thinks before it answers, and thinking counts against this.
     max_tokens: 6000,
-    system: `${DRAFT_INSTRUCTIONS}\n\n===== PLAYBOOK =====\n${args.playbook}`,
+    system: [
+      { type: "text", text: `${DRAFT_INSTRUCTIONS}\n\n===== PLAYBOOK =====\n${args.playbook}`, cache_control: CACHE_1H },
+      ...(examplesBlock ? [{ type: "text" as const, text: examplesBlock, cache_control: CACHE_1H }] : []),
+    ],
     messages: [
       {
         role: "user",
@@ -512,7 +518,6 @@ export function buildDraftRequest(args: {
           `${scheduleBlock}\n\n` +
           savedBlock +
           pastBlock +
-          examplesBlock +
           `CONVERSATION (oldest first, times in ${tz}; the last messages are what needs a reply):\n${renderTranscript(args.msgs, tz, (args.images ?? []).map((i) => i.messageId))}\n\n` +
           `Draft the next reply from MatchDay.${repairBlock}`,
       },
@@ -960,8 +965,11 @@ export function discardReasonText(chip: unknown, text: unknown): string | null {
 
 // ── money ──────────────────────────────────────────────────────────────────────────────────────
 
-export function draftCostUsd(usage: { input_tokens?: number | null; output_tokens?: number | null; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null }): number {
-  const input = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) * 1.25 + (usage.cache_read_input_tokens ?? 0) * 0.05;
+export function draftCostUsd(usage: { input_tokens?: number | null; output_tokens?: number | null; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation?: { ephemeral_1h_input_tokens?: number | null } | null }): number {
+  // A 1-hour cache write costs 2x input, a 5-minute one 1.25x (the breakdown says which, when it's there).
+  const oneHour = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+  const written = (usage.cache_creation_input_tokens ?? 0) - oneHour;
+  const input = (usage.input_tokens ?? 0) + written * 1.25 + oneHour * 2 + (usage.cache_read_input_tokens ?? 0) * 0.05;
   const cost = (input * PRICE_PER_MTOK.input + (usage.output_tokens ?? 0) * PRICE_PER_MTOK.output) / 1e6;
   return Math.round(cost * 1e6) / 1e6;
 }
@@ -1065,12 +1073,18 @@ export function alreadyEscalated(msgs: readonly DraftMsg[]): boolean {
   return !!lastOut && isEscalationMsg(lastOut);
 }
 
-export type HandoffPlan = { kind: "escalate"; why: string; line: string } | { kind: "bot_question"; why: string } | { kind: "silent"; why: string };
+export const SPAM_REASON = "Spam: nothing sent, chat marked done.";
+export const ACCOUNT_MISMATCH_REASON = "The question doesn't fit the linked account: asked for their email or phone.";
+export const MISMATCH_UNFLAGGED = "The player asks about a membership charge and the linked account has no membership: ask for the email or phone on their MatchDay account, flag account_mismatch, and state nothing about this account.";
+const ASKS_FOR_ACCOUNT_RX = /\b(e-?mail|phone|number)\b/i;
+const CHARGE_WORDS_RX = /\b(charg\w*|bill\w*|renew\w*|subscription|membership)\b/i;
+
+export type HandoffPlan = { kind: "escalate"; why: string; line: string } | { kind: "bot_question"; why: string } | { kind: "silent"; why: string } | { kind: "spam"; why: string };
 
 /** Which of Ryan's five a "human" decision is, or null when it's none of them (2026-12-10). */
 export function escalationKind(draft: Pick<DecisionDraft, "needs_person" | "flags">, why: string): Exclude<NeedsPerson, "none"> | null {
   if (draft.needs_person && draft.needs_person !== "none") return draft.needs_person;
-  if (why.startsWith("Membership refund eligible") || why === REFUND_PUSHBACK || draft.flags.includes("refund_pushback")) return "refund";
+  if (why === REFUND_PUSHBACK || draft.flags.includes("refund_pushback")) return "refund";
   if (why === STRIKE_DISPUTE_NOTE || draft.flags.includes("strike_dispute")) return "strike_removal";
   if (/^Mentions /.test(why)) return "angry";
   if (why === "In-app cancel isn't working" || why.startsWith("Can't find the in-app cancel") || draft.flags.includes("hold_requested")) return "membership_change";
@@ -1085,7 +1099,10 @@ export function handoffPlan(draft: DecisionDraft, decision: DecisionResult, ctx:
   if (decision.decision !== "human") return null;
   const why = decision.reason;
   // A PERSON HAS IT: once staff have replied in this chat the bot sends nothing, the line included.
-  if (ctx.windowClosed || ctx.staffOwns || why === ALREADY_ESCALATED) return { kind: "silent", why };
+  if (ctx.staffOwns) return { kind: "silent", why };
+  // SPAM (Ryan, 2026-12-10): nothing goes out and the chat is marked done.
+  if (why === SPAM_REASON) return { kind: "spam", why };
+  if (ctx.windowClosed || why === ALREADY_ESCALATED) return { kind: "silent", why };
   if (draft.category === "field_rental" && draft.flags.includes("team_follow_up")) return { kind: "escalate", why, line: RENTAL_LINE };
   const kind = escalationKind(draft, why);
   if (kind) return { kind: "escalate", why: `${why} [${kind}]`, line: ctx.night ? ESCALATION_LINE_NIGHT : ESCALATION_LINE };
@@ -1225,6 +1242,7 @@ function pendingText(msgs: readonly DraftMsg[]): string {
 
 export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, config: AutoSendConfig): DecisionResult {
   if (draft.guardError) return human(`The draft failed a check: ${draft.guardError}`);
+  if (draft.flags.includes("spam")) return human(SPAM_REASON);
   // OFF (the dial's bottom setting): the agent stays out of this category. The card shows no draft.
   if (config.off_categories?.includes(draft.category)) return human(agentOffReason(draft.category));
   // ESCALATED ALREADY: one escalation line per wait. The player wrote again before a person did.
@@ -1243,6 +1261,19 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   // A disputed strike escalates (2026-11-29): the old holding line promised a check with the match manager.
   const flag = draft.flags.find((f) => AUTO_HUMAN_FLAGS.includes(f));
   if (flag) return human(FLAG_REASON[flag] ?? flag);
+  // THE QUESTION DOESN'T FIT THE LINKED ACCOUNT (Ryan, 2026-12-10): ask which account is theirs, say nothing
+  // about this one. That ask goes out on its own whatever the category; the player's next message relinks.
+  if (draft.flags.includes("account_mismatch") && ctx.context.account_confirmed) {
+    if (draft.action) return human(`${ACCOUNT_MISMATCH_REASON} The reply can't carry an action.`);
+    if (!ASKS_FOR_ACCOUNT_RX.test(draft.reply)) return human(`${ACCOUNT_MISMATCH_REASON} The reply doesn't ask for the email or phone on their account.`);
+    if (statesAccountFact(draft.reply)) return human(`${ACCOUNT_MISMATCH_REASON} The reply states an account fact.`);
+    if (wordCount(draft.reply) > REPLY_WORD_LIMIT) return human("Reply too long");
+    const st = stallPhrase(draft.reply);
+    if (st) return human(`${STALL_REASON_LEAD} ("${st}")`);
+    if (ctx.windowClosed) return human("The WhatsApp window is closed.");
+    if (ctx.staffOwns) return human(STAFF_OWNS_REASON);
+    return { decision: "auto_send", reason: ACCOUNT_MISMATCH_REASON };
+  }
   if (draft.category === "strike") {
     const problem = strikeReplyProblem(draft.reply, false);
     if (problem) return human(`Strike question: ${problem}`);
@@ -1263,9 +1294,8 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
     // THE RULE IS THE SAME FOR EVERYONE (2026-11-29): an unconfirmed account gets the policy answer, never an
     // action, and never an account fact (checked below with the rule's own dates allowed).
     if (!ctx.context.account_confirmed && (draft.action || draft.request_kind !== "question")) return human("The account is unconfirmed.");
-    // A REFUND IS NEVER AUTO (Ryan's rule): an eligible one waits for a person with EDIT MEMBERSHIPS.
-    const refund = ctx.context.membership_refund;
-    if (refund?.eligible) return human(`Membership refund eligible: ${refund.amount}`);
+    // A CHARGE ON AN ACCOUNT WITH NO MEMBERSHIP (Ryan, 2026-12-10): the model should have flagged it; it didn't.
+    if (ctx.context.account_confirmed && !ctx.context.membership && ctx.msgs && CHARGE_WORDS_RX.test(pendingText(ctx.msgs))) return human(MISMATCH_UNFLAGGED);
     if (draft.action) return human("A membership reply can't carry an action.");
     if (/\brefund(?:ed|ing)?\b/i.test(draft.reply) && !/\b(?:no|not|isn'?t|can'?t|won'?t|don'?t)\b[^.!?]{0,40}\brefund/i.test(draft.reply)) return human("The reply talks about a refund the rule doesn't give.");
     if (!ctx.msgs) return human("The conversation couldn't be read.");
