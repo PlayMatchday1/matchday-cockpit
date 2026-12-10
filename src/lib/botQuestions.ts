@@ -4,7 +4,8 @@
 // When the bot doesn't know a fact or a policy it asks Ryan (crm_bot_questions, migration 0277) and sends
 // the player nothing. Ryan answers in the chat itself: his reply goes to the player, and with "Save as the
 // bot's answer" ticked it also becomes a saved answer (crm_bot_answers) that every later draft reads.
-// Nobody by escalate_at: the escalation line goes out and the chat moves to Needs a person.
+// Since 2026-12-10 the bot ANSWERS with its best grounded reply as well, and nothing escalates on a timer:
+// escalate_at is still written (the column is NOT NULL) and nothing acts on it.
 //
 // TIME MODEL: true instants. escalate_at is the overdue rule (awaitingReply.overdueAtMs, America/Chicago).
 
@@ -23,23 +24,19 @@ export type SavedAnswer = { id: string; question: string; answer: string; create
 /** When an unanswered question escalates: 30 minutes from 9 AM to 9 PM Central, else 10 AM. */
 export const escalateAtMs = (createdMs: number) => overdueAtMs(createdMs);
 
-// THE CHAT BANNER, in Ryan's words. A question that already ends in "?" doesn't get a second stop.
+// THE CHAT BANNER. A question that already ends in "?" doesn't get a second stop. Since 2026-12-10 the bot has
+// already answered with its best guess, so the banner asks for a check, not a reply.
 export function questionBanner(question: string): string {
   const q = question.trim().replace(/[.!]+$/, "");
-  return `The bot needs your answer: ${q}${/[?]$/.test(q) ? "" : "."} Reply to the player below. Tick Save so the bot knows next time.`;
+  return `The bot answered with its best guess and wants this checked: ${q}${/[?]$/.test(q) ? "" : "."} Reply below if it needs correcting. Tick Save so the bot knows next time.`;
 }
 export const SAVE_TICK_LABEL = "Save as the bot's answer";
 
-/** "Escalates in 18 min" / "Escalates at 10:00 AM" / "Escalated". */
-export function escalatesText(q: Pick<BotQuestionRow, "status" | "escalate_at">, nowMs: number): string {
+/** "Escalated" for a question from before 2026-12-10, when an unanswered one escalated; otherwise nothing:
+ *  questions no longer escalate on a timer. */
+export function escalatesText(q: Pick<BotQuestionRow, "status" | "escalate_at">, _nowMs: number): string {
   if (q.status === "escalated") return "Escalated";
-  if (q.status === "answered") return "";
-  const at = Date.parse(q.escalate_at);
-  if (!Number.isFinite(at)) return "";
-  const min = Math.ceil((at - nowMs) / 60e3);
-  if (min <= 0) return "Escalating now";
-  if (min <= 90) return `Escalates in ${min} min`;
-  return `Escalates at ${new Date(at).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" })}`;
+  return "";
 }
 
 /** The second line of an answered row: "Saved", "Sent, not saved", "Escalated, not answered". */

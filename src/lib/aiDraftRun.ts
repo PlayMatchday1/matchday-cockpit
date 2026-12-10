@@ -6,8 +6,9 @@
 // the cap, refuse a draft that broke a rule — are asserted inside `npm run verify` without a
 // network call.
 //
-// ONE MODEL CALL PER REQUEST, NEVER A RETRY. A draft that fails a guard is stored as `failed` and
-// shown as such; staff press Regenerate. Reopening a thread re-uses the draft already made for the
+// ONE MODEL CALL PER RUN. A draft that fails a guard is stored as `failed` and shown as such; staff
+// press Regenerate. The inbound tick alone may run once more for the same message, with repairNote
+// saying why the first couldn't go out (Ryan, 2026-12-10: everything that isn't a person's job is answered). Reopening a thread re-uses the draft already made for the
 // same player message, unless it has gone STALE (made more than 2 hours ago, or a match it mentions
 // has started since): then it is superseded and a fresh one is made. Stale is only ever asked here,
 // when a person opens the thread: nothing regenerates on a timer, and the card holds its request while
@@ -20,7 +21,8 @@ import { savedAnswersForModel } from "@/lib/botQuestions";
 import {
   buildDraftContext, buildDraftRequest, capReached, draftCostUsd, draftEligibility, guardDraft,
   monthStartUtcIso, parseDraftOutput, finalStaffNotes, MONTHLY_CAP_USD, SKIP_REASON_TEXT, AI_DRAFT_MODEL,
-  accountConfirmed, unconfirmedReason, extractPhoneNumbers, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
+  accountConfirmed, unconfirmedReason, extractPhoneNumbers, extractEmails, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
+  pastExchanges, selectPastAnswers, type PastMsg,
   type DraftContext, type DraftContextIn, type DraftImage, type DraftMsg, type DraftOutput, type DraftRequest, type SkipReason, type LinkSuggestion,
 } from "@/lib/aiDraftModel";
 import {
@@ -125,6 +127,12 @@ export type DraftDeps = {
   countAccounts: () => Promise<number | null>;
   /** Accounts whose phone is exactly this 10-digit number, in either stored shape. */
   findAccountsByPhone: (digits10: string) => Promise<{ id: number; first_name: string | null }[]>;
+  /** Accounts whose email is exactly this address, case ignored (Ryan, 2026-12-10). Absent = emails aren't looked up. */
+  findAccountsByEmail?: (email: string) => Promise<{ id: number; first_name: string | null }[]>;
+  /** Recent messages from OTHER chats, oldest first, for past staff answers to similar questions. Optional. */
+  loadPastMessages?: () => Promise<PastMsg[]>;
+  /** Why the last draft for this message couldn't be sent: the tick's one retry (Ryan, 2026-12-10). */
+  repairNote?: string | null;
   /** Called ONLY for a confirmed thread: an unconfirmed one sends no account data at all. */
   loadContext: (thread: { player_id: number | null; match_ambiguous: boolean }) => Promise<{ ctx: DraftContextIn; keys: string[] } | { forbidden: true }>;
   /** Every non-deleted match whose WALL CLOCK start_date is in [fromWall, toWall), all cities. */
@@ -202,6 +210,14 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     if (typed.length > 0) link_suggestion = decideLinkSuggestion(typed[typed.length - 1], await deps.findAccountsByPhone(typed[typed.length - 1]));
     // ONE ACCOUNT ON THE NUMBER THEY TYPED: link it now and answer with the account in hand, in this
     // same reply. No "give me a sec to find your account" (2026-11-02). Several or none: a person.
+    // AN EMAIL ON EXACTLY ONE ACCOUNT links the same way (Ryan, 2026-12-10), when no number did.
+    if (link_suggestion?.kind !== "one" && deps.findAccountsByEmail) {
+      const emails = elig.pending.flatMap((m) => extractEmails(m.body ?? ""));
+      if (emails.length > 0) {
+        const found = [...new Map((await deps.findAccountsByEmail(emails[emails.length - 1]).catch(() => [])).map((a) => [a.id, a])).values()];
+        if (found.length === 1) link_suggestion = { kind: "one", player_id: found[0].id, first_name: found[0].first_name?.trim() || null, last4: "" };
+      }
+    }
     if (link_suggestion?.kind === "one" && deps.autoLink) {
       const landed = await deps.autoLink(link_suggestion.player_id).catch(() => false);
       const reread = landed ? await deps.loadThread() : null;
@@ -327,10 +343,13 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   const loadedImages = await Promise.all(wanted.map((m) => deps.loadImage!(m.id, m.media_url!)));
   const images = loadedImages.filter((i): i is DraftImage => i != null);
   const imageMissing = images.length < wanted.length;
-  const req = buildDraftRequest({ playbook: playbook.text, context, msgs, now, tz, clock, schedule, examples, images, savedAnswers });
+  // PAST STAFF ANSWERS (Ryan, 2026-12-10): how a person answered other players who asked something like this.
+  const asked = elig.pending.map((m) => m.body ?? "").join(" ");
+  const pastAnswers = deps.loadPastMessages ? selectPastAnswers(asked, pastExchanges(await deps.loadPastMessages().catch(() => [] as PastMsg[]))) : [];
+  const req = buildDraftRequest({ playbook: playbook.text, context, msgs, now, tz, clock, schedule, examples, images, savedAnswers, pastAnswers, repairNote: deps.repairNote ?? null });
   if (images.length) keys = [...keys, `images:${images.length}`];
   if (schedule.basis) keys = [...keys, `schedule:${schedule.basis}`];
-  keys = [...keys, `examples:${examples.length}`, `saved_answers:${savedAnswers.length}`];
+  keys = [...keys, `examples:${examples.length}`, `saved_answers:${savedAnswers.length}`, `past_answers:${pastAnswers.length}`, ...(deps.repairNote ? ["retry"] : [])];
 
   if (supersede) await deps.supersedePending();
 

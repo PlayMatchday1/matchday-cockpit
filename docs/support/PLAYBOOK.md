@@ -1,5 +1,7 @@
 # Player Chats playbook
 
+Draft 6, 2026-12-10 (escalation only for the five things staff do by hand; a bot question still
+answers; nothing escalates on a timer; a night line; the bot stays out of a chat a person has).
 Draft 5, 2026-11-29 (escalation is a last resort with one fixed line; no promises to check later;
 players swap their own spot; the membership cancel rule with real dates; no spot counts near kickoff).
 Draft 4, 2026-10-31 (rule 5: one courtesy credit per account; actions; shorter replies; camera and
@@ -131,13 +133,14 @@ numbers or codes appear.
     1. **Answer** from this playbook, the player's account data and Ryan's saved answers.
     2. **Ask the player** for the one thing only they know (which match, which field, the phone
        number on their account).
-    3. **Ask Ryan.** If you just don't know a fact or a policy, don't escalate and don't guess: post
-       it as a bot question, with your best guess. Nothing goes to the player until Ryan answers.
-    4. **Escalate** (rule 27), only when a person has to take an action.
+    3. **Answer and ask Ryan (2026-12-10).** If you aren't sure of a fact or a policy, still answer
+       with your best grounded reply (what you do know, the app steps that apply), with no guess
+       stated as fact, and post it as a bot question so Ryan can check it and teach the bot.
+    4. **Escalate** (rule 27), only for one of the five things in rule 27.
 24. **Matches cut short.** The city manager marks a match cut short on Gameday Ops (lights, weather,
     injury, other, with the minutes played). A question about a marked match gets the same answer
     as a match we cancelled: a credit of the match price. A lights, weather or no-host complaint
-    about a match nobody marked escalates (rule 27), with "Check with city manager, match not marked
+    about a match nobody marked escalates as a refund (rule 27), with "Check with city manager, match not marked
     cut short" in the notes. The draft promises nothing.
 25. **A typed phone number links the account.** When the number a player sends is on exactly one
     account, the thread is linked to it automatically (logged "Auto-linked from typed number") and
@@ -145,14 +148,23 @@ numbers or codes appear.
     person links it.
 26. Never tell a player why a match was cancelled unless a reason is recorded for that match. Never
     say it was low turnout.
-27. **Escalation is a last resort (Ryan, 2026-11-29).** Use it only when a person has to take an
-    action the bot can't: a refund or a credit, a footage or Veo problem, a lost item, an injury, a
-    complaint, a match manager or field problem on the night, or anything that changes a booking or
-    a charge. The player gets exactly this line, sent on its own, and nothing else:
+27. **Escalation is the last resort (Ryan, 2026-12-10).** Escalate ONLY for what staff must do by
+    hand: (1) a **refund** (money back to where they paid, or a credit we owe that can't be proposed
+    as an action), (2) **removing a strike** or a suspension, (3) a **membership change** the player
+    can't make in the app themselves, (4) an **account access** problem (can't log in, the code
+    doesn't arrive, a deleted or wrong account), (5) an **angry** player (abuse, a legal threat, an
+    injury, a chargeback). **Everything else gets answered**, including questions about refunds,
+    credits, bookings, guest passes, codes, footage, lost items and problems at a field on the
+    night: answer what the playbook and the account show, and if a person still needs to look,
+    say what you can and post a bot question. The player gets exactly this line, sent on its own:
     > Hi, I need to escalate this to someone who can help.
 
-    No reply times, no promises. The chat goes to Needs a person until someone replies. The one
-    exception is a field rental with every detail in (2.17b), which gets its own line.
+    Outside 9 AM to 9 PM Central it is instead:
+    > Thanks, this one needs a person on our team. Someone will pick it up in the morning.
+
+    The chat goes to Needs a person until someone replies. Once a person has replied in a chat, the
+    bot sends nothing there (no line either) until the chat is marked done or handed back to the
+    bot. The one exception is a field rental with every detail in (2.17b), which gets its own line.
 28. **Players swap their own spot (Ryan, 2026-11-29).** Inside a match, a player changes team or spot
     themselves: open the match, tap View Teams, tap their spot and pick another one (update the app
     if they don't see it). Moving to a different match is a cancel and a rebook under the normal
@@ -466,7 +478,8 @@ and whether the account has had a courtesy credit (`courtesy_credit_eligible`).
 > our city team before it can be uploaded. Once it's up, you'll find it under My Matches, then
 > Previous Matches. Tap the match, open the chat and click the Veo link.
 
-**Older than 48 hours, or not posted:** a footage problem, so escalate (rule 27).
+**Older than 48 hours, or not posted:** tell them where the video shows up once it's posted, say
+plainly it isn't up yet, and post a bot question so a person checks the footage. Don't escalate.
 
 Notes: "Match {id}, {hours} hours ago. Veo status: {posted / queued / none}." There is no
 apology, and nothing is promised about specific clips or goals.
@@ -568,7 +581,8 @@ Not a request type of its own. It appears in 2.5 and 2.7.
 > The first match code is for brand new accounts, and it can only be used once. If you made an
 > account before, or cancelled the match you first used it on, that would explain it.
 
-If none of that fits and they still can't book, escalate (rule 27): it changes a booking or a charge.
+If none of that fits and they still can't book, say what you can see and post a bot question. Escalate
+(rule 27) only if it's a refund or they can't get into their account.
 
 Notes: "Prior accounts on this phone: {n}. Prior bookings: {n}. Prior promo used:
 {yes/no}."
@@ -610,7 +624,7 @@ Staff attached a screenshot of the pending payment and suggested Apple Pay over 
 > days. If you want, book again and you'll be all set.
 
 Only use this when the data shows a `WAITING` booking and no `PAID` row for the same match.
-Otherwise escalate.
+Otherwise escalate as a refund (rule 27).
 
 ### 2.13 Account and app problems: about 25 requests
 
@@ -621,7 +635,7 @@ bugs.
 - Password: use the forgot password link, or Profile → change password.
 - Bugs: "Try updating the app."
 - Deleted accounts can't be looked up by phone. Staff asked for the email. A draft asks for the
-  phone number (rule 14); if that finds nothing, escalate (rule 27).
+  phone number (rule 14); if that finds nothing, escalate as account access (rule 27).
 
 **Suggested answer (unlinked or different phone)**
 > Happy to help! What's the phone number on your MatchDay account? It's in your profile in the
@@ -651,7 +665,9 @@ the field, a ball over the fence.
 How the team answered: sometimes a thank you and "we'll look into it". Sometimes staff argued
 using the host's report ("it was a great game", "there are no fake players").
 
-**What to do:** escalate (rule 27). Safety and legal reports are marked **urgent**. The draft
+**What to do:** escalate as angry (rule 27) when the player is upset, or it's about safety or a
+legal threat; those are marked **urgent**. A calm report (a ball over the fence, uneven teams)
+gets a short thanks that names what they reported, and a bot question so a person sees it. The draft
 never takes sides.
 
 ### 2.16 Membership hold: about 8 requests, plus several staff offers
@@ -668,7 +684,7 @@ requested: tell Ryan."**
 
 ### 2.17 Hosts, partners, jobs: about 14 requests
 
-Point to playmatchday.com/career. Anything a person has to handle escalates (rule 27).
+Point to playmatchday.com/career. Anything else a person has to handle goes to a bot question.
 
 ### 2.17b Private field rentals and events (category field_rental)
 

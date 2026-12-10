@@ -15,7 +15,7 @@ import type { ScheduleRow } from "@/lib/aiDraftClock";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { loadPlaybook } from "@/lib/aiDraftPlaybook";
 import { loadDraftImage } from "@/lib/aiDraftImage";
-import { assertAnthropicHost, phoneShapes, priorCourtesyFromLog, toApiRequest, ANTHROPIC_HOST, type CreditLogRow, type DraftContextIn, type DraftMsg } from "@/lib/aiDraftModel";
+import { assertAnthropicHost, phoneShapes, priorCourtesyFromLog, toApiRequest, ANTHROPIC_HOST, type CreditLogRow, type DraftContextIn, type DraftMsg, type PastMsg } from "@/lib/aiDraftModel";
 import { toNationalDigits } from "@/lib/phone";
 import type { DraftDeps, StoredDraft } from "@/lib/aiDraftRun";
 import { buildRecordedFields, CAMERA_LOOKAHEAD_DAYS, CAMERA_LOOKBACK_DAYS, type CameraRow } from "@/lib/aiDraftCamera";
@@ -94,6 +94,27 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       const r = await supabase.from("mdapi_users").select("id, first_name").in("phone_number", phoneShapes(digits10)).limit(10);
       if (r.error) throw new Error(r.error.message);
       return (r.data ?? []) as { id: number; first_name: string | null }[];
+    },
+
+    async findAccountsByEmail(email) {
+      const r = await supabase.from("mdapi_users").select("id, first_name").ilike("email", email.replace(/[%_\\]/g, (c) => `\\${c}`)).limit(10);
+      if (r.error) throw new Error(r.error.message);
+      return (r.data ?? []) as { id: number; first_name: string | null }[];
+    },
+
+    // OTHER CHATS' QUESTIONS AND HOW A PERSON ANSWERED (Ryan, 2026-12-10): the last 120 days, this chat left out.
+    // Two reads: the replies people typed, then the messages in those chats over the same days.
+    async loadPastMessages() {
+      const since = new Date(Date.now() - 120 * 86400e3).toISOString();
+      const staff = await supabase.from("crm_messages").select("thread_id").eq("direction", "outbound").not("sent_by_user_id", "is", null)
+        .is("auto_sent_draft_id", null).neq("thread_id", threadId).gte("sent_at", since).order("sent_at", { ascending: false }).limit(1500);
+      if (staff.error) throw new Error(staff.error.message);
+      const ids = [...new Set((staff.data ?? []).map((x) => x.thread_id as string))].slice(0, 300);
+      if (!ids.length) return [];
+      const r = await supabase.from("crm_messages").select("thread_id, direction, body, sent_at, is_auto_reply, auto_sent_draft_id, template_name, sent_by_user_id, media_kind")
+        .in("thread_id", ids).gte("sent_at", since).order("sent_at", { ascending: true }).limit(8000);
+      if (r.error) throw new Error(r.error.message);
+      return (r.data ?? []) as PastMsg[];
     },
 
     async loadMessages() {

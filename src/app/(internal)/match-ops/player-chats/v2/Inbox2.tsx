@@ -298,11 +298,29 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
     </>
   );
 
+  // HAND BACK TO THE BOT (Ryan, 2026-12-10): once a person replies, the bot stays out of the chat until it's
+  // marked done or handed back here.
+  const [handbackNote, setHandbackNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const handBack = async (threadId: string) => {
+    setHandbackNote(null);
+    try {
+      const token = await freshAccessToken();
+      if (!token) throw new Error("Your session ended. Sign in again.");
+      const res = await fetch(`/api/crm/threads/${threadId}/bot-handback`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+      const j = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
+      setHandbackNote({ ok: true, text: "Handed back. The bot answers this player again until a person replies." });
+    } catch (e) {
+      setHandbackNote({ ok: false, text: e instanceof Error ? e.message : "The hand-back failed." });
+    }
+  };
+  useEffect(() => { setHandbackNote(null); }, [selectedId]);
   const menu: MenuItem[] = selectedId && selectedThread ? [
     { key: "follow", label: selectedThread.is_follow_up ? "Remove the follow-up star" : "Star for follow-up", onClick: () => void actions.onToggleFollowUp(selectedId, !selectedThread.is_follow_up) },
     ...(threadStatus === "open" ? [selectedThread.no_reply_needed_at
       ? { key: "reply-anyway", label: "Reply anyway (back to Needs reply)", onClick: () => void actions.onSetNoReply(selectedId, "reactivate") }
       : { key: "no-reply", label: "Done · no reply needed", onClick: () => void actions.onSetNoReply(selectedId, "dismiss"), disabled: !isAwaitingReply(selectedThread), title: isAwaitingReply(selectedThread) ? undefined : "Nothing is owed on this thread" }] : []),
+    ...(canManageStatus && selectedThread.status === "open" ? [{ key: "handback", label: "Hand back to the bot", title: "The bot answers this player again until a person replies here", onClick: () => void handBack(selectedId) }] : []),
     { key: "dock", label: dockedThreadId === selectedId ? "Docked: follows you across Match Ops" : "Dock this chat", onClick: () => dockThread(selectedId), disabled: dockedThreadId === selectedId },
     ...(canManageStatus && tab !== "done" ? [{ key: "select", label: selectMode ? "Leave Select mode" : "Select conversations", onClick: () => { setSelectMode((s) => !s); setSelectedIds(new Set()); } }] : []),
     { key: "stats", label: "Chat stats", onClick: () => setStatsOpen(true) },
@@ -445,6 +463,14 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
           <AutoSendPanel />
         </Modal>
       )}
+      {handbackNote && (
+        <div role="status" aria-live="polite" data-testid="handback-toast" className="pointer-events-none fixed inset-x-0 bottom-16 z-[70] flex justify-center px-4" style={{ marginBottom: "var(--safe-area-bottom)" }}>
+          <div className="pointer-events-auto flex items-center gap-3 rounded-full px-4 py-2 text-sm text-white shadow-lg" style={{ background: handbackNote.ok ? DEEP : "#a3301f" }}>
+            <span className="font-medium">{handbackNote.text}</span>
+            <button type="button" aria-label="Dismiss" onClick={() => setHandbackNote(null)} className="px-1 text-white/60">✕</button>
+          </div>
+        </div>
+      )}
       {actions.closeToast && (
         <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-4 z-[70] flex justify-center px-4" style={{ marginBottom: "var(--safe-area-bottom)" }}>
           <div className="pointer-events-auto flex items-center gap-3 rounded-full px-4 py-2 text-sm text-white shadow-lg" style={{ background: DEEP }}>
@@ -499,7 +525,7 @@ function OverdueBanner({ attention, messages, nowMs }: {
   );
 }
 
-// THE BOT QUESTION BANNER (Ryan, 2026-11-29), in his words, with when it escalates.
+// THE BOT QUESTION BANNER (Ryan, 2026-11-29; since 2026-12-10 the bot has already answered, nothing escalates).
 function BotQuestionBanner({ question, nowMs, saveError }: { question: NonNullable<ThreadDetail["bot_question"]>; nowMs: number; saveError: string | null }) {
   const when = escalatesText(question, nowMs);
   return (

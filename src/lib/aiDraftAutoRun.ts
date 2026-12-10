@@ -17,8 +17,8 @@ import { runDraft, type StoredAction } from "@/lib/aiDraftRun";
 import { draftDataDeps } from "@/lib/aiDraftDeps";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import {
-  badAutoSendReplies, decideAutoSend, decisionConfig, draftEligibility, isAutoSendLive, isStaffReply, HUMAN_OWNS_THREAD_MS, KILL_MAX_BAD,
-  handoffPlan, withFlag, isHandoffLine, alreadyEscalated, ESCALATED_FLAG, ESCALATION_LINE,
+  badAutoSendReplies, decideAutoSend, decisionConfig, draftEligibility, isAutoSendLive, isStaffReply, KILL_MAX_BAD,
+  handoffPlan, withFlag, isHandoffLine, ESCALATED_FLAG, staffOwnsChat, botQuestionReason,
   type AutoSendConfig, type DraftMsg, type DecisionResult,
 } from "@/lib/aiDraftModel";
 import { whatsappWindowExpired } from "@/lib/crmWindow";
@@ -39,13 +39,17 @@ import { notifyAppNeedsHuman } from "@/lib/appPushHuman";
 import { humanRecipients } from "@/lib/appPushHumanRules";
 import { loadAttention, strikeHoldingThreadIds } from "@/lib/crmAttentionLoad";
 import { escalateAtMs, questionToSave } from "@/lib/botQuestions";
+import { isWithinBusinessHours } from "@/lib/businessHours";
+import { botHandbackPath } from "@/lib/botHandback";
 import { finalRecipients, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "@/lib/appPush";
 import { withRyan } from "@/lib/appPushHumanRules";
 import { POST as sendPOST } from "@/app/api/crm/send/route";
 
 const ENV = FULL_EDITOR_ENV;
-// 30 seconds since 2026-11-29 (Ryan: was 90), so a burst of texts still gets one reply.
-export const DRAFT_AFTER_MS = 30e3;
+// WAIT FOR THE PLAYER TO FINISH (Ryan, 2026-12-10): 90 seconds of quiet after their LATEST message, so every new
+// message restarts the wait; a message during the hold cancels it too (holdStopReason). Over 14 days to
+// 2026-12-10, 30 of 91 gaps inside a run of messages were over 30 seconds and 13 were over 90.
+export const DRAFT_AFTER_MS = 90e3;
 const DRAFT_WITHIN_MS = 15 * 60e3;
 const MAX_DRAFTS_PER_TICK = 5;
 const STUCK_SENDING_MS = 10 * 60e3;
@@ -310,11 +314,26 @@ async function notifyNeedsHuman(sb: SupabaseClient, now: number): Promise<number
   return sent;
 }
 
+// WHEN A PERSON LAST LET GO OF THE CHAT (Ryan, 2026-12-10): it was marked done (the latest close in
+// crm_thread_status_log) or handed back to the bot (a change_log row at botHandbackPath). A failed read is
+// treated as never: the bot then stays quiet wherever staff have replied, the cautious way round.
+async function threadMarks(sb: SupabaseClient, threadId: string): Promise<{ doneAt: number | null; handbackAt: number | null }> {
+  const [done, back] = await Promise.all([
+    sb.from("crm_thread_status_log").select("performed_at").eq("thread_id", threadId).eq("action", "close").order("performed_at", { ascending: false }).limit(1).maybeSingle(),
+    sb.from("change_log").select("created_at").eq("endpoint", botHandbackPath(threadId)).eq("outcome", "landed").order("created_at", { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  const t = (x: unknown) => (typeof x === "string" && Number.isFinite(Date.parse(x)) ? Date.parse(x) : null);
+  return { doneAt: done.error ? null : t(done.data?.performed_at), handbackAt: back.error ? null : t(back.data?.created_at) };
+}
+
 async function draftOneThread(sb: SupabaseClient, threadId: string, channel: string, now: number, apiKey: string, config: AutoSendConfig): Promise<string> {
   const deps = draftDataDeps({ supabase: sb, threadId, requestedBy: null, confinedCity: null, apiKey });
   const msgs = await deps.loadMessages();
   const elig = draftEligibility(msgs, channel, now);
   if (!elig.ok) return "skipped";
+  // A PERSON HAS THIS CHAT: the bot stays out of it entirely, no draft and no line (Ryan, 2026-12-10).
+  const staffOwns = staffOwnsChat(msgs, await threadMarks(sb, threadId));
+  if (staffOwns) return "staff_owns";
   const any = await sb.from("crm_ai_drafts").select("requested_by_user_id, created_at, outcome").eq("based_on_message_id", elig.basedOn.id);
   if (any.error) throw new Error(any.error.message);
   const seen = tickSeesDrafts((any.data ?? []) as PriorDraft[], now);
@@ -322,68 +341,82 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
 
   const live = isAutoSendLive(config);
   const effective = decisionConfig(config);
+  const night = !isWithinBusinessHours(now);
   const store = async (id: string, d: DecisionResult) => {
     const r = await sb.from("crm_ai_drafts").update({ decision: d.decision, decision_reason: d.reason, decision_shadow: !live }).eq("id", id);
     if (r.error) throw new Error(r.error.message);
   };
-  let decided = false;
-  const result = await runDraft({
-    ...deps, threadId, requestedBy: null, regenerate: (any.data ?? []).length > 0, now: () => now, hasKey: true,
-    async afterDraft({ draftId, output, context, msgs: all, linkMiss, guestPass }) {
-      decided = true;
-      const lastInbound = [...all].reverse().find((m) => m.direction === "inbound");
-      const d = decideAutoSend(output, {
-        context, guestPass, msgs: all, linkMiss,
-        windowClosed: whatsappWindowExpired(channel, lastInbound?.sent_at ?? null, now),
-        humanRepliedRecently: all.some((m) => isStaffReply(m) && now - Date.parse(m.sent_at) < HUMAN_OWNS_THREAD_MS),
-      }, effective);
-      await store(draftId, d);
-      if (!live) return;
-      if (d.decision === "human") {
-        const plan = handoffPlan(output, d, {
-          windowClosed: whatsappWindowExpired(channel, lastInbound?.sent_at ?? null, now),
-          humanRepliedRecently: all.some((m) => isStaffReply(m) && now - Date.parse(m.sent_at) < HUMAN_OWNS_THREAD_MS),
-          agentOff: !!config.off_categories?.includes(output.category),
-        });
-        if (plan?.kind !== "escalate") {
-          // A BOT QUESTION (Ryan, 2026-11-29): Ryan is asked, the player gets nothing yet. A failure to
-          // record it (or 0277 not applied) still leaves the chat with a person, as before.
-          if (plan?.kind === "bot_question" && lastInbound) {
-            await openBotQuestion(sb, {
-              threadId, draftId, basedOnMessageId: lastInbound.id, now,
-              question: output.bot_question?.question || plan.why.replace(/^Bot question:\s*/, ""),
-              bestGuess: output.bot_question?.best_guess || output.reply || null,
-              checked: output.bot_question?.checked || null,
-            }).catch((e: unknown) => console.error("[auto-send] bot question not recorded", e instanceof Error ? e.message.slice(0, 160) : e));
-          }
-          await routeToHuman(sb, draftId, plan?.why ?? d.reason);
+  const lastInboundOf = (all: readonly DraftMsg[]) => [...all].reverse().find((m) => m.direction === "inbound");
+  const hold = async (draftId: string) => {
+    const h = await sb.from("crm_ai_drafts").update({ hold_status: "holding", hold_until: new Date(now + config.hold_minutes * 60e3).toISOString() }).eq("id", draftId);
+    // One hold per thread (partial unique index). A second one waits for a person.
+    if (h.error) await routeToHuman(sb, draftId, "Another auto-send is already waiting on this thread.");
+  };
+
+  // ONE RETRY (Ryan, 2026-12-10): a reply that failed a check is written once more with the reason, rather
+  // than handing the player the escalation line. What still can't go out goes quietly to Bot Questions.
+  const attempt = async (repairNote: string | null, regenerate: boolean): Promise<{ status: string; retry: string | null }> => {
+    let decided = false;
+    let retry: string | null = null;
+    const result = await runDraft({
+      ...deps, threadId, requestedBy: null, regenerate, now: () => now, hasKey: true, repairNote,
+      async afterDraft({ draftId, output, context, msgs: all, linkMiss, guestPass }) {
+        decided = true;
+        const lastInbound = lastInboundOf(all);
+        const windowClosed = whatsappWindowExpired(channel, lastInbound?.sent_at ?? null, now);
+        const d = decideAutoSend(output, { context, guestPass, msgs: all, linkMiss, windowClosed, staffOwns }, effective);
+        await store(draftId, d);
+        if (!live) return;
+        // A BOT QUESTION STILL ANSWERS: the question goes to Bot Questions for review whatever happens to the reply.
+        const recordQuestion = (why: string) => lastInbound ? openBotQuestion(sb, {
+          threadId, draftId, basedOnMessageId: lastInbound.id, now,
+          question: output.bot_question?.question || why.replace(/^Bot question:\s*/, ""),
+          bestGuess: output.bot_question?.best_guess || output.reply || null,
+          checked: output.bot_question?.checked || null,
+        }).catch((e: unknown) => console.error("[auto-send] bot question not recorded", e instanceof Error ? e.message.slice(0, 160) : e)) : Promise.resolve();
+        if (d.decision !== "human") {
+          if (output.next_step === "bot_question") await recordQuestion(botQuestionReason(output.bot_question ?? null));
+          await hold(draftId);
           return;
         }
-        // ESCALATE (Ryan, 2026-11-29): the draft becomes the fixed line, with no action, and goes out through
-        // the same hold and send as any auto-send. The "escalated" flag keeps the chat in Needs a person.
-        const esc = await escalateDraft(sb, draftId, plan.why, plan.line);
-        if (!esc) { await routeToHuman(sb, draftId, `${plan.why} (the escalation line couldn't be set up, nothing was sent)`); return; }
-      }
-      const hold = await sb.from("crm_ai_drafts").update({ hold_status: "holding", hold_until: new Date(now + config.hold_minutes * 60e3).toISOString() }).eq("id", draftId);
-      // One hold per thread (partial unique index). A second one waits for a person.
-      if (hold.error) await routeToHuman(sb, draftId, "Another auto-send is already waiting on this thread.");
-    },
-  });
-  if (result.status === "failed" && result.draft_id && !decided) {
-    const reason = `The draft failed a check: ${result.message}`;
-    await store(result.draft_id, { decision: "human", reason });
-    // NEVER NOTHING (Ryan, 2026-11-29): a draft that failed outright still sends the escalation line, unless a
-    // person has the chat (replied in the last 2 hours) or the WhatsApp window is closed.
-    const lastIn = [...msgs].reverse().find((m) => m.direction === "inbound");
-    const owned = msgs.some((m) => isStaffReply(m) && now - Date.parse(m.sent_at) < HUMAN_OWNS_THREAD_MS);
-    if (live && !owned && !whatsappWindowExpired(channel, lastIn?.sent_at ?? null, now) && !alreadyEscalated(msgs)) {
-      if (await escalateDraft(sb, result.draft_id, reason, ESCALATION_LINE)) {
-        const hold = await sb.from("crm_ai_drafts").update({ hold_status: "holding", hold_until: new Date(now + config.hold_minutes * 60e3).toISOString() }).eq("id", result.draft_id);
-        if (hold.error) await routeToHuman(sb, result.draft_id, "Another auto-send is already waiting on this chat.");
+        const plan = handoffPlan(output, d, { windowClosed, staffOwns, night, agentOff: !!config.off_categories?.includes(output.category) });
+        if (plan?.kind === "escalate") {
+          // ESCALATE, ONLY FOR RYAN'S FIVE: the draft becomes the fixed line (the night line in closed hours), with
+          // no action, and goes out through the same hold and send as any auto-send.
+          const esc = await escalateDraft(sb, draftId, plan.why, plan.line);
+          if (!esc) { await routeToHuman(sb, draftId, `${plan.why} (the escalation line couldn't be set up, nothing was sent)`); return; }
+          await hold(draftId);
+          return;
+        }
+        if (plan?.kind === "bot_question" && repairNote == null && output.next_step !== "bot_question") {
+          retry = d.reason; // the check that stopped it; written again below
+          await routeToHuman(sb, draftId, `${d.reason} (writing it again)`);
+          return;
+        }
+        if (plan?.kind === "bot_question") await recordQuestion(plan.why);
+        await routeToHuman(sb, draftId, plan?.why ?? d.reason);
+      },
+    });
+    if (result.status === "failed" && result.draft_id && !decided) {
+      const reason = `The draft failed a check: ${result.message}`;
+      await store(result.draft_id, { decision: "human", reason });
+      if (live && repairNote == null) retry = reason;
+      else if (live) {
+        // STILL NO SENDABLE ANSWER after the retry: nothing goes to the player (no escalation line), the chat goes
+        // to a person and the question to Bot Questions.
+        const lastIn = lastInboundOf(msgs);
+        if (lastIn) await openBotQuestion(sb, { threadId, draftId: result.draft_id, basedOnMessageId: lastIn.id, now, question: `The bot couldn't write an answer it could send (${result.message})`, bestGuess: null, checked: null })
+          .catch((e: unknown) => console.error("[auto-send] bot question not recorded", e instanceof Error ? e.message.slice(0, 160) : e));
+        await routeToHuman(sb, result.draft_id, reason);
       }
     }
-  }
-  return result.status;
+    return { status: result.status, retry };
+  };
+
+  const first = await attempt(null, (any.data ?? []).length > 0);
+  if (!first.retry) return first.status;
+  const second = await attempt(first.retry, true);
+  return `retried_${second.status}`;
 }
 
 export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string, unknown>> {
@@ -395,9 +428,9 @@ export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string
 
   if (!isAutoSendLive(config)) await cancelAllHolds(sb, "Auto-send is off.");
   await sweepStuckSends(sb, now);
-  // BOT QUESTIONS before the holds, so an escalation set up here goes out in this same tick. Isolated:
+  // BOT QUESTIONS: mark the ones a person answered in the chat. Isolated:
   // before 0277 is applied the table isn't there, and that must never stop the tick.
-  out.bot_questions = await processBotQuestions(sb, now, isAutoSendLive(config)).catch((e: unknown) => {
+  out.bot_questions = await processBotQuestions(sb).catch((e: unknown) => {
     console.error("[auto-send] bot questions failed", e instanceof Error ? e.message.slice(0, 200) : e);
     return "error";
   });
@@ -491,41 +524,22 @@ async function pushBotQuestion(sb: SupabaseClient, threadId: string, question: s
   });
 }
 
-// EVERY TICK: a question a person has replied to is answered (not saved: only the tick box saves). One whose
-// escalate_at has passed with no reply gets the escalation line through the usual hold, and the chat goes
-// to Needs a person; the question can still be answered and saved afterwards.
-async function processBotQuestions(sb: SupabaseClient, now: number, live: boolean): Promise<Record<string, number>> {
+// EVERY TICK: a question a person has replied to is marked answered (not saved: only the tick box saves).
+// NO ESCALATION ON A TIMER (Ryan, 2026-12-10): the bot already answered with its best grounded reply, and the
+// question waits in Bot Questions for review however long it takes.
+async function processBotQuestions(sb: SupabaseClient): Promise<Record<string, number>> {
   const tally: Record<string, number> = {};
-  const bump = (k: string) => { tally[k] = (tally[k] ?? 0) + 1; };
-  const open = await sb.from("crm_bot_questions").select("id, thread_id, created_at, escalate_at, question, status").in("status", ["open", "escalated"]).is("answered_at", null).limit(200);
+  const open = await sb.from("crm_bot_questions").select("id, thread_id, created_at").in("status", ["open", "escalated"]).is("answered_at", null).limit(200);
   if (open.error) throw new Error(open.error.message);
-  for (const q of (open.data ?? []) as { id: string; thread_id: string; created_at: string; escalate_at: string; question: string; status: string }[]) {
+  for (const q of (open.data ?? []) as { id: string; thread_id: string; created_at: string }[]) {
     const reply = await sb.from("crm_messages").select("id, sent_by_user_id, sent_at").eq("thread_id", q.thread_id).eq("direction", "outbound")
       .not("sent_by_user_id", "is", null).gt("sent_at", q.created_at).order("sent_at", { ascending: true }).limit(1).maybeSingle();
     if (reply.error) throw new Error(reply.error.message);
-    if (reply.data) {
-      const u = await sb.from("crm_bot_questions").update({ status: "answered", answered_at: reply.data.sent_at, answered_by_user_id: reply.data.sent_by_user_id, sent_message_id: reply.data.id })
-        .eq("id", q.id).is("answered_at", null);
-      if (u.error) throw new Error(u.error.message);
-      bump("answered_in_chat");
-      continue;
-    }
-    if (q.status !== "open" || Date.parse(q.escalate_at) > now) continue;
-    // Escalate with the chat's latest draft that hasn't gone anywhere (the player may have written again).
-    const d = await sb.from("crm_ai_drafts").select("id, outcome, hold_status").eq("thread_id", q.thread_id).eq("outcome", "pending").is("hold_status", null)
-      .order("created_at", { ascending: false }).limit(1).maybeSingle();
-    if (d.error) throw new Error(d.error.message);
-    let note: string;
-    if (!live) note = "Auto-send is off, so the escalation line wasn't sent.";
-    else if (!d.data) note = "No unsent draft to carry the escalation line, so nothing was sent.";
-    else if (!(await escalateDraft(sb, d.data.id as string, `Bot question not answered in time: ${q.question}`, ESCALATION_LINE))) note = "The escalation line couldn't be set up, so nothing was sent.";
-    else {
-      const h = await sb.from("crm_ai_drafts").update({ hold_status: "holding", hold_until: new Date(now).toISOString() }).eq("id", d.data.id);
-      note = h.error ? "Another send is already waiting on this chat, so the escalation line wasn't queued." : "Escalation line sent.";
-    }
-    const u = await sb.from("crm_bot_questions").update({ status: "escalated", escalated_at: new Date(now).toISOString(), escalation_note: note }).eq("id", q.id).eq("status", "open");
+    if (!reply.data) continue;
+    const u = await sb.from("crm_bot_questions").update({ status: "answered", answered_at: reply.data.sent_at, answered_by_user_id: reply.data.sent_by_user_id, sent_message_id: reply.data.id })
+      .eq("id", q.id).is("answered_at", null);
     if (u.error) throw new Error(u.error.message);
-    bump(note === "Escalation line sent." ? "escalated" : "escalated_unsent");
+    tally.answered_in_chat = (tally.answered_in_chat ?? 0) + 1;
   }
   return tally;
 }
