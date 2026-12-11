@@ -192,13 +192,13 @@ function Row({ t, tab, active, nowMs, onSelect, selectable, anySelected, checked
       {selectable && (
         /* Hidden until the row is hovered; on every row once one is ticked; always on a touch screen. The click
            handler reads Shift for a range, so it sits on the input's click rather than its change. */
-        <label data-testid="crm-row-check" className={`flex items-center pl-[14px] -mr-2 transition-opacity ${anySelected || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"}`}>
+        <label data-testid="crm-row-check" className={`relative z-[1] flex items-center pl-[14px] pr-1 transition-opacity ${anySelected || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"}`}>
           <input type="checkbox" checked={checked} readOnly onClick={(e) => onCheck(e.shiftKey)} aria-label={`Select ${name}`} className="h-4 w-4 cursor-pointer accent-[#0e3b2c]" />
         </label>
       )}
       <button type="button" onClick={onSelect} data-testid="crm-thread-row" data-thread-id={t.id} data-unread={t.is_unread ? 1 : 0}
         data-section={att?.section ?? "answered"} data-status={t.status} title={att?.reason ?? undefined} style={{ touchAction: "manipulation" }}
-        className={`flex min-w-0 flex-1 flex-col gap-[3px] px-[18px] py-3 text-left ${active ? "" : "hover:bg-[#fafaf7]"}`}>
+        className={`flex min-w-0 flex-1 flex-col gap-[3px] ${selectable ? "pl-[10px]" : "pl-[18px]"} pr-[18px] py-3 text-left ${active ? "" : "hover:bg-[#fafaf7]"}`}>
         <span className="flex w-full items-center gap-1.5">
           {t.is_unread && <span aria-label="Unread" className="h-[7px] w-[7px] shrink-0 rounded-full bg-[#2cdb87]" />}
           <span data-testid="crm-thread-name" className={`truncate text-[14px] ${t.is_unread ? "font-bold" : "font-semibold"}`} style={{ color: owed || tab === "done" ? INK : MUTED }}>{name}</span>
