@@ -141,6 +141,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/crm/auto-close",
+      "schedule": "23 * * * *"
+    },
+    {
       "path": "/api/app/push/match-risk",
       "schedule": "*/5 * * * *"
     },

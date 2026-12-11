@@ -4,6 +4,7 @@ import "server-only"; // no-op under --conditions=react-server
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { attentionFor, isStrikeHolding, ackOnly, ACK_REASON, BOT_QUESTION_WAIT, type Attention, type AttentionDraft } from "@/lib/crmAttention";
 import { overdueAtMs } from "@/lib/awaitingReply";
+import { pendingSinceOurs } from "@/lib/crmAutoCloseModel";
 
 const STRIKE_WINDOW_MS = 14 * 86400e3;
 const CHUNK = 100;
@@ -93,16 +94,6 @@ export async function strikeHoldingThreadIds(sb: SupabaseClient, now: number): P
   return [...ids];
 }
 
-// What the player sent since our last real message (an out-of-hours auto-reply isn't one).
-function pendingSinceOurs(msgs: readonly Msg[]): Msg[] {
-  const out: Msg[] = [];
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i];
-    if (m.direction === "outbound") { if (m.is_auto_reply === true) continue; break; }
-    out.unshift(m);
-  }
-  return out;
-}
 // The first player message (not a reaction) after the last one a person on staff sent.
 function waitStartedAt(msgs: readonly Msg[]): string | null {
   let last = -1;

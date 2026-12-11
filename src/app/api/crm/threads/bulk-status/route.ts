@@ -22,6 +22,8 @@
 // Auto-reopen on new inbound still applies to bulk-closed threads
 // (webhook path is unchanged).
 
+import { randomUUID } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { authenticateCrm } from "@/lib/crmAuth";
 import { assertThreadInScope } from "@/lib/crmScope";
 
@@ -57,7 +59,7 @@ export async function POST(req: Request) {
   }
 
   const body = (await req.json().catch(() => null)) as
-    | { action?: unknown; thread_ids?: unknown }
+    | { action?: unknown; thread_ids?: unknown; source?: unknown }
     | null;
   const action = body?.action;
   if (action !== "close" && action !== "undo_close") {
@@ -132,6 +134,7 @@ export async function POST(req: Request) {
       }
     }
 
+    await logBulk(supabase, appUserId, auth.email, body?.source, "close", ids.length, closedIds);
     console.log(
       `[crm:bulk-status] closed ${closedIds.length}/${ids.length} by=${appUserId}`,
     );
@@ -157,7 +160,9 @@ export async function POST(req: Request) {
   const closeRows = await supabase
     .from("crm_thread_status_log")
     .select("id, thread_id, performed_at")
-    .in("thread_id", ids)
+    // Only the chats this undo actually reopened: a chat in the batch that was not closed any more (a
+    // player wrote and it auto-reopened) keeps its close row (2026-12-11; it used to lose it).
+    .in("thread_id", reopenedIds.length ? reopenedIds : ["00000000-0000-0000-0000-000000000000"])
     .eq("action", "close")
     .order("performed_at", { ascending: false });
   if (closeRows.error) {
@@ -190,8 +195,31 @@ export async function POST(req: Request) {
     }
   }
 
+  await logBulk(supabase, appUserId, auth.email, body?.source, "undo_close", ids.length, reopenedIds);
   console.log(
     `[crm:bulk-status] reopened ${reopenedIds.length}/${ids.length} by=${appUserId}`,
   );
   return Response.json({ reopened_ids: reopenedIds }, { status: 200 });
+}
+
+// THE CHANGE LOG ROW (Ryan, 2026-12-11: "Log bulk and auto closes in the Change Log"). One row per request,
+// naming every chat it changed; no message text, no phone numbers. Where it came from is the client's word,
+// from an allowlist, and only labels the row. Best effort: the closes already landed.
+const SOURCES: Record<string, string> = { web: "Player Chats · bulk done", app: "Staff app · bulk done", app_swipe: "Staff app · swipe done" };
+async function logBulk(sb: SupabaseClient, appUserId: string, email: string | null, rawSource: unknown, action: "close" | "undo_close", asked: number, changed: string[]) {
+  const base = (typeof rawSource === "string" && SOURCES[rawSource]) || SOURCES.web;
+  const me = await sb.from("app_users").select("full_name, email").eq("id", appUserId).maybeSingle();
+  const name = ((me.data?.full_name as string | null) ?? "").trim() || ((me.data?.email as string | null) ?? email ?? "").split("@")[0];
+  const n = changed.length, chats = `${n} ${n === 1 ? "chat" : "chats"}`;
+  const { error } = await sb.from("change_log").insert({
+    save_id: randomUUID(), actor_name: name, actor_email: (me.data?.email as string | null) ?? email, env: "production",
+    source: action === "close" ? base : `${base} · undo`,
+    match_id: null, match_name: action === "close" ? `${chats} marked done` : `${chats} reopened by Undo`,
+    method: "POST", endpoint: "/api/crm/threads/bulk-status",
+    request_body: { action, thread_ids: changed, asked },
+    outcome: n === 0 ? "notapplied" : "landed",
+    server_said: n === asked ? null : `${asked - n} of ${asked} were already ${action === "close" ? "done" : "open"}`,
+    changes: [{ key: "status", field: "Chat status", before: action === "close" ? "open" : "closed", after: action === "close" ? "closed" : "open" }],
+  });
+  if (error) console.error("[crm:bulk-status] change_log insert failed (the write landed)", error.message);
 }

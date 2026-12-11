@@ -4,8 +4,9 @@
 // wait times (Figma 20855:44), shown while Player details is open.
 //
 // Rows: name, city code, Member tag, a one-line preview, the wait coloured by urgency (over 30m
-// red, over 10m amber; src/lib/inbox2Model). No star, no avatar, no select-all on the row — the
-// star is in the conversation's ⋯ menu and bulk close is the Select mode, both kept.
+// red, over 10m amber; src/lib/inbox2Model). No star, no avatar — the star is in the conversation's ⋯ menu.
+// MULTISELECT (Ryan, 2026-12-11): a checkbox on each open row, shown on hover and on every row once one is
+// ticked; Select all for the tab as filtered; shift-click for a range; a bar with Mark done (N) and Assign.
 
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, RotateCcw, Search as SearchIcon, SlidersHorizontal, X } from "lucide-react";
@@ -16,6 +17,7 @@ import { awaitingAgeLabel, isOverdue } from "@/lib/awaitingReply";
 import { rowAttention } from "@/lib/crmAttention";
 import { WAIT_COLOR, initials, waitStartIso, waitTone, type Inbox2Tab } from "@/lib/inbox2Model";
 import type { ThreadListRow } from "@/lib/crmConversation";
+import type { Assignee } from "@/components/AssigneeChip";
 import AutoSendCountdown from "../components/AutoSendCountdown";
 import AgentScoreLine from "../components/AgentScoreLine";
 
@@ -43,7 +45,10 @@ export default function Queue2(props: {
   filters: Filters; setFilters: (f: Filters) => void;
   legacyView: string | null; onClearLegacy: () => void;
   loading: boolean; error: string | null; realtimeOk: boolean | null; onRefresh: () => void;
-  selectMode: boolean; selectedIds: Set<string>; onToggleSelected: (id: string) => void; onCloseSelected: () => void; onExitSelect: () => void;
+  selectable: boolean; selectedIds: Set<string>; allIds: string[];
+  onToggleSelected: (id: string, shift: boolean) => void; onSelectAll: (on: boolean) => void;
+  onCloseSelected: () => void; onExitSelect: () => void;
+  operators: Assignee[]; onAssignSelected: (userId: string | null) => void | Promise<void>; assignNote: string | null;
   onHoldChanged: () => void;
   empty: React.ReactNode; listNote: string | null;
   onUseOld: () => void;
@@ -134,14 +139,7 @@ export default function Queue2(props: {
             <button type="button" onClick={props.onClearLegacy} className="rounded-full border px-2 py-px text-[11px] font-semibold" style={{ borderColor: LINE }}>Clear</button>
           </div>
         )}
-        {props.selectMode && (
-          <div data-testid="queue-select-bar" className="flex items-center gap-2 rounded-[10px] bg-[#f7f7f3] px-3 py-2 text-[12px]" style={{ color: INK }}>
-            <span className="font-semibold">{props.selectedIds.size} selected</span>
-            <button type="button" onClick={props.onExitSelect} className="ml-auto font-semibold" style={{ color: MUTED }}>Cancel</button>
-            <button type="button" data-testid="queue-close-selected" disabled={props.selectedIds.size === 0} onClick={props.onCloseSelected}
-              className="rounded-[8px] px-2.5 py-1 font-semibold text-white disabled:opacity-40" style={{ background: DEEP }}>Mark done</button>
-          </div>
-        )}
+        {props.selectable && <SelectBar {...props} />}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" onPointerDown={props.freeze} onPointerUp={props.thaw} onPointerCancel={props.thaw} onPointerLeave={props.thaw}>
@@ -155,7 +153,7 @@ export default function Queue2(props: {
             </button>
             {autoOpen && auto.map((t) => (
               <Row key={t.id} t={t} tab={tab} active={t.id === selectedId} nowMs={nowMs} onSelect={() => onSelect(t.id)}
-                selectMode={props.selectMode} checked={props.selectedIds.has(t.id)} onCheck={() => props.onToggleSelected(t.id)} mine={t.assigned_to_user_id === props.appUserId}>
+                selectable={props.selectable} anySelected={props.selectedIds.size > 0} checked={props.selectedIds.has(t.id)} onCheck={(shift) => props.onToggleSelected(t.id, shift)} mine={t.assigned_to_user_id === props.appUserId}>
                 <AutoSendCountdown threadId={t.id} holdUntil={rowAttention({ ...t, awaiting: t.awaiting ?? true })?.hold_until ?? null} onDone={props.onHoldChanged} />
               </Row>
             ))}
@@ -163,7 +161,7 @@ export default function Queue2(props: {
         )}
         {rows.map((t) => (
           <Row key={t.id} t={t} tab={tab} active={t.id === selectedId} nowMs={nowMs} onSelect={() => onSelect(t.id)}
-            selectMode={props.selectMode} checked={props.selectedIds.has(t.id)} onCheck={() => props.onToggleSelected(t.id)} mine={t.assigned_to_user_id === props.appUserId} />
+            selectable={props.selectable} anySelected={props.selectedIds.size > 0} checked={props.selectedIds.has(t.id)} onCheck={(shift) => props.onToggleSelected(t.id, shift)} mine={t.assigned_to_user_id === props.appUserId} />
         ))}
         {props.empty}
         {props.listNote && <p className="px-[18px] py-3 text-[11px]" style={{ color: FAINT }}>{props.listNote}</p>}
@@ -177,9 +175,9 @@ export default function Queue2(props: {
   );
 }
 
-function Row({ t, tab, active, nowMs, onSelect, selectMode, checked, onCheck, mine, children }: {
+function Row({ t, tab, active, nowMs, onSelect, selectable, anySelected, checked, onCheck, mine, children }: {
   t: ThreadListRow; tab: Inbox2Tab; active: boolean; nowMs: number; onSelect: () => void;
-  selectMode: boolean; checked: boolean; onCheck: () => void; mine: boolean; children?: React.ReactNode;
+  selectable: boolean; anySelected: boolean; checked: boolean; onCheck: (shift: boolean) => void; mine: boolean; children?: React.ReactNode;
 }) {
   const name = fullNameOf(t);
   const owed = tab === "needs";
@@ -189,11 +187,13 @@ function Row({ t, tab, active, nowMs, onSelect, selectMode, checked, onCheck, mi
   const ours = t.last_message_direction === "outbound";
   const preview = t.last_message_preview ?? "";
   return (
-    <div style={active ? { background: "#f0faf5", boxShadow: "inset 3px 0 0 #2cdb87" } : undefined}>
+    <div className="group" style={active ? { background: "#f0faf5", boxShadow: "inset 3px 0 0 #2cdb87" } : checked ? { background: "#f4f8f6" } : undefined}>
     <div className="flex items-stretch">
-      {selectMode && (
-        <label className="flex items-center pl-[14px]">
-          <input type="checkbox" checked={checked} onChange={onCheck} aria-label={`Select ${name}`} className="h-4 w-4 accent-[#0e3b2c]" />
+      {selectable && (
+        /* Hidden until the row is hovered; on every row once one is ticked; always on a touch screen. The click
+           handler reads Shift for a range, so it sits on the input's click rather than its change. */
+        <label data-testid="crm-row-check" className={`flex items-center pl-[14px] -mr-2 transition-opacity ${anySelected || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"}`}>
+          <input type="checkbox" checked={checked} readOnly onClick={(e) => onCheck(e.shiftKey)} aria-label={`Select ${name}`} className="h-4 w-4 cursor-pointer accent-[#0e3b2c]" />
         </label>
       )}
       <button type="button" onClick={onSelect} data-testid="crm-thread-row" data-thread-id={t.id} data-unread={t.is_unread ? 1 : 0}
@@ -205,6 +205,7 @@ function Row({ t, tab, active, nowMs, onSelect, selectMode, checked, onCheck, mi
           <span className="shrink-0 text-[12px]" style={{ color: FAINT }}>{cityCodeOf(t)}</span>
           {t.player?.is_member && <span className="shrink-0 rounded-full bg-[#e7f1fb] px-1.5 py-px text-[10px] font-semibold text-[#264da6]">Member</span>}
           {mine && <span className="shrink-0 text-[11px] font-semibold" style={{ color: MUTED }}>· You</span>}
+          {tab === "done" && t.auto_closed && <span data-testid="crm-auto-closed" title="Closed by itself: quiet 48 hours with nothing owed" className="shrink-0 rounded-full bg-[#f3f3ef] px-1.5 py-px text-[10px] font-semibold" style={{ color: MUTED }}>Auto-closed</span>}
           <span className="flex-1" />
           {owed && att?.section === "human" && isOverdue(since, nowMs) && <span data-testid="crm-overdue" className="shrink-0 rounded-full bg-[#fbe4df] px-1.5 py-px text-[10px] font-bold text-[#a82a18]">Overdue</span>}
           <span data-testid="crm-thread-wait" data-tone={tone} className="shrink-0 text-[12px] font-semibold" style={{ color: owed ? WAIT_COLOR[tone] : "#9aa39f" }}>
@@ -218,6 +219,47 @@ function Row({ t, tab, active, nowMs, onSelect, selectMode, checked, onCheck, mi
       </button>
     </div>
     {children && <div className="-mt-1 px-[18px] pb-3">{children}</div>}
+    </div>
+  );
+}
+
+/** Select all for the tab as filtered, and once anything is ticked the bar: Mark done (N), Assign, Clear. */
+function SelectBar(props: {
+  selectedIds: Set<string>; allIds: string[]; onSelectAll: (on: boolean) => void; onCloseSelected: () => void; onExitSelect: () => void;
+  operators: Assignee[]; onAssignSelected: (userId: string | null) => void | Promise<void>; assignNote: string | null;
+}) {
+  const n = props.selectedIds.size;
+  const all = props.allIds.length > 0 && props.allIds.every((id) => props.selectedIds.has(id));
+  const [assignOpen, setAssignOpen] = useState(false);
+  if (props.allIds.length === 0 && n === 0) return null;
+  const selectAll = (
+    <label className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: MUTED }}>
+      <input type="checkbox" data-testid="queue-select-all" checked={all} onChange={() => props.onSelectAll(!all)} className="h-4 w-4 accent-[#0e3b2c]" />
+      Select all{props.allIds.length ? ` ${props.allIds.length}` : ""}
+    </label>
+  );
+  if (n === 0) return <div className="-mt-1 flex items-center">{selectAll}</div>;
+  return (
+    <div data-testid="queue-select-bar" className="relative flex flex-wrap items-center gap-2 rounded-[10px] bg-[#f7f7f3] px-3 py-2 text-[12px]" style={{ color: INK }}>
+      {selectAll}
+      <span className="font-semibold" data-testid="queue-selected-count">{n} selected</span>
+      <span className="flex-1" />
+      <button type="button" onClick={props.onExitSelect} className="font-semibold" style={{ color: MUTED }}>Clear</button>
+      <button type="button" data-testid="queue-assign-selected" onClick={() => setAssignOpen((o) => !o)}
+        className="rounded-[8px] border bg-white px-2.5 py-1 font-semibold" style={{ borderColor: LINE, color: INK }}>Assign</button>
+      <button type="button" data-testid="queue-close-selected" onClick={props.onCloseSelected}
+        className="rounded-[8px] px-2.5 py-1 font-semibold text-white" style={{ background: DEEP }}>Mark done ({n})</button>
+      {props.assignNote && <div className="w-full text-[11px] font-semibold" style={{ color: MUTED }} data-testid="queue-assign-note">{props.assignNote}</div>}
+      {assignOpen && (
+        <div data-testid="queue-assign-menu" className="absolute right-0 top-full z-30 mt-1 max-h-[320px] w-[220px] overflow-y-auto rounded-[10px] border bg-white py-1 shadow-[0_12px_32px_rgba(9,30,20,.16)]" style={{ borderColor: LINE }}>
+          {props.operators.map((o) => (
+            <button key={o.id} type="button" onClick={() => { setAssignOpen(false); void props.onAssignSelected(o.id); }}
+              className="block w-full truncate px-3 py-1.5 text-left text-[13px] hover:bg-[#f3f3ef]" style={{ color: INK }}>{o.full_name?.trim() || o.email}</button>
+          ))}
+          <button type="button" onClick={() => { setAssignOpen(false); void props.onAssignSelected(null); }}
+            className="block w-full border-t px-3 py-1.5 text-left text-[13px] hover:bg-[#f3f3ef]" style={{ borderColor: LINE, color: MUTED }}>Unassign</button>
+        </div>
+      )}
     </div>
   );
 }

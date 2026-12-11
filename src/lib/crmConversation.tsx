@@ -59,6 +59,8 @@ export type ThreadListRow = {
   status: "open" | "closed";
   closed_at: string | null;
   closed_by_user_id: string | null;
+  /** Closed by the hourly auto-close, not a person (2026-12-11). Sent by the list route. */
+  auto_closed?: boolean;
   no_reply_needed_at: string | null;
   is_unread: boolean;
   is_follow_up: boolean;

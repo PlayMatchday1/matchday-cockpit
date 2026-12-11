@@ -28,6 +28,7 @@
 import { authenticateCrm } from "@/lib/crmAuth";
 import { crmScopeCity, scopeThreads } from "@/lib/crmScope";
 import { isAwaitingReply, waitingSinceMs } from "@/lib/awaitingReply";
+import { AUTO_CLOSE_REASON } from "@/lib/crmAutoCloseModel";
 import { loadAttention, type LoadedAttention } from "@/lib/crmAttentionLoad";
 import { reviewMasked } from "@/lib/reviewAccount";
 
@@ -451,8 +452,28 @@ async function getRoute(req: Request) {
     }
   }
 
+  // AUTO-CLOSED (2026-12-11): a closed chat nobody closed by hand, whose latest close row says auto-closed.
+  // The Done tab tags it. Isolated: a failed read leaves the rows untagged.
+  const autoClosed = new Set<string>();
+  const unattributed = threads.filter((t) => t.status === "closed" && !t.closed_by_user_id).map((t) => t.id);
+  if (unattributed.length > 0) {
+    const ac = await supabase.from("crm_thread_status_log").select("thread_id, reason, performed_at").in("thread_id", unattributed)
+      .eq("action", "close").order("performed_at", { ascending: false });
+    if (ac.error) console.error("[crm:threads.list] auto-close lookup error", ac.error);
+    else {
+      const seen = new Set<string>();
+      for (const r of ac.data ?? []) {
+        const id = r.thread_id as string;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (r.reason === AUTO_CLOSE_REASON) autoClosed.add(id);
+      }
+    }
+  }
+
   const out = threads.map((t) => ({
     ...t,
+    auto_closed: autoClosed.has(t.id),
     player: t.player_id != null ? playersById.get(t.player_id) ?? null : null,
     assignee:
       t.assigned_to_user_id != null

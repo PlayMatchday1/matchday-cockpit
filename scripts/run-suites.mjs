@@ -522,6 +522,7 @@ const NODE_SUITES = [
   "scripts/manager-pay-added-test.ts",
   "scripts/month-and-copy-test.ts",
   "scripts/week-buckets-test.ts",
+  "scripts/crm-auto-close-test.ts",
 ];
 const ALL_E2E = readdirSync("scripts/e2e").filter((f) => /^verify-.*\.mjs$/.test(f)).sort().map((f) => `scripts/e2e/${f}`);
 // --e2e runs EVERY browser suite. Nothing is excluded, because nothing is mandatory.

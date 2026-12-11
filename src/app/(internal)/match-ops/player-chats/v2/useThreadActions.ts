@@ -66,15 +66,16 @@ export function useThreadActions() {
     } catch (err) { console.error("[crm2] no-reply toggle failed", err); patch(prevValue); }
   }, [threads, setThreads, setDetail, loadThreads]);
 
-  // Undo toast after a close (single or bulk), five seconds, the latest batch only.
+  // Undo toast after a close, the latest batch only: five seconds for one chat, ten for a bulk Mark done
+  // (Ryan, 2026-12-11).
   const [closeToast, setCloseToast] = useState<{ threadIds: string[] } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  const showCloseToast = useCallback((ids: string[]) => {
+  const showCloseToast = useCallback((ids: string[], ms = 5000) => {
     if (ids.length === 0) return;
     if (timer.current) clearTimeout(timer.current);
     setCloseToast({ threadIds: ids });
-    timer.current = setTimeout(() => setCloseToast(null), 5000);
+    timer.current = setTimeout(() => setCloseToast(null), ms);
   }, []);
 
   const onSetStatus = useCallback(async (threadId: string, action: "close" | "reopen") => {
@@ -98,10 +99,11 @@ export function useThreadActions() {
     const headers = await bearerHeaders();
     if (!headers) { void loadThreads(); return; }
     try {
-      const res = await fetch(`/api/crm/threads/bulk-status`, { method: "POST", headers, body: JSON.stringify({ action: "close", thread_ids: ids }) });
+      // No per-chat warning on a bulk Mark done (Ryan, 2026-12-11): the one Undo toast is the safety.
+      const res = await fetch(`/api/crm/threads/bulk-status`, { method: "POST", headers, body: JSON.stringify({ action: "close", thread_ids: ids, source: "web" }) });
       if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || `HTTP ${res.status}`); }
       const j = (await res.json()) as { closed_ids?: string[] };
-      showCloseToast(j.closed_ids?.length ? j.closed_ids : ids);
+      showCloseToast(j.closed_ids?.length ? j.closed_ids : ids, 10_000);
     } catch (err) { console.error("[crm2] bulk close failed", err); }
     finally { void loadThreads(); }
   }, [setThreads, loadThreads, showCloseToast]);
@@ -116,11 +118,26 @@ export function useThreadActions() {
     const headers = await bearerHeaders();
     if (!headers) { void loadThreads(); return; }
     try {
-      const res = await fetch(`/api/crm/threads/bulk-status`, { method: "POST", headers, body: JSON.stringify({ action: "undo_close", thread_ids: ids }) });
+      const res = await fetch(`/api/crm/threads/bulk-status`, { method: "POST", headers, body: JSON.stringify({ action: "undo_close", thread_ids: ids, source: "web" }) });
       if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || `HTTP ${res.status}`); }
     } catch (err) { console.error("[crm2] undo close failed", err); }
     finally { void loadThreads(); }
   }, [setThreads, setDetail, loadThreads]);
 
-  return { onAssign, onToggleFollowUp, onSetNoReply, onSetStatus, onBulkClose, onUndoClose, closeToast, dismissToast: () => setCloseToast(null) };
+  // BULK ASSIGN: the per-chat assign route, once per chat, one at a time. That route also stops a pending
+  // bot reply when a person takes the chat, which a bulk path would otherwise have to copy. A failure on
+  // one chat is reported and the rest carry on; nothing is retried. Returns how many landed.
+  const onBulkAssign = useCallback(async (ids: string[], userId: string | null): Promise<{ ok: number; failed: number }> => {
+    const headers = await bearerHeaders();
+    if (!headers || ids.length === 0) return { ok: 0, failed: ids.length };
+    let ok = 0, failed = 0;
+    for (const id of ids) {
+      const res = await fetch(`/api/crm/threads/${id}/assign`, { method: "PATCH", headers, body: JSON.stringify({ user_id: userId }) }).catch(() => null);
+      if (res?.ok) ok++; else failed++;
+    }
+    void loadThreads();
+    return { ok, failed };
+  }, [loadThreads]);
+
+  return { onAssign, onBulkAssign, onToggleFollowUp, onSetNoReply, onSetStatus, onBulkClose, onUndoClose, closeToast, dismissToast: () => setCloseToast(null) };
 }

@@ -39,6 +39,7 @@ const SYSTEM_ACTORS: [RegExp, string][] = [
   // as it always was, so its history stays one identity; shown under this name.
   [/^auto-send(@clubhouse\.system)?$/i, "Support agent"],
   [/^system \(out-of-hours auto-reply\)$/i, "Out-of-hours auto-reply"],
+  [/^auto-close$/i, "Auto-close"],
   [/^Field backfill\b/i, "Field backfill"],
   [/^Claude \(seeded by script/i, "Script"],
 ];
@@ -96,6 +97,8 @@ const SOURCE_LABELS: [RegExp, string][] = [
   [/^Player Chats · draft action$/, "Player Chats · suggested reply"],
   [/^(crm-auto-send|crm-human-push|Player Chats · auto-send)$/, "Auto-send"],
   [/^Staff app( · |$)/, "Staff app"],
+  [/^crm-auto-close$/, "Auto-close"],
+  [/^Player Chats · bulk done/, "Player Chats"],
   [/^(User admin|Admin · User access|City manager|Match managers)/, "User admin"],
   [/^Promo Codes$/, "Promo Codes"],
   [/^offers:/, "Offers"],

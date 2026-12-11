@@ -216,10 +216,31 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
   const needsCount = view === "closed" ? lastNeeds.current : openNeeds;
   const waitN = waitingCount(counts);
 
-  // Select mode (bulk Mark done), from the ⋯ menu; open threads only.
-  const [selectMode, setSelectMode] = useState(false);
+  // MULTISELECT (Ryan, 2026-12-11): a checkbox on each row of Needs you and Waiting, Select all for the
+  // tab as filtered, shift-click for a range, and a bar with Mark done (N) and Assign. Open chats only.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  useEffect(() => { if (tab === "done") { setSelectMode(false); setSelectedIds(new Set()); } }, [tab]);
+  const anchor = useRef<string | null>(null);
+  useEffect(() => { setSelectedIds(new Set()); anchor.current = null; }, [tab]);
+  // The order a range follows: the rows as drawn (auto-sending ones first when that group is open).
+  const orderIds = useMemo(() => [...groups.auto, ...groups.rows].map((t) => t.id), [groups]);
+  // Select all takes the tab's rows as filtered; the auto-sending group (a bot reply on its way) is left to a tick.
+  const allIds = useMemo(() => groups.rows.map((t) => t.id), [groups]);
+  // A chat that leaves the list (closed, filtered out) leaves the selection.
+  useEffect(() => {
+    setSelectedIds((p) => { if (p.size === 0) return p; const keep = new Set(orderIds); const n = new Set([...p].filter((id) => keep.has(id))); return n.size === p.size ? p : n; });
+  }, [orderIds]);
+  const toggleSelected = useCallback((id: string, shift: boolean) => {
+    setSelectedIds((p) => {
+      const n = new Set(p);
+      const on = !p.has(id);
+      const a = anchor.current, i = orderIds.indexOf(id), j = a ? orderIds.indexOf(a) : -1;
+      if (shift && i >= 0 && j >= 0) for (const x of orderIds.slice(Math.min(i, j), Math.max(i, j) + 1)) { if (on) n.add(x); else n.delete(x); }
+      else if (on) n.add(id); else n.delete(id);
+      return n;
+    });
+    anchor.current = id;
+  }, [orderIds]);
+  const [assignNote, setAssignNote] = useState<string | null>(null);
 
   // ── the conversation ──
   const selectedThread = threads.find((t) => t.id === selectedId) ?? detail?.thread ?? null;
@@ -322,7 +343,6 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
       : { key: "no-reply", label: "Done · no reply needed", onClick: () => void actions.onSetNoReply(selectedId, "dismiss"), disabled: !isAwaitingReply(selectedThread), title: isAwaitingReply(selectedThread) ? undefined : "Nothing is owed on this thread" }] : []),
     ...(canManageStatus && selectedThread.status === "open" ? [{ key: "handback", label: "Hand back to the bot", title: "The bot answers this player again until a person replies here", onClick: () => void handBack(selectedId) }] : []),
     { key: "dock", label: dockedThreadId === selectedId ? "Docked: follows you across Match Ops" : "Dock this chat", onClick: () => dockThread(selectedId), disabled: dockedThreadId === selectedId },
-    ...(canManageStatus && tab !== "done" ? [{ key: "select", label: selectMode ? "Leave Select mode" : "Select conversations", onClick: () => { setSelectMode((s) => !s); setSelectedIds(new Set()); } }] : []),
     { key: "stats", label: "Chat stats", onClick: () => setStatsOpen(true) },
     ...(appUser?.is_admin === true ? [{ key: "autosend", label: "Auto-send settings", onClick: () => setAutoSendOpen(true) }] : []),
     { key: "city", node: (
@@ -374,10 +394,20 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
             nowMs={nowMs} appUserId={appUserId} filters={filters} setFilters={setFilters}
             legacyView={legacyView} onClearLegacy={() => go({ view: null })}
             loading={threadsLoading} error={threadsError} realtimeOk={realtimeOk} onRefresh={() => void loadThreads()}
-            selectMode={selectMode} selectedIds={selectedIds}
-            onToggleSelected={(id) => setSelectedIds((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
-            onCloseSelected={() => { void actions.onBulkClose([...selectedIds]); setSelectedIds(new Set()); setSelectMode(false); }}
-            onExitSelect={() => { setSelectMode(false); setSelectedIds(new Set()); }}
+            selectable={canManageStatus && tab !== "done"} selectedIds={selectedIds} allIds={allIds}
+            onToggleSelected={toggleSelected}
+            onSelectAll={(on) => { setSelectedIds(on ? new Set(allIds) : new Set()); anchor.current = null; }}
+            onCloseSelected={() => { void actions.onBulkClose([...selectedIds]); setSelectedIds(new Set()); anchor.current = null; }}
+            onExitSelect={() => { setSelectedIds(new Set()); anchor.current = null; setAssignNote(null); }}
+            operators={operators}
+            onAssignSelected={async (userId) => {
+              const ids = [...selectedIds];
+              setAssignNote(`Assigning ${ids.length}…`);
+              const r = await actions.onBulkAssign(ids, userId);
+              setAssignNote(r.failed ? `${r.ok} assigned, ${r.failed} could not be assigned` : null);
+              if (!r.failed) { setSelectedIds(new Set()); anchor.current = null; }
+            }}
+            assignNote={assignNote}
             onHoldChanged={() => void loadThreads()} empty={empty} listNote={listNote} onUseOld={onUseOld}
             freeze={() => setFrozen((p) => p ?? live)} thaw={() => setFrozen(null)} />
         )}
