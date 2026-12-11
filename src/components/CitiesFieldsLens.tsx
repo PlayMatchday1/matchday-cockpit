@@ -303,6 +303,7 @@ export default function CitiesFieldsLens() {
       setMeId(b.me);
       setCanEditFields(b.canEditFields);
       setScopeCity(b.scopeCity);
+      setBoardScope(b.scopeCity ? "scoped" : "unscoped");
       setRows(derived);
       setNowMs(now);
     } catch (e) {
@@ -341,7 +342,12 @@ export default function CitiesFieldsLens() {
    * never drawn. The Add venue form's choices come from MatchDay's GET /cities via /api/city-directory;
    * if that read fails the form offers the cities already grouped below. */
   const [dirCities, setDirCities] = useState<string[] | null>(null);
+  /* ONLY FOR AN UNCONFINED BOARD (2026-12-10). A city-confined board (a city manager) offers its own
+   * city's groups (formCities below) and never uses the directory, whose route is not on the
+   * confined list: asking it only drew a 403. So it is asked once the board has said it is unscoped. */
+  const [boardScope, setBoardScope] = useState<"unknown" | "scoped" | "unscoped">("unknown");
   useEffect(() => {
+    if (boardScope !== "unscoped") return;
     let live = true;
     void (async () => {
       const { data: sess } = await supabase.auth.getSession();
@@ -354,7 +360,7 @@ export default function CitiesFieldsLens() {
       setDirCities(venueFormCities(j.cities));
     })();
     return () => { live = false; };
-  }, []);
+  }, [boardScope]);
   const cityGroups = useMemo(() => orderedCityGroups(rows.map((r) => r.venue.city)), [rows]);
   // A city-confined account adds and moves fields only within its own city, so it is offered the cities on its board.
   const formCities = scopeCity ? cityGroups : dirCities && dirCities.length ? dirCities : cityGroups;

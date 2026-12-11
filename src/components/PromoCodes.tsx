@@ -291,11 +291,12 @@ export default function PromoCodes() {
     // "just created" rows stay pinned at the top, which is also where the sort would put them.
     return {
       liveRows: [...justCreated, ...(sortDir === "desc" ? live.rows : [...live.rows].reverse()).slice(0, windowN.live)],
-      liveTotal: live.total + justCreated.length,
+      // A city manager's list is scoped on the server (promoCityScope.ts): count what is listed, not the estate's total.
+      liveTotal: (scopeNote ? live.rows.length : live.total) + justCreated.length,
       pastRows: (sortDir === "desc" ? past.rows : [...past.rows].reverse()).slice(0, windowN.past),
-      pastTotal: past.total, searchTotal: 0, notFound: false,
+      pastTotal: scopeNote ? past.rows.length : past.total, searchTotal: 0, notFound: false,
     };
-  }, [mode, idResult, search, live, past, justCreated, nowIso, windowN, sortDir]);
+  }, [mode, idResult, search, live, past, justCreated, nowIso, windowN, sortDir, scopeNote]);
 
   // Overlay locally-saved edits. The list endpoint has no ORDER BY and 6,260 rows, so refetching
   // to see one changed field is both slow and unreliable; the row the operator just saved shows
