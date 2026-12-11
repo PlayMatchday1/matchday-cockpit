@@ -15,6 +15,11 @@
 // flipped and the chip showing a derived unsynced state. See src/lib/veoNameSync.ts.
 import { localModeRefusal } from "@/lib/localMode";
 import { authenticateCrm } from "@/lib/crmAuth";
+import { assertMatchInScope } from "@/lib/matchOpsAuth";
+
+/* CITY MANAGERS (2026-12-10): a city manager reaches this route (cityManagerMatchAccess.ts) for
+ * Master Schedule's camera chip, so the match must be in their city: assertMatchInScope, as on
+ * every route that acts on a match id. Unconfined accounts skip it. */
 
 export const runtime = "nodejs";
 
@@ -24,6 +29,7 @@ export async function GET(req: Request) {
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const matchApiId = Number(new URL(req.url).searchParams.get("matchApiId"));
   if (!Number.isInteger(matchApiId) || matchApiId <= 0) return Response.json({ error: "matchApiId required" }, { status: 400 });
+  { const scope = await assertMatchInScope(auth.supabase, auth.confinedCity, matchApiId); if (!scope.ok) return Response.json({ error: scope.error }, { status: scope.status }); }
   const { data, error } = await auth.supabase
     .from("veo_intent").select("enabled").eq("match_api_id", matchApiId).maybeSingle();
   if (error) return Response.json({ error: error.message }, { status: 500 });
@@ -38,6 +44,7 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { matchApiId?: unknown; enabled?: unknown };
   const matchApiId = Number(body.matchApiId);
   if (!Number.isInteger(matchApiId) || matchApiId <= 0) return Response.json({ error: "matchApiId required" }, { status: 400 });
+  { const scope = await assertMatchInScope(auth.supabase, auth.confinedCity, matchApiId); if (!scope.ok) return Response.json({ error: scope.error }, { status: scope.status }); }
   const enabled = body.enabled === true;
   const { error } = await auth.supabase
     .from("veo_intent")

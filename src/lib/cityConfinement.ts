@@ -398,7 +398,12 @@ export function assertConfinedRoute(
   // A city manager the server marked for a desktop match-management route (cityManagerMatchAccess.ts).
   // Lapsed Spots, Slate Review notes and Match Promotion are on that list and not on the confined
   // six's: each of those routes scopes itself to the session's city.
-  if (isCmMatchMarked(row as Record<string, unknown>) && isCityManagerMatchRoute(pathname)) return { ok: true };
+  /* AND NOW ANY CITY MANAGER WITH A RESOLVABLE CITY, marked or not (Ryan, 2026-12-10: ops are open to
+   * city managers by default). An unresolvable city gets nothing here: the route would otherwise run
+   * with no scope to push into its query. */
+  const r = row as Record<string, unknown>;
+  const cm = isCmMatchMarked(r) || (r.is_city_manager === true && r.is_admin !== true);
+  if (cm && confinedCity(row) !== null && isCityManagerMatchRoute(pathname)) return { ok: true };
   return { ok: false, status: 403, error: CONFINED_ERROR };
 }
 

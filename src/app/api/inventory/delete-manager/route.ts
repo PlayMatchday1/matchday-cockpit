@@ -8,6 +8,7 @@
 // fetches the candidate rows and deletes the matched ids by id.
 
 import { authenticateCapability } from "@/lib/capabilityAuth";
+import { cityToAbbr } from "@/lib/cityMap";
 import { rowsForManager } from "@/lib/inventory";
 
 export const runtime = "nodejs";
@@ -27,6 +28,12 @@ export async function POST(req: Request) {
       { error: "name and city are required." },
       { status: 400 },
     );
+  }
+
+  // THE CITY BOUNDARY (2026-12-10): a city-confined account (a city manager included) removes only its own city's manager.
+  const confined = !!auth.row.city_identifier && String(auth.row.city_identifier).trim() !== "";
+  if (confined && (!auth.confinedCity || cityToAbbr(city) !== auth.confinedCity)) {
+    return Response.json({ error: "That manager is not in your city." }, { status: 403 });
   }
 
   // Fetch id/name/city and match on the normalized manager key.

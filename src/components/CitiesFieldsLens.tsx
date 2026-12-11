@@ -5,39 +5,37 @@
 // goes wrong, and is it filling to its own minimum. Rebuilt against the mockup
 // docs/mockups/fields-v1_2.html.
 //
-// One query set for the whole page, no per-row queries: fin_venues (the CANONICAL
-// record), city_managers, fin_venue_fields (the join to mdapi), and the match
-// ledger (mdapi_matches + valid participation) for the trailing window. Every
-// number is derived once via src/lib/fieldsOps.ts — the same module the
-// reconciliation script checks against. A match "happened" iff is_cancelled=false
-// (NEVER auto_canceled, a policy flag). Attendance counts valid play only
+// ONE READ FOR THE WHOLE PAGE, ON THE SERVER (/api/field-ops/board, 2026-12-10): fin_venues (the
+// CANONICAL record, no money columns), city_managers, fin_venue_fields (the join to mdapi), the match
+// ledger (mdapi_matches + valid participation) for the trailing window, the No document marks, the
+// reservation ends and the owners. A city-confined account (a city manager included, Ryan 2026-12-10)
+// gets only its own city's fields, decided there. Every number is derived once via
+// src/lib/fieldsOps.ts, the same module the reconciliation script checks against. A match "happened"
+// iff is_cancelled=false (NEVER auto_canceled, a policy flag). Attendance counts valid play only
 // (non-fake, non-cancelled, user_type=PLAYER). No money renders on this page.
 //
-// Add contact / Add link / edit / remove all go through the EXISTING fin_venues
-// edit path (buildFieldPayload / resolveDeleteAction, admin-gated by RLS). No new
-// mutation endpoints, no new permissions.
+// EVERY CHANGE GOES THROUGH /api/field-ops/write: owner, No document, the reservation end, the field
+// record, Add field and Remove. It scopes to the caller's city, sends only what changed, reads it
+// back and writes the Change Log. The record, add, remove and the end date take an admin or a city
+// manager (fieldOpsWriteRules.ts); owner and No document take anyone this page admits.
 //
-// SCHEDULE FILES (0281, 2026-12-09) are the exception: an attached schedule goes through
-// /api/field-ops/schedule-files (useScheduleFiles), behind the same Match Ops gate as this page.
+// SCHEDULE FILES (0281, 2026-12-09) go through /api/field-ops/schedule-files (useScheduleFiles),
+// behind the same gate as this page.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useScheduleMarks, type ScheduleMark } from "@/lib/useScheduleMarks";
-import { useScheduleEnds, type ScheduleEnd } from "@/lib/useScheduleEnds";
 import { useScheduleFiles } from "@/lib/useScheduleFiles";
 import { SCHEDULE_ACCEPT, uploadedOn, sizeLabel, type ScheduleFile } from "@/lib/scheduleFiles";
-import { Pencil, Trash2, Plus, X } from "lucide-react";
+import { Pencil, Trash2, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { useAuth } from "@/lib/useAuth";
-import { logChange } from "@/lib/financeAudit";
 import { errorText } from "@/lib/errorText";
 import { CITIES } from "@/lib/types";
 import { orderedCityGroups, venueFormCities } from "@/lib/fieldOpsCities";
 import { normalizeCityName } from "@/lib/cityNormalization";
+import { matchesOwnerFilter, type OwnerFilter, type StaffOption } from "@/lib/fieldOwners";
 import {
   cityManagerFor,
   cityManagerPhoneFor,
   buildFieldPayload,
-  resolveDeleteAction,
   contactLink,
   formatPhoneDisplay,
   formatE164UsPretty,
@@ -54,8 +52,8 @@ import {
   buildWeeks,
   deriveField,
   computeTiles,
-  leadFlag,
   withScheduleFlag,
+  withOwnerFlag,
   inView,
   FLAG_NOUN,
   type Venue,
@@ -63,6 +61,41 @@ import {
   type FieldRow,
   type Flag,
 } from "@/lib/fieldsOps";
+
+/* WHO MARKED A SCHEDULE "No document", WHEN A RESERVATION ENDS, AND WHO OWNS A FIELD. All three
+ * arrive with the board read. */
+type ScheduleMark = { byId: string; by: string; on: string };
+type ScheduleEnd = { endDate: string | null; indefinite: boolean; by: string | null; on: string | null };
+type Owner = { ownerId: string; by: string | null; on: string };
+
+/* THE BOARD (/api/field-ops/board, 2026-12-10). One server read, scoped there to a confined account's
+ * city (a city manager included), with no money columns. The browser no longer reads fin_venues,
+ * fin_venue_fields, city_managers or the match mirror itself, and writes nothing to them directly. */
+type Board = {
+  me: string; scopeCity: string | null; canEditFields: boolean; nowMs: number;
+  venues: RawVenue[]; roster: { city: string; manager_name: string; manager_phone: string | null }[];
+  links: { fin_venue_id: number; mdapi_field_id: number; field_title_at_link: string | null }[];
+  matches: { api_id: number; field_id: number; start_date_utc: string | null; start_date: string | null; field_address: string | null; is_cancelled: boolean; count: number }[];
+  endsEnabled: boolean; ends: ({ venueId: number } & ScheduleEnd)[];
+  marksEnabled: boolean; marks: ({ venueId: number } & ScheduleMark)[];
+  ownersEnabled: boolean; owners: ({ venueId: number } & Owner)[];
+  staff: StaffOption[];
+};
+
+async function bearer(): Promise<string> {
+  const { data } = await supabase.auth.getSession();
+  const t = data.session?.access_token;
+  if (!t) throw new Error("Your session has ended. Sign in again.");
+  return t;
+}
+
+/** Every Field Ops change goes through /api/field-ops/write. Resolves to the route's answer; throws its sentence. */
+async function writeFieldOps(body: Record<string, unknown>): Promise<{ outcome: string; logged?: boolean }> {
+  const r = await fetch("/api/field-ops/write", { method: "POST", headers: { "content-type": "application/json", Authorization: `Bearer ${await bearer()}` }, body: JSON.stringify(body) });
+  const j = (await r.json().catch(() => null)) as { outcome?: string; error?: string; logged?: boolean } | null;
+  if (!r.ok || (j?.outcome && j.outcome !== "landed" && j.outcome !== "notapplied")) throw new Error(j?.error ?? `HTTP ${r.status}`);
+  return { outcome: j?.outcome ?? "unknown", logged: j?.logged };
+}
 
 const C = {
   forest: "#0d3b2e", forestDeep: "#072a20", accent: "#35c77f", mint: "#e0f2e7",
@@ -149,7 +182,6 @@ type RawVenue = {
 const VENUE_COLS = "id, venue_name, city, contact_name, contact_number, min_players, max_players, schedule_url, neighborhood";
 
 export default function CitiesFieldsLens() {
-  const { appUser } = useAuth();
   const [baseRows, setRows] = useState<FieldRow[]>([]);
   const [roster, setRoster] = useState<CityManagerRoster>(new Map());
   const [rawById, setRawById] = useState<Map<number, RawVenue>>(new Map());
@@ -160,22 +192,38 @@ export default function CitiesFieldsLens() {
   const [search, setSearch] = useState("");
   const [cityFilter, setCityFilter] = useState("all");
   const [view, setView] = useState("all");
+  const [ownerFilter, setOwnerFilter] = useState<OwnerFilter>("all");
 
   const [modal, setModal] = useState<ModalState>(null);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<RawVenue | null>(null);
-  const { marks: scheduleMarks, enabled: marksEnabled, loading: marksLoading, setNoDocument } = useScheduleMarks();
-  const { ends: scheduleEnds, enabled: endsEnabled, setEnds } = useScheduleEnds();
+  const [scheduleMarks, setMarks] = useState<Map<number, ScheduleMark>>(new Map());
+  const [marksEnabled, setMarksEnabled] = useState(false);
+  const [scheduleEnds, setEndsMap] = useState<Map<number, ScheduleEnd>>(new Map());
+  const [endsEnabled, setEndsEnabled] = useState(false);
+  const [owners, setOwners] = useState<Map<number, Owner>>(new Map());
+  const [ownersEnabled, setOwnersEnabled] = useState(false);
+  const [staff, setStaff] = useState<StaffOption[]>([]);
+  const [meId, setMeId] = useState<string | null>(null);
+  const [canEditFields, setCanEditFields] = useState(false);
+  const [scopeCity, setScopeCity] = useState<string | null>(null);
+  const [coveredBy, setCoveredBy] = useState<Map<number, { fieldId: number; title: string | null }[]>>(new Map());
   const [editingEnds, setEditingEnds] = useState<number | null>(null); // only one row edits at a time
+  const [editingOwner, setEditingOwner] = useState<number | null>(null);
   /* SCHEDULE FILES (0281, Ryan 2026-12-09): an attached file in the private field-schedules bucket.
      A file wins over a link, a link over a "No document" mark. One upload at a time per field. */
   const schedFiles = useScheduleFiles();
-  // The No schedule flag joins Needs a look only once the files AND the marks have both answered.
-  const schedKnown = schedFiles.loaded && schedFiles.enabled && !marksLoading;
-  const rows = useMemo(() => schedKnown
-    ? baseRows.map((r) => withScheduleFlag(r, (schedFiles.byVenue.get(r.venue.id)?.length ?? 0) > 0, scheduleMarks.has(r.venue.id)))
-    : baseRows, [baseRows, schedKnown, schedFiles.byVenue, scheduleMarks]);
+  // The No schedule flag joins Needs a look only once the files have answered (the marks come with the board).
+  const schedKnown = schedFiles.loaded && schedFiles.enabled && !loading;
+  const rows = useMemo(() => {
+    let out = schedKnown
+      ? baseRows.map((r) => withScheduleFlag(r, (schedFiles.byVenue.get(r.venue.id)?.length ?? 0) > 0, scheduleMarks.has(r.venue.id)))
+      : baseRows;
+    // NO OWNER joins Needs a look once the owners have loaded (they arrive with the board, so always together).
+    if (ownersEnabled) out = out.map((r) => withOwnerFlag(r, owners.has(r.venue.id)));
+    return out;
+  }, [baseRows, schedKnown, schedFiles.byVenue, scheduleMarks, ownersEnabled, owners]);
   const [uploading, setUploading] = useState<Set<number>>(new Set());
   const [schedMsg, setSchedMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [historyFor, setHistoryFor] = useState<number | null>(null);
@@ -198,79 +246,30 @@ export default function CitiesFieldsLens() {
     setLoading(true);
     setError(null);
     try {
-      const now = Date.now();
+      const res = await fetch("/api/field-ops/board", { headers: { Authorization: `Bearer ${await bearer()}` }, cache: "no-store" });
+      const b = (await res.json().catch(() => null)) as (Board & { error?: string }) | null;
+      if (!res.ok || !b) throw new Error(b?.error ?? `HTTP ${res.status}`);
+      const now = b.nowMs;
       const weeks = buildWeeks(now);
-      const windowStart = weeks[0].aMs;
-      const windowEnd = now + UPCOMING_DAYS * DAY_MS;
 
-      const [vRes, cmRes, linkRes] = await Promise.all([
-        supabase.from("fin_venues").select(VENUE_COLS).eq("is_active", true),
-        supabase.from("city_managers").select("city, manager_name, manager_phone"),
-        supabase.from("fin_venue_fields").select("fin_venue_id, mdapi_field_id"),
-      ]);
-      if (vRes.error) throw vRes.error;
-      if (cmRes.error) throw cmRes.error;
-      if (linkRes.error) throw linkRes.error;
-
-      const venuesRaw = (vRes.data ?? []) as RawVenue[];
       const roster: CityManagerRoster = new Map();
-      for (const r of (cmRes.data ?? []) as { city: string; manager_name: string; manager_phone: string | null }[])
-        roster.set(r.city, { name: r.manager_name, phone: r.manager_phone ?? null });
+      for (const r of b.roster) roster.set(r.city, { name: r.manager_name, phone: r.manager_phone ?? null });
 
-      // field_id → venue_id
-      const links = (linkRes.data ?? []) as { fin_venue_id: number; mdapi_field_id: number }[];
       const fieldToVenue = new Map<number, number>();
-      for (const l of links) fieldToVenue.set(l.mdapi_field_id, l.fin_venue_id);
-      const allFieldIds = [...new Set(links.map((l) => l.mdapi_field_id))];
-
-      // ── matches in the window (include cancelled — needed for address; the
-      // played/upcoming counts use is_cancelled=false only). Paginated. ──
-      type M = { api_id: number; field_id: number; start_date_utc: string | null; start_date: string | null; field_address: string | null; is_cancelled: boolean };
-      const matches: M[] = [];
-      for (let from = 0; ; from += 1000) {
-        const r = await supabase
-          .from("mdapi_matches")
-          .select("api_id, field_id, start_date_utc, start_date, field_address, is_cancelled")
-          .in("field_id", allFieldIds)
-          .gte("start_date_utc", new Date(windowStart).toISOString())
-          .lte("start_date_utc", new Date(windowEnd).toISOString())
-          .is("deleted_at", null)
-          .order("api_id")   // paged: a unique sort, or a page break can skip one row and repeat another
-          .range(from, from + 999);
-        if (r.error) throw r.error;
-        const page = (r.data ?? []) as M[];
-        matches.push(...page);
-        if (page.length < 1000) break;
+      const covered = new Map<number, { fieldId: number; title: string | null }[]>();
+      for (const l of b.links) {
+        fieldToVenue.set(Number(l.mdapi_field_id), Number(l.fin_venue_id));
+        const arr = covered.get(Number(l.fin_venue_id)) ?? [];
+        arr.push({ fieldId: Number(l.mdapi_field_id), title: l.field_title_at_link ?? null });
+        covered.set(Number(l.fin_venue_id), arr);
       }
 
-      // ── valid participation per match (non-fake, non-cancelled, PLAYER) for
-      // the non-cancelled matches only. Chunk the match ids, paginate each. ──
-      const liveMatchIds = matches.filter((m) => !m.is_cancelled).map((m) => m.api_id);
-      const countByMatch = new Map<number, number>();
-      for (let i = 0; i < liveMatchIds.length; i += 120) {
-        const chunk = liveMatchIds.slice(i, i + 120);
-        for (let from = 0; ; from += 1000) {
-          const r = await supabase
-            .from("mdapi_match_players")
-            .select("match_api_id")
-            .in("match_api_id", chunk)
-            .eq("user_type", "PLAYER")
-            .eq("is_cancelled", false)
-            .eq("user_is_fake_player", false) // the fake-player filter — is_fake_player = false
-            .order("api_id")   // paged: unique sort
-            .range(from, from + 999);
-          if (r.error) throw r.error;
-          const page = (r.data ?? []) as { match_api_id: number }[];
-          for (const p of page) countByMatch.set(p.match_api_id, (countByMatch.get(p.match_api_id) ?? 0) + 1);
-          if (page.length < 1000) break;
-        }
-      }
-
-      // group matches per venue; capture address from any (latest) match
+      // group matches per venue; capture address from any (latest) match. Cancelled matches carry the
+      // address only; the played/upcoming counts use is_cancelled=false.
       const perVenue = new Map<number, VenueMatch[]>();
       const addrByVenue = new Map<number, { ms: number; addr: string }>();
-      for (const m of matches) {
-        const vid = fieldToVenue.get(m.field_id);
+      for (const m of b.matches) {
+        const vid = fieldToVenue.get(Number(m.field_id));
         if (vid == null || !m.start_date_utc) continue;
         const ms = Date.parse(m.start_date_utc);
         if (m.field_address) {
@@ -279,11 +278,11 @@ export default function CitiesFieldsLens() {
         }
         if (m.is_cancelled) continue;
         const arr = perVenue.get(vid) ?? [];
-        arr.push({ startMs: ms, played: ms < now, time: timeOf(m.start_date), count: countByMatch.get(m.api_id) ?? 0 });
+        arr.push({ startMs: ms, played: ms < now, time: timeOf(m.start_date), count: m.count });
         perVenue.set(vid, arr);
       }
 
-      const venues: Venue[] = venuesRaw.map((v) => ({
+      const venues: Venue[] = b.venues.map((v) => ({
         id: v.id, name: v.venue_name, city: v.city, code: fieldCode(v.venue_name),
         contactName: v.contact_name, contactPhone: v.contact_number,
         minPlayers: v.min_players, maxPlayers: v.max_players, scheduleUrl: v.schedule_url,
@@ -291,8 +290,19 @@ export default function CitiesFieldsLens() {
       }));
       const derived = venues.map((v) => deriveField(v, perVenue.get(v.id) ?? [], now, weeks));
 
-      setRawById(new Map(venuesRaw.map((v) => [v.id, v])));
+      setRawById(new Map(b.venues.map((v) => [v.id, v])));
       setRoster(roster);
+      setCoveredBy(covered);
+      setMarks(new Map(b.marks.map((m) => [m.venueId, { byId: m.byId, by: m.by, on: m.on }])));
+      setMarksEnabled(b.marksEnabled);
+      setEndsMap(new Map(b.ends.map((e) => [e.venueId, { endDate: e.endDate, indefinite: e.indefinite, by: e.by, on: e.on }])));
+      setEndsEnabled(b.endsEnabled && b.canEditFields);
+      setOwners(new Map(b.owners.map((o) => [o.venueId, { ownerId: o.ownerId, by: o.by, on: o.on }])));
+      setOwnersEnabled(b.ownersEnabled);
+      setStaff(b.staff);
+      setMeId(b.me);
+      setCanEditFields(b.canEditFields);
+      setScopeCity(b.scopeCity);
       setRows(derived);
       setNowMs(now);
     } catch (e) {
@@ -306,6 +316,25 @@ export default function CitiesFieldsLens() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  /* THE SMALL WRITES: owner, the No document mark and the reservation end. Each one is the route's
+   * verdict; the page reloads from the server after it, so nothing on screen is a guess. */
+  const [rowMsg, setRowMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const runWrite = useCallback(async (label: string, body: Record<string, unknown>) => {
+    setRowMsg(null);
+    try {
+      const r = await writeFieldOps(body);
+      if (r.outcome === "landed" && r.logged === false) setRowMsg({ tone: "err", text: `${label}: saved, but the Change Log entry did not write.` });
+    } catch (e) {
+      setRowMsg({ tone: "err", text: `${label}: ${errorText(e)}` });
+    }
+    await load();
+  }, [load]);
+  const setNoDocument = useCallback((venueId: number) => runWrite("No document", { action: "mark", venueId }), [runWrite]);
+  const setEnds = useCallback((venueId: number, next: { date: string | null; indefinite: boolean }) =>
+    runWrite("Schedule ends", { action: "ends", venueId, date: next.indefinite ? null : next.date, indefinite: next.indefinite }), [runWrite]);
+  const setOwner = useCallback((venueId: number, ownerUserId: string | null) =>
+    runWrite("Owner", { action: "owner", venueId, ownerUserId }), [runWrite]);
 
   /* CITIES ARE NO LONGER A TYPED LIST HERE (fieldOpsCities.ts). The groups are the active venues' own
    * cities; CITIES (lib/types) has no Philadelphia, so Friends Select School (venue #92) was active and
@@ -327,7 +356,8 @@ export default function CitiesFieldsLens() {
     return () => { live = false; };
   }, []);
   const cityGroups = useMemo(() => orderedCityGroups(rows.map((r) => r.venue.city)), [rows]);
-  const formCities = dirCities && dirCities.length ? dirCities : cityGroups;
+  // A city-confined account adds and moves fields only within its own city, so it is offered the cities on its board.
+  const formCities = scopeCity ? cityGroups : dirCities && dirCities.length ? dirCities : cityGroups;
 
   const weeks = useMemo(() => buildWeeks(nowMs), [nowMs]);
 
@@ -339,12 +369,15 @@ export default function CitiesFieldsLens() {
     const hay = `${r.venue.name} ${r.venue.code} ${r.venue.address ?? ""} ${r.venue.contactName ?? ""} ${r.venue.contactPhone ?? ""}`.toLowerCase();
     return hay.includes(q);
   };
-  const base = useMemo(() => rows.filter((r) => matchesCity(r) && matchesQ(r)), [rows, cityFilter, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const matchesOwner = (r: FieldRow) => matchesOwnerFilter(owners.get(r.venue.id)?.ownerId ?? null, ownerFilter, meId);
+  const base = useMemo(() => rows.filter((r) => matchesCity(r) && matchesQ(r) && matchesOwner(r)), [rows, cityFilter, q, ownerFilter, owners, meId]); // eslint-disable-line react-hooks/exhaustive-deps
   const visible = useMemo(() => base.filter((r) => inView(r, view)), [base, view]);
+  // The Owner menu's counts: fields under the other filters, per owner (null = Unassigned).
+  const ownerCount = (id: string | null) => rows.filter((r) => matchesCity(r) && matchesQ(r) && (owners.get(r.venue.id)?.ownerId ?? null) === id).length;
   const tiles = useMemo(() => computeTiles(rows), [rows]);
 
   const cityCount = useMemo(() => new Set(rows.map((r) => r.venue.city)).size, [rows]);
-  const filtering = cityFilter !== "all" || !!q || view !== "all";
+  const filtering = cityFilter !== "all" || !!q || view !== "all" || ownerFilter !== "all";
 
   // ── the reused edit path ──
   const openEdit = useCallback((raw: RawVenue, focus?: "contact" | "schedule") => {
@@ -371,21 +404,13 @@ export default function CitiesFieldsLens() {
     if (!result.ok) { setModalError(result.error); return; }
     setSaving(true); setModalError(null);
     try {
-      if (modal.mode === "add") {
-        const { error: e } = await supabase.from("fin_venues").insert(result.payload);
-        if (e) throw e;
-      } else {
-        const oldArea = rawById.get(modal.id)?.neighborhood ?? null;
-        const { error: e } = await supabase.from("fin_venues").update(result.payload).eq("id", modal.id);
-        if (e) throw e;
-        /* THE AREA IS LOGGED: it is public copy on the website. One fin_change_log row when it changed. The venue
-           write has already landed, so a failed log is reported in the console, not as a failed save. */
-        if (oldArea !== result.payload.neighborhood && appUser?.email) {
-          await logChange({ tableName: "fin_venues", rowId: modal.id, action: "update", changedBy: appUser.email,
-            before: { neighborhood: oldArea }, after: { neighborhood: result.payload.neighborhood } })
-            .catch((err) => console.error("[field-ops] fin_change_log for area failed (venue saved):", err));
-        }
-      }
+      /* THROUGH THE ROUTE (/api/field-ops/write): it re-validates, keeps a confined account's field in
+       * its own city, sends only the changed keys, reads the row back and writes the Change Log entry
+       * (and, for the area, the fin_change_log row it always had). */
+      const r = modal.mode === "add"
+        ? await writeFieldOps({ action: "add", form: modal.form })
+        : await writeFieldOps({ action: "update", venueId: modal.id, form: modal.form });
+      if (r.logged === false) setRowMsg({ tone: "err", text: "The field saved, but the Change Log entry did not write." });
       setModal(null);
       await load();
     } catch (e) {
@@ -393,14 +418,12 @@ export default function CitiesFieldsLens() {
          Deonna read after filling in the whole drawer. See errorText. */
       setModalError(errorText(e));
     } finally { setSaving(false); }
-  }, [modal, load, formCities, cityGroups, rawById, appUser]);
+  }, [modal, load, formCities, cityGroups]);
   const doDelete = useCallback(async () => {
     if (!confirmDelete) return;
-    const { patch } = resolveDeleteAction();
     setSaving(true);
     try {
-      const { error: e } = await supabase.from("fin_venues").update(patch).eq("id", confirmDelete.id);
-      if (e) throw e;
+      await writeFieldOps({ action: "remove", venueId: confirmDelete.id });
       setConfirmDelete(null);
       await load();
     } catch (e) {
@@ -423,9 +446,9 @@ export default function CitiesFieldsLens() {
   return (
     <div className="min-w-0" style={{ color: C.ink }}>
       <style>{`
-        .fo-grid{display:grid;align-items:center;grid-template-columns:minmax(200px,1fr) 148px 164px 150px 206px 236px 66px;gap:0 14px;padding:0 16px}
+        .fo-grid{display:grid;align-items:center;grid-template-columns:minmax(200px,1fr) 148px 164px 150px 150px 206px 236px 66px;gap:0 14px;padding:0 16px}
         @media(max-width:1480px){
-          .fo-grid{grid-template-columns:minmax(176px,1fr) 128px 144px 126px 192px 216px 64px;gap:0 10px;padding:0 12px}
+          .fo-grid{grid-template-columns:minmax(176px,1fr) 128px 144px 132px 126px 192px 216px 64px;gap:0 10px;padding:0 12px}
         }
         /* ── Schedule + Schedule-ends cells: one fixed 88px slot each. State
            changes COLOUR and WORDS, never position, order, or height. ── */
@@ -492,9 +515,10 @@ export default function CitiesFieldsLens() {
           </p>
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-          <button type="button" onClick={() => openAdd()}
+          <button type="button" onClick={() => openAdd()} disabled={!canEditFields}
+            title={canEditFields ? undefined : "Adding a field takes an admin or a city manager."}
             className="inline-flex h-9 items-center gap-2 rounded-[9px] border px-[14px] text-[13px] font-bold"
-            style={{ background: C.accent, borderColor: C.accent, color: "#06281d" }}>
+            style={{ background: C.accent, borderColor: C.accent, color: "#06281d", opacity: canEditFields ? 1 : 0.5 }}>
             <svg viewBox="0 0 24 24" className="h-[15px] w-[15px]" fill="none" stroke="currentColor" strokeWidth={1.8}><path d="M12 5v14M5 12h14" /></svg>
             Add field
           </button>
@@ -520,6 +544,18 @@ export default function CitiesFieldsLens() {
             ))}
           </select>
         </div>
+        {ownersEnabled && (
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[10.5px] font-bold tracking-[0.08em]" style={{ color: C.muted }}>OWNER</label>
+            <select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} data-fo="owner-filter"
+              className="h-9 rounded-[9px] border pl-[11px] pr-8 text-[13.5px] font-semibold" style={{ background: C.railB, borderColor: C.line, color: C.ink }}>
+              <option value="all">All owners</option>
+              <option value="mine">Mine ({ownerCount(meId)})</option>
+              <option value="unassigned">Unassigned ({ownerCount(null)})</option>
+              {staff.map((p) => <option key={p.id} value={p.id}>{p.name} ({ownerCount(p.id)})</option>)}
+            </select>
+          </div>
+        )}
         <div className="flex flex-col gap-1.5">
           <label className="text-[10.5px] font-bold tracking-[0.08em]" style={{ color: C.muted }}>SHOW</label>
           <div className="inline-flex gap-0.5 rounded-[9px] border p-0.5" style={{ background: C.chipBg, borderColor: C.chipLine }}>
@@ -537,7 +573,7 @@ export default function CitiesFieldsLens() {
           </div>
         </div>
         {filtering && (
-          <button type="button" onClick={() => { setSearch(""); setCityFilter("all"); setView("all"); }}
+          <button type="button" onClick={() => { setSearch(""); setCityFilter("all"); setView("all"); setOwnerFilter("all"); }}
             className="h-9 rounded-[9px] border px-[14px] text-[13px] font-bold" style={{ background: C.surface, borderColor: C.line, color: C.forest }}>
             Clear filters
           </button>
@@ -559,7 +595,7 @@ export default function CitiesFieldsLens() {
             {tiles.needsLook} <small className="text-[15px] font-bold" style={{ color: C.muted }}>of {tiles.total}</small>
           </div>
           <div className="mt-0.5 text-[11.5px]" style={{ color: C.muted }}>
-            {tiles.needsLook ? tiles.breakdown.map((b) => `${b.n} ${FLAG_NOUN[b.k]}`).join(", ") : "no field is missing a contact or a schedule, idle or under its minimum"}
+            {tiles.needsLook ? tiles.breakdown.map((b) => `${b.n} ${FLAG_NOUN[b.k]}`).join(", ") : "no field is missing a contact, a schedule or an owner, idle or under its minimum"}
           </div>
           {tiles.needsLook > 0 && (
             <button type="button" onClick={() => setView(view === "attn" ? "all" : "attn")}
@@ -584,6 +620,13 @@ export default function CitiesFieldsLens() {
             <span><i data-swatch="coral" style={{ background: SE.coralBg, borderColor: SE.coralBd }} />Reservation expired</span>
           </div>
         </div>
+        {rowMsg && (
+          <div data-fo="rowmsg" className="flex items-start gap-3 border-b px-4 py-2 text-[12px] font-semibold"
+            style={rowMsg.tone === "ok" ? { background: SE.linkedBg, borderColor: SE.linkedBd, color: SE.linkedInk } : { background: C.critBg, borderColor: C.critLine, color: C.critInk }}>
+            <span className="flex-1">{rowMsg.text}</span>
+            <button type="button" onClick={() => setRowMsg(null)} aria-label="Dismiss"><X aria-hidden size={14} /></button>
+          </div>
+        )}
         {(schedMsg || schedFiles.loadError) && (
           <div data-fo="schedmsg" className="flex items-start gap-3 border-b px-4 py-2 text-[12px] font-semibold"
             style={schedMsg?.tone === "ok" ? { background: SE.linkedBg, borderColor: SE.linkedBd, color: SE.linkedInk } : { background: C.critBg, borderColor: C.critLine, color: C.critInk }}>
@@ -593,7 +636,7 @@ export default function CitiesFieldsLens() {
         )}
 
         <div className="fo-grid sticky top-16 z-[12] h-[34px] border-b text-[10px] font-[800] tracking-[0.08em]" style={{ background: C.railB, borderColor: C.line, color: C.muted }}>
-          <div>FIELD</div><div>CAPACITY &amp; TYPICAL FILL</div><div>FIELD CONTACT</div>
+          <div>FIELD</div><div>CAPACITY &amp; TYPICAL FILL</div><div>FIELD CONTACT</div><div>OWNER</div>
           <div>LAST 8 WEEKS</div><div>SCHEDULE ENDS</div><div>SCHEDULE</div><div />
         </div>
 
@@ -626,6 +669,12 @@ export default function CitiesFieldsLens() {
                 </div>
                 {rs.map((r) => (
                   <Row key={r.venue.id} r={r} nowMs={nowMs}
+                    owner={owners.get(r.venue.id)} ownersEnabled={ownersEnabled} staff={staff}
+                    editingOwner={editingOwner === r.venue.id}
+                    onEditOwner={() => setEditingOwner(r.venue.id)}
+                    onCancelOwner={() => setEditingOwner(null)}
+                    onSaveOwner={(id) => { setEditingOwner(null); void setOwner(r.venue.id, id); }}
+                    canEditFields={canEditFields}
                     mark={scheduleMarks.get(r.venue.id)} marksEnabled={marksEnabled}
                     end={scheduleEnds.get(r.venue.id)} endsEnabled={endsEnabled}
                     editingEnds={editingEnds === r.venue.id}
@@ -649,11 +698,12 @@ export default function CitiesFieldsLens() {
         )}
 
         <div className="border-t border-dashed px-4 py-3 text-[11px] leading-[1.5]" style={{ borderColor: C.hair, color: C.muted }}>
-          A field needs a look when any of four things is true: it has no contact on file, which shows as an Add contact button;
+          A field needs a look when any of five things is true: it has no contact on file, which shows as an Add contact button;
           it has no schedule (no attached file, no link and not marked No document), which shows as an amber Schedule card;
           its last match was {IDLE_DAYS}+ days ago with nothing booked, which shows as an Idle chip beside the name; or its typical
           fill sits under its own minimum, which shows as an amber tick and note (measured only where there are at least {FILL_MIN_MATCH} matches
-          to average). The Needs a look tile counts each field once, under its most urgent flag, so those numbers add up to the fields and
+          to average); or nobody on our team owns it, which shows as a grey Unassigned in the Owner column. Owner is who on our team owns the
+          relationship with that field; click it to pick someone or set it back to Unassigned, and every change is in the Change Log. The Needs a look tile counts each field once, under its most urgent flag, so those numbers add up to the fields and
           not to the flags. On each capacity bar the shaded band is that field&apos;s own minimum-to-maximum and the tick is the average number
           of players who actually turn up; a tick left of the band is a field running under its own minimum. Usage and fill cover the {TRAIL_WEEKS} weeks
           from {dshort(weeks[0].aMs)} to {dshort(nowMs)}; the last bar is this week to date. Schedule ends shows when each field&apos;s reservation runs
@@ -666,6 +716,7 @@ export default function CitiesFieldsLens() {
 
       {modal && (
         <FieldModal state={modal} roster={roster} cities={formCities} saving={saving} error={modalError}
+          covered={modal.mode === "edit" ? coveredBy.get(modal.id) ?? [] : []}
           onChange={(form) => setModal((m) => (m ? { ...m, form } : m))} onClose={() => setModal(null)} onSave={save} />
       )}
       {historyFor != null && (
@@ -686,8 +737,11 @@ export default function CitiesFieldsLens() {
 }
 
 // ── row ──
-function Row({ r, nowMs, mark, marksEnabled, end, endsEnabled, editingEnds, onEditEnds, onCancelEnds, onSaveEnds, onEdit, onAddContact, onAddLink, onNoDocument, onRemove, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory }: {
-  r: FieldRow; nowMs: number; mark: ScheduleMark | undefined; marksEnabled: boolean;
+function Row({ r, nowMs, owner, ownersEnabled, staff, editingOwner, onEditOwner, onCancelOwner, onSaveOwner, canEditFields, mark, marksEnabled, end, endsEnabled, editingEnds, onEditEnds, onCancelEnds, onSaveEnds, onEdit, onAddContact, onAddLink, onNoDocument, onRemove, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory }: {
+  r: FieldRow; nowMs: number;
+  owner: Owner | undefined; ownersEnabled: boolean; staff: StaffOption[]; editingOwner: boolean;
+  onEditOwner: () => void; onCancelOwner: () => void; onSaveOwner: (ownerUserId: string | null) => void; canEditFields: boolean;
+  mark: ScheduleMark | undefined; marksEnabled: boolean;
   end: ScheduleEnd | undefined; endsEnabled: boolean; editingEnds: boolean;
   onEditEnds: () => void; onCancelEnds: () => void; onSaveEnds: (date: string | null, indefinite: boolean) => void;
   onEdit: () => void; onAddContact: () => void; onAddLink: () => void; onNoDocument: () => void; onRemove: () => void;
@@ -724,12 +778,18 @@ function Row({ r, nowMs, mark, marksEnabled, end, endsEnabled, editingEnds, onEd
             <Tel value={f.contactPhone} />
           </>
         ) : (
-          <button type="button" onClick={onAddContact}
-            className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] border px-2.5 text-[12px] font-bold"
+          <button type="button" onClick={onAddContact} disabled={!canEditFields} title={canEditFields ? undefined : NO_FIELD_EDIT}
+            className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] border px-2.5 text-[12px] font-bold disabled:opacity-50"
             style={{ background: C.warnBg, borderColor: C.warnLine, color: C.warnInk }}>
             <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={1.8}><path d="M12 5v14M5 12h14" /></svg>Add contact
           </button>
         )}
+      </div>
+
+      {/* OWNER: who on our team owns the relationship with this field. Inline edit, like Schedule ends. */}
+      <div className="py-[11px]">
+        <OwnerCell owner={owner} enabled={ownersEnabled} staff={staff} editing={editingOwner} venueId={f.id}
+          onEdit={onEditOwner} onCancel={onCancelOwner} onSave={onSaveOwner} />
       </div>
 
       {/* LAST 8 WEEKS */}
@@ -744,14 +804,61 @@ function Row({ r, nowMs, mark, marksEnabled, end, endsEnabled, editingEnds, onEd
 
       {/* actions */}
       <div className="flex gap-1 py-[11px]">
-        <button type="button" onClick={onEdit} aria-label={`Edit ${f.name}`} className="flex h-[30px] w-[30px] items-center justify-center rounded-[8px] border" style={{ borderColor: C.line, color: C.muted }}>
+        <button type="button" onClick={onEdit} disabled={!canEditFields} aria-label={`Edit ${f.name}`} title={canEditFields ? undefined : NO_FIELD_EDIT}
+          className="flex h-[30px] w-[30px] items-center justify-center rounded-[8px] border disabled:opacity-40" style={{ borderColor: C.line, color: C.muted }}>
           <Pencil aria-hidden size={15} />
         </button>
-        <button type="button" onClick={onRemove} aria-label={`Remove ${f.name}`} className="flex h-[30px] w-[30px] items-center justify-center rounded-[8px] border" style={{ borderColor: C.line, color: C.muted }}>
+        <button type="button" onClick={onRemove} disabled={!canEditFields} aria-label={`Remove ${f.name}`} title={canEditFields ? undefined : NO_FIELD_EDIT}
+          className="flex h-[30px] w-[30px] items-center justify-center rounded-[8px] border disabled:opacity-40" style={{ borderColor: C.line, color: C.muted }}>
           <Trash2 aria-hidden size={15} />
         </button>
       </div>
     </div>
+  );
+}
+
+const NO_FIELD_EDIT = "Changing a field's details takes an admin or a city manager.";
+
+// ── OWNER cell. The person's initial in a circle and their name; Unassigned in grey. Click to pick
+// from active staff (everyone but test and service accounts) or Unassigned. One row edits at a time;
+// choosing saves through /api/field-ops/write, which writes the Change Log. ──
+function OwnerCell({ owner, enabled, staff, editing, venueId, onEdit, onCancel, onSave }: {
+  owner: Owner | undefined; enabled: boolean; staff: StaffOption[]; editing: boolean; venueId: number;
+  onEdit: () => void; onCancel: () => void; onSave: (ownerUserId: string | null) => void;
+}) {
+  if (!enabled) return <span className="text-[12px]" style={{ color: C.muted2 }}>Not available</span>;
+  const person = owner ? staff.find((p) => p.id === owner.ownerId) : undefined;
+  // An owner who is no longer in the list (a test account, say) still shows by the name the board gave.
+  const name = owner ? person?.name ?? "Unknown" : null;
+  if (editing) {
+    return (
+      <select autoFocus defaultValue={owner?.ownerId ?? ""} data-owner-select={venueId} aria-label="Owner"
+        onChange={(e) => onSave(e.target.value || null)} onBlur={onCancel}
+        onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}
+        className="h-[30px] w-full rounded-[8px] border px-2 text-[12px] font-bold" style={{ borderColor: C.forest, color: C.ink, background: C.surface }}>
+        <option value="">Unassigned</option>
+        {staff.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+    );
+  }
+  const title = owner?.by ? `Set by ${owner.by} · ${owner.on}` : "Click to choose an owner";
+  return (
+    <button type="button" onClick={onEdit} data-owner={venueId} data-owner-state={owner ? "set" : "unassigned"} title={title}
+      className="flex w-full min-w-0 items-center gap-2 rounded-[8px] border border-transparent px-1.5 py-1 text-left hover:border-[#BCC9C0]">
+      {name ? (
+        <>
+          <span className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full border text-[10.5px] font-[800]"
+            style={{ background: C.mint, color: C.forestDeep, borderColor: "#bfe4cf" }}>{(person?.initial ?? name.charAt(0)).toUpperCase()}</span>
+          <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] font-bold" style={{ color: C.ink }}>{name}</span>
+        </>
+      ) : (
+        <>
+          <span className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full border border-dashed text-[10.5px] font-[800]"
+            style={{ borderColor: C.muted2, color: C.muted2 }}>?</span>
+          <span className="text-[12.5px] font-semibold" style={{ color: C.muted2 }}>Unassigned</span>
+        </>
+      )}
+    </button>
   );
 }
 
@@ -1022,27 +1129,16 @@ function CmPhoneLink({ phone }: { phone: string | null }) {
   return <a href={link.href} className="inline-flex items-center gap-1 tabular-nums text-deep-green/70 underline decoration-cream-line underline-offset-2">{formatE164UsPretty(phone)}</a>;
 }
 
-function FieldModal({ state, roster, cities, saving, error, onChange, onClose, onSave }: {
+function FieldModal({ state, roster, cities, saving, error, covered, onChange, onClose, onSave }: {
   state: NonNullable<ModalState>; roster: CityManagerRoster; cities: readonly string[]; saving: boolean; error: string | null;
+  covered: { fieldId: number; title: string | null }[];
   onChange: (form: FieldFormInput) => void; onClose: () => void; onSave: () => void;
 }) {
   const f = state.form;
   const set = (patch: Partial<FieldFormInput>) => onChange({ ...f, ...patch });
-  /* WHICH mdapi FIELDS THIS VENUE COVERS. Read here rather than threaded through the page,
-   * because it is a property of the row being edited and nothing else on the screen needs it.
-   * A venue with several pitches is the normal case, not an edge one: Round Rock has three. */
-  const [coveredFields, setCoveredFields] = useState<{ fieldId: number; title: string | null }[]>([]);
-  useEffect(() => {
-    const venueId = state.mode === "edit" ? state.id : null;
-    if (venueId == null) { setCoveredFields([]); return; }
-    let live = true;
-    void (async () => {
-      const { data } = await supabase.from("fin_venue_fields")
-        .select("mdapi_field_id, field_title_at_link").eq("fin_venue_id", venueId);
-      if (live) setCoveredFields((data ?? []).map((r) => ({ fieldId: Number(r.mdapi_field_id), title: r.field_title_at_link ?? null })));
-    })();
-    return () => { live = false; };
-  }, [state]);
+  /* WHICH mdapi FIELDS THIS VENUE COVERS, from the board read (fin_venue_fields, scoped on the
+   * server). A venue with several pitches is the normal case, not an edge one: Round Rock has three. */
+  const coveredFields = covered;
   const derivedCM = cityManagerFor(f.city, roster);
   const derivedCMPhone = cityManagerPhoneFor(f.city, roster);
   const cmUnassigned = derivedCM === UNASSIGNED_CITY_MANAGER;

@@ -908,7 +908,14 @@ eq("a body without ids is untouched (the control)", offersLogBody({ name: "x", c
 const asRow = (row: Record<string, unknown>, email = "someone@playmatchday.com") => async () => {
   const g = matchOpsReadGate(row, email);
   return g.ok
-    ? { ok: true as const, supabase: {} as never, appUserId: "u1", email, isAdmin: row.is_admin === true, canEditMatches: false, canManagePlayers: false, canManagePromos: false, canEditMemberships: false, confinedCity: null, confined: false }
+    ? { ok: true as const, supabase: {} as never, appUserId: "u1", email, isAdmin: row.is_admin === true, canEditMatches: false, canManagePlayers: false, canManagePromos: false, canEditMemberships: false,
+        /* RULE CHANGED (2026-12-10): the mock now carries the row's confinement as the real gate does.
+         * It hardcoded confined:false, which was only true while matchOpsReadGate refused every city
+         * manager first; since city managers became ordinary confined accounts (Ryan, 2026-12-10),
+         * a CM row reaches the Offers gate and must arrive marked confined, as authenticateMatchOpsRead
+         * marks it. The assertion bodies below are unchanged. */
+        confinedCity: typeof row.city_identifier === "string" && row.city_identifier.trim() ? row.city_identifier.trim() : null,
+        confined: typeof row.city_identifier === "string" && row.city_identifier.trim() !== "" }
     : g;
 };
 const status = async (r: unknown) => (r instanceof Response ? r.status : "through");

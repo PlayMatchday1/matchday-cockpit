@@ -7,6 +7,11 @@
 
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth"; // Part D round 2 — a Match Ops READ (was is_admin)
 import { fetchPlayerPayments, StripeConfigError, StripeUnreachableError } from "@/lib/stripePayments";
+import { apiGet } from "@/lib/matchdayStageApi";
+import { makeServerClient } from "@/lib/supabaseServer";
+import { hasPlayedInCity } from "@/lib/playerCityScope";
+import { playerCityAllowed, CONFINED_CITY_ERROR } from "@/lib/cityConfinement";
+import { cityNameFor } from "@/lib/cityScope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,6 +29,21 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
   const email = url.searchParams.get("email");
   const userId = url.searchParams.get("id"); // the MatchDay player id, for the metadata.userId route
   if (!email && !userId) return Response.json({ error: "email or id required" }, { status: 400 });
+
+  /* THE CITY BOUNDARY (2026-12-10). This answered any player's Stripe payments by id or email, for
+   * a city-confined account too (Warsaw, and now every city manager). A confined account must name
+   * the player by id, and the player must be in its city by the same union the profile uses (home
+   * city, or a match played there). An email alone cannot be placed in a city, so it is refused. */
+  if (auth.confined) {
+    if (!auth.confinedCity || !userId || !/^\d+$/.test(userId)) return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
+    try {
+      const p = await apiGet<Record<string, unknown>>(env as "staging" | "production", `/admin/players/${userId}`);
+      const played = env === "production" ? await hasPlayedInCity(makeServerClient(), cityNameFor(auth.confinedCity) ?? "", Number(userId)) : false;
+      if (!playerCityAllowed(auth.confinedCity, p, played)) return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
+    } catch {
+      return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
+    }
+  }
 
   try {
     const result = await fetchPlayerPayments(email, userId);

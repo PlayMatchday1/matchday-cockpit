@@ -78,9 +78,21 @@ const CM_MATCH_KEY = "__clubhouseCmMatch";
 /** A city manager is confined to /city/* regardless of which boxes their row carries, EXCEPT in the
  *  staff app: a row the server marked as reached through it (staffAppForward.ts) is an ordinary
  *  confined account there, so its ticked boxes work for its own city. */
+/* OPS ARE OPEN TO CITY MANAGERS BY DEFAULT (Ryan, 2026-12-10): "city managers should be able to manage
+ * everything ops-related for their own city ... Stop locking things by default." A city manager WITH
+ * a city is now an ordinary city-confined account everywhere (cityConfinement.ts): the route
+ * allowlist, the city boundary and every write's own grant decide, exactly as for Warsaw. This
+ * lockout is kept only for a city manager row with NO city at all, which has no boundary to confine
+ * it to and so must not fall through to unconfined. The locked areas (Finance, Growth on the
+ * desktop, Tech, Manager Pay admin, staff admin) are refused by confinedBlocks and the allowlist. */
 export function isCityManagerConfined(row: CapRow | null | undefined): boolean {
-  return !!row && row.is_city_manager === true && row.is_admin !== true && row[STAFF_APP_KEY] !== true
-    && row[CM_MATCH_KEY] !== true;
+  return !!row && row.is_city_manager === true && row.is_admin !== true && !isConfined(row as ConfinableRow)
+    && row[STAFF_APP_KEY] !== true && row[CM_MATCH_KEY] !== true;
+}
+
+/** A city manager (not an admin) with a city: the account Ryan's 2026-12-10 rule opens ops to. */
+export function isCityManagerWithCity(row: CapRow | null | undefined): boolean {
+  return !!row && row.is_city_manager === true && row.is_admin !== true && isConfined(row as ConfinableRow);
 }
 
 /* THE CITY BOUNDARY, IMPORTED — not a third copy of a predicate. */
@@ -89,6 +101,10 @@ function confinedBlocks(row: CapRow | null | undefined, cap: Capability): boolea
   // A confined account keeps EXACTLY the six pages' capabilities. It must NOT go down the
   // isCityManagerConfined path below, which returns false for everything — that path locks an
   // account out of Match Ops entirely, and these six pages ARE Match Ops.
+  /* GROWTH STAYS LOCKED FOR A CITY MANAGER ON THE DESKTOP (Ryan, 2026-12-10: locked are Finance,
+   * Growth, Tech, pay and staff admin). The staff app's Growth tab (2026 Daily Matches, their city,
+   * read only) was already theirs and is left as it was: the row is marked there. */
+  if (cap === "growth" && isCityManagerWithCity(row) && (row as CapRow)[STAFF_APP_KEY] !== true) return true;
   if (CONFINED_CAPABILITIES.has(cap)) return false;
   // Write grants still resolve on their own column. Confinement decides WHERE, not WHAT: it
   // neither grants a write nor revokes one, it scopes the data the write acts on. can_manage_promos
@@ -100,6 +116,9 @@ function confinedBlocks(row: CapRow | null | undefined, cap: Capability): boolea
    * for a confined account too; every send there is already confined to the match's or thread's
    * city. The desktop's own can("sendMessages") callers are unchanged. */
   if (cap === "sendMessages" && (row as CapRow)[STAFF_APP_KEY] === true) return false;
+  /* A CITY MANAGER'S OWN GRANTS DECIDE, ON THE DESKTOP TOO (2026-12-10): Send messages (match chat
+   * replies) and Edit credits, each still bounded to their city by the route that uses it. */
+  if ((cap === "sendMessages" || cap === "editCredits") && isCityManagerWithCity(row)) return false;
   /* EDIT CREDITS, FOR A CITY MANAGER (Ryan, 2026-12-03: "give credit" is one of the match actions a
    * manager runs). The credits routes have always decided on the column alone (creditsGate) and bound
    * the PLAYER to the account's city (playerCityAllowed), so this changes no server answer for a

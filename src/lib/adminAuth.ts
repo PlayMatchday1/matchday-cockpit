@@ -55,8 +55,13 @@ export type AppUserRow = Record<string, unknown>;
 // AND ON THE DESKTOP'S MATCH-MANAGEMENT ROUTES (cityManagerMatchAccess.ts, Ryan 2026-12-03): a row
 // the server marked because the request's path is one of those routes is an ordinary confined
 // account there too. Every other desktop route keeps the lockout.
+// AND NOW EVERYWHERE (Ryan, 2026-12-10, CLAUDE.md "City managers"): a city manager WITH a city is an
+// ordinary confined account on every route; only one with no city at all keeps this lockout.
+// Finance, Tech, Manager Pay admin and staff admin are refused by the confined allowlist and
+// confinedBlocks (capabilities.ts); desktop Growth by confinedBlocks.
 export function isCityManagerConfined(row: AppUserRow): boolean {
-  return row.is_city_manager === true && row.is_admin !== true && row[STAFF_APP_KEY] !== true && row[CM_MATCH_KEY] !== true;
+  return row.is_city_manager === true && row.is_admin !== true && !isConfined(row)
+    && row[STAFF_APP_KEY] !== true && row[CM_MATCH_KEY] !== true;
 }
 
 export const CITY_MANAGER_CONFINED_ERROR =

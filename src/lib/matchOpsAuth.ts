@@ -124,7 +124,12 @@ export async function assertMatchInScope(
   if (error) return { ok: false, status: 500, error: "Could not verify the match's city" };
   if (!data) return liveMatchInScope(scopeCity, id, env);
   if (String(data.city_identifier ?? "") !== scopeCity) {
-    return { ok: false, status: 403, error: CONFINED_CITY_ERROR };
+    /* THE MIRROR CAN BE A DAY OLD (2026-12-10). A match moved onto this city's field since the last
+     * sync still carries its old city here, so the staff app (which checks the city LIVE) showed it
+     * and the forwarded write was then refused by this line. A refusal is now confirmed against the
+     * live API before it is returned. One extra read, only on a refusal; a live read that fails or
+     * disagrees still refuses. */
+    return liveMatchInScope(scopeCity, id, env);
   }
   return { ok: true };
 }

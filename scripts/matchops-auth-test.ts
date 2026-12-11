@@ -148,6 +148,12 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", imp
      remove it. Clubhouse's own table and bucket, service role after this gate; every upload,
      replace and remove goes into change_log. Same gate as the Field Ops page it serves. */
   "field-ops/schedule-files/route.ts",
+  /* FIELD OPS BOARD AND WRITES (2026-12-10, migration 0282). The whole Field Ops page now reads
+     through board (service role, no money columns, a confined account's own city only, a city
+     manager included) and changes through write (owner, No document, schedule end, the field
+     record, add, remove), each scoped to the venue's city and written to change_log. */
+  "field-ops/board/route.ts",
+  "field-ops/write/route.ts",
   /* APPLICATIONS — Clubhouse's OWN tables (web_submissions, web_contacts), not a MatchDay call.
    * On this gate because it carries REAL NAMES, EMAILS AND PHONES for 158 people who filled in a
    * form on playmatchday.com, so it needs the same identity check player data does. A confined

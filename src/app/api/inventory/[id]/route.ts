@@ -12,6 +12,20 @@
 // manager's prior report — or drops the card if none remains.
 
 import { authenticateCapability } from "@/lib/capabilityAuth";
+import { cityToAbbr } from "@/lib/cityMap";
+
+/* THE CITY BOUNDARY (2026-12-10). A city-confined account (a city manager included) edits and
+ * deletes only its own city's submissions, judged on the stored row, and may not move one to
+ * another city. Unconfined accounts are unchanged. */
+type Auth = Extract<Awaited<ReturnType<typeof authenticateCapability>>, { ok: true }>;
+const confinedOf = (auth: Auth) => !!auth.row.city_identifier && String(auth.row.city_identifier).trim() !== "";
+const inCity = (auth: Auth, city: string | null | undefined) => !confinedOf(auth) || (!!auth.confinedCity && cityToAbbr(city ?? "") === auth.confinedCity);
+async function rowInCity(auth: Auth, id: string): Promise<boolean> {
+  if (!confinedOf(auth)) return true;
+  const { data } = await auth.supabase.from("inventory_submissions").select("city").eq("id", id).maybeSingle();
+  return !!data && inCity(auth, (data as { city: string }).city);
+}
+
 import {
   validateInventorySubmission,
   type InventorySubmissionInput,
@@ -41,6 +55,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
   // counts 0–999 ints, needs length-capped.
   const result = validateInventorySubmission(body);
   if (!result.ok) return Response.json({ error: result.error }, { status: 400 });
+  if (!(await rowInCity(auth, id)) || !inCity(auth, (result.value as { city?: string }).city)) {
+    return Response.json({ error: "That submission is not in your city." }, { status: 403 });
+  }
 
   const upd = await auth.supabase
     .from("inventory_submissions")
@@ -69,6 +86,7 @@ export async function DELETE(req: Request, ctx: Ctx) {
     return Response.json({ error: "Invalid submission id" }, { status: 400 });
   }
 
+  if (!(await rowInCity(auth, id))) return Response.json({ error: "That submission is not in your city." }, { status: 403 });
   const del = await auth.supabase
     .from("inventory_submissions")
     .delete()

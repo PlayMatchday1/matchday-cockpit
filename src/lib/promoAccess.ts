@@ -21,15 +21,18 @@ export type PromoAccessRow = {
   can_access_matchops?: boolean | null;
   is_city_manager?: boolean | null;
   is_service_account?: boolean | null;
+  city_identifier?: string | null;
 };
 
 export function canReadPromos(row: PromoAccessRow | null | undefined): boolean {
   if (!row) return false;
   // A machine account must never read player-adjacent data, whatever its row happens to carry.
   if (row.is_service_account === true) return false;
-  // isCityManagerConfined (adminAuth.ts:46). The tier is scoped to /city, and can_access_matchops
-  // sitting true on their row is the leak that check closes — never a grant.
-  if (row.is_city_manager === true && row.is_admin !== true) return false;
+  // isCityManagerConfined (adminAuth.ts). Since 2026-12-10 (Ryan: ops open to city managers for their
+  // own city) it refuses only a city manager with NO city; one with a city is a confined account and
+  // reads as the server lets it.
+  if (row.is_city_manager === true && row.is_admin !== true
+      && !(typeof row.city_identifier === "string" && row.city_identifier.trim() !== "")) return false;
   // is_admin is not REQUIRED, but it is SUFFICIENT — the same shape the server uses.
   return row.is_admin === true || row.can_access_matchops === true;
 }

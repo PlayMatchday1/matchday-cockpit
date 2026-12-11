@@ -69,7 +69,7 @@ export type FieldRow = {
   flags: Flag[];
 };
 
-export type FlagKind = "contact" | "idle" | "never" | "fill" | "schedule";
+export type FlagKind = "contact" | "idle" | "never" | "fill" | "schedule" | "owner";
 export type Flag = { k: FlagKind; level: "w" | "c"; label?: string; act: string };
 
 export function deriveField(venue: Venue, matches: VenueMatch[], nowMs: number, weeks: Week[]): FieldRow {
@@ -120,6 +120,14 @@ export function withScheduleFlag(r: FieldRow, hasFile: boolean, marked: boolean)
   return { ...r, flags: [...r.flags, { k: "schedule", level: "w", label: "No schedule", act: "Upload schedule" }] };
 }
 
+/* NO OWNER (Ryan, 2026-12-10). A field with nobody on our team owning the relationship needs a look.
+ * The owners arrive with the page's board read; this flag is added at render, the lowest urgency of
+ * the six, so a field that also lacks a contact or a schedule is counted under that flag first. */
+export function withOwnerFlag(r: FieldRow, hasOwner: boolean): FieldRow {
+  if (hasOwner) return r;
+  return { ...r, flags: [...r.flags, { k: "owner", level: "w", label: "No owner", act: "Assign owner" }] };
+}
+
 export function flagsFor(r: FieldRow): Flag[] {
   const out: Flag[] = [];
   if (!r.venue.contactPhone)
@@ -133,7 +141,7 @@ export function flagsFor(r: FieldRow): Flag[] {
 }
 
 // urgency: contact-with-a-match-booked > idle/never > under-minimum > contact
-const RANK: Record<string, number> = { contact_now: 0, idle: 1, never: 1, fill: 2, contact: 3, schedule: 4 };
+const RANK: Record<string, number> = { contact_now: 0, idle: 1, never: 1, fill: 2, contact: 3, schedule: 4, owner: 5 };
 export function rankKey(r: FieldRow, f: Flag): string {
   return f.k === "contact" && r.next ? "contact_now" : f.k;
 }
@@ -170,7 +178,7 @@ export function computeTiles(rows: FieldRow[]): Tiles {
     const k = leadBucket(r)!;
     byKind.set(k, (byKind.get(k) ?? 0) + 1);
   }
-  const order: FlagKind[] = ["contact", "idle", "never", "fill", "schedule"]; // display order (contact_now folds into contact, rank 0/3)
+  const order: FlagKind[] = ["contact", "idle", "never", "fill", "schedule", "owner"]; // display order (contact_now folds into contact, rank 0/3)
   const breakdown = order.filter((k) => byKind.has(k)).map((k) => ({ k, n: byKind.get(k)! }));
   return {
     total,
@@ -189,6 +197,7 @@ export const FLAG_NOUN: Record<FlagKind, string> = {
   never: "never used",
   fill: "under their minimum",
   schedule: "with no schedule",
+  owner: "with no owner",
 };
 
 // view predicates (shared by the segment counts and the visible list)

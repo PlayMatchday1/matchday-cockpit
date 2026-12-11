@@ -34,6 +34,7 @@ const CITY = "Your city";
  * lets them open both consoles, but this list never linked to either, so on a phone there was no way
  * to reach them. */
 const CHATS = "Chats";
+const FIELDS = "Fields";
 
 export const CITY_SECTIONS: RailItem[] = [
   { key: "city-mo-gameday", group: MATCHES, label: "Gameday Ops", href: "/match-ops/gameday",
@@ -46,6 +47,18 @@ export const CITY_SECTIONS: RailItem[] = [
     desc: "Free future spots held by someone who is no longer a member", icon: iconFor("lapsed-spots") },
   { key: "city-mo-match-promotion", group: MATCHES, label: "Match Promotion", href: "/match-ops/match-promotion",
     desc: "Weekly push plan for your city's matches", icon: iconFor("match-promotion") },
+  /* OPS FOR THEIR OWN CITY (Ryan, 2026-12-10): the Match Ops pages a city manager now opens, each
+   * scoped to their city on the server. */
+  { key: "city-mo-player-lookup", group: MATCHES, label: "Player Lookup", href: "/match-ops/player-lookup",
+    desc: "One player in your city: account, membership, matches", icon: iconFor("player-lookup") },
+  { key: "city-mo-reviews", group: MATCHES, label: "Match Reviews", href: "/match-ops/reviews",
+    desc: "Per-match ratings and manager standings", icon: iconFor("reviews") },
+  { key: "city-mo-fields", group: FIELDS, label: "Fields", href: "/match-ops/fields",
+    desc: "Your city's pitches and their details", icon: iconFor("fields") },
+  { key: "city-mo-field-ops", group: FIELDS, label: "Field Ops", href: "/match-ops/field-ops",
+    desc: "Your fields: contacts, owners, schedules", icon: iconFor("ops") },
+  { key: "city-mo-inventory", group: FIELDS, label: "Inventory", href: "/match-ops/inventory",
+    desc: "Balls, bibs and manager reports", icon: iconFor("inventory") },
   { key: "city-mo-player-chats", group: CHATS, label: "Player Chats", href: "/match-ops/player-chats",
     desc: "1:1 threads with your city's players", icon: iconFor("player-chats") },
   { key: "city-mo-match-chats", group: CHATS, label: "Match Chats", href: "/match-ops/match-chats",

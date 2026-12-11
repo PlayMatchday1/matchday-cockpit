@@ -27,12 +27,29 @@ t("holdsCityManagerPreset recognises it", () => assert.equal(holdsCityManagerPre
 t("…and not with a stray credit grant", () => assert.equal(holdsCityManagerPreset({ ...preset, can_edit_credits: true }), false));
 t("the mark is not a column a row can carry by accident", () => assert.equal(STAFF_APP_KEY.startsWith("__"), true));
 
-console.log("\n── desktop (unmarked): unchanged, every capability refused ──");
-for (const cap of ["matchops", "editMatches", "chats", "sendMessages", "growth", "lifecycle", "editCredits"] as Capability[]) {
+/* RULE CHANGED (Ryan, 2026-12-10): "city managers should be able to manage everything ops-related for
+ * their own city, on the web Clubhouse and in the staff app. Stop locking things by default." The
+ * desktop no longer refuses every capability for a city manager with a city: their own columns decide,
+ * confined to the city, as for any confined account. Kept locked on the desktop: Growth, Player
+ * Lifecycle, Finance and Admin. A city manager with NO city keeps the old total lockout. */
+console.log("\n── desktop (unmarked): their own grants, confined; Growth locked ──");
+for (const cap of ["matchops", "editMatches", "chats", "sendMessages"] as Capability[]) {
+  t(`desktop ${cap} granted`, () => assert.equal(can(desk, cap, "g@x.com"), true));
+}
+for (const cap of ["growth", "lifecycle", "finance", "grantAccess"] as Capability[]) {
   t(`desktop ${cap} refused`, () => assert.equal(can(desk, cap, "g@x.com"), false));
 }
-t("desktop Match Ops read gate refuses", () => assert.equal(matchOpsReadGate(desk, "g@x.com").ok, false));
-t("isCityManagerConfined on the desktop", () => assert.equal(isCityManagerConfined(desk), true));
+t("desktop EDIT CREDITS follows the column (off in the preset)", () => assert.equal(can(desk, "editCredits", "g@x.com"), false));
+t("desktop + EDIT CREDITS ticked: granted", () => assert.equal(can({ ...desk, can_edit_credits: true }, "editCredits", "g@x.com"), true));
+t("desktop Match Ops read gate admits", () => assert.equal(matchOpsReadGate(desk, "g@x.com").ok, true));
+t("not city-manager-confined on the desktop", () => assert.equal(isCityManagerConfined(desk), false));
+const noCity = { ...preset, city_identifier: null };
+t("a city manager with NO city: still city-manager-confined", () => assert.equal(isCityManagerConfined(noCity), true));
+for (const cap of ["matchops", "editMatches", "chats", "sendMessages", "growth", "editCredits"] as Capability[]) {
+  t(`no city: ${cap} refused`, () => assert.equal(can({ ...noCity, can_edit_credits: true }, cap, "g@x.com"), false));
+}
+t("no city: Match Ops read gate refuses", () => assert.equal(matchOpsReadGate(noCity, "g@x.com").ok, false));
+// (No route-list check for a no-city row: the route list only binds confined rows. The gates above refuse it first.)
 
 console.log("\n── staff app (marked): the preset's grants, confined ──");
 for (const cap of ["matchops", "editMatches", "chats", "sendMessages", "growth"] as Capability[]) {
@@ -100,9 +117,13 @@ console.log("\n── desktop match management (Ryan 2026-12-03): marked on the 
     "/api/matchday/production/memberships/add", "/api/matchday/production/memberships/sub_1/end",
     "/api/matchday/production/strikes/5", "/api/admin/users", "/api/admin/credits", "/api/promos/create",
     "/api/promos/list", "/api/lookup/players", "/api/fields", "/api/partner-dashboards/cancellation-override",
-    "/api/schedule-master/remove", "/api/changelog", "/api/veo/intent", "/api/finance/pnl",
+    // RULE CHANGED (2026-12-10): /api/veo/intent left this list; Master Schedule's camera chip is an
+    // ops control, and the route now checks the match's city (assertMatchInScope). Listed above instead.
+    "/api/schedule-master/remove", "/api/changelog", "/api/veo/intentx", "/api/finance/pnl",
     "/api/lapsed-spots/extra", "/api/match-promotionx", "/api/slate-notes/../admin/users",
   ];
+  for (const r of ["/api/veo/intent", "/api/veo/slot-intent", "/api/field-ops/board", "/api/field-ops/write", "/api/field-ops/schedule-files", "/api/inventory/list"])
+    t(`ops route ${r} (2026-12-10)`, () => assert.equal(isCityManagerMatchRoute(r), true));
   for (const r of MATCH_ROUTES) t(`match route ${r}`, () => assert.equal(isCityManagerMatchRoute(r), true));
   for (const r of NOT_MATCH) t(`not a match route ${r}`, () => assert.equal(isCityManagerMatchRoute(r), false));
   t("the query string never widens it", () => assert.equal(isCityManagerMatchRoute("/api/admin/users?x=/api/lapsed-spots"), false));
@@ -121,8 +142,14 @@ console.log("\n── desktop match management (Ryan 2026-12-03): marked on the 
   t("marked: Admin (grantAccess) still refused", () => assert.equal(can(marked, "grantAccess", "g@x.com"), false));
   t("marked: confined route admits Lapsed Spots", () => assert.equal(assertConfinedRoute(marked, "https://x/api/lapsed-spots").ok, true));
   t("marked: confined route refuses a non-match route", () => assert.equal(assertConfinedRoute(marked, "https://x/api/admin/users").ok, false));
-  t("unmarked: confined route refuses Lapsed Spots (not one of the confined six)", () => assert.equal(assertConfinedRoute(preset, "https://x/api/lapsed-spots").ok, false));
-  t("unmarked desktop row is still confined", () => assert.equal(isCityManagerConfined(preset), true));
+  // RULE CHANGED (2026-12-10): an unmarked city manager with a city reaches the ops routes too.
+  t("unmarked: confined route admits Lapsed Spots", () => assert.equal(assertConfinedRoute(preset, "https://x/api/lapsed-spots").ok, true));
+  t("unmarked: confined route admits Field Ops", () => assert.equal(assertConfinedRoute(preset, "https://x/api/field-ops/board").ok, true));
+  t("unmarked: confined route admits Inventory edits", () => assert.equal(assertConfinedRoute(preset, "https://x/api/inventory/0b6c8c6e-1111-4222-8333-944455556666").ok, true));
+  t("unmarked: confined route still refuses User access", () => assert.equal(assertConfinedRoute(preset, "https://x/api/admin/users").ok, false));
+  t("unmarked: confined route still refuses Manager Pay admin", () => assert.equal(assertConfinedRoute(preset, "https://x/api/manager-pay/rates").ok, false));
+  t("a Warsaw-style confined account (not a city manager) still refuses Field Ops", () => assert.equal(assertConfinedRoute({ id: "w", city_identifier: "WAW" }, "https://x/api/field-ops/board").ok, false));
+  t("unmarked desktop row is no longer city-manager-confined", () => assert.equal(isCityManagerConfined(preset), false));
 }
 
 console.log(`\n${n} passed, 0 failed`);

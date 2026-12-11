@@ -119,7 +119,7 @@ export const MATCH_OPS_SECTIONS: MatchOpsSection[] = [
 
 /** The Match Ops pages a city manager opens on the desktop, by MATCH_OPS_SECTIONS key. Every key must
  *  resolve to a real section; Master Schedule's key is "master", not its href. */
-export const CITY_MANAGER_RAIL_KEYS: readonly string[] = ["gameday", "master", "slate-review", "lapsed-spots", "match-promotion"];
+export const CITY_MANAGER_RAIL_KEYS: readonly string[] = ["gameday", "player-lookup", "reviews", "master", "slate-review", "match-promotion", "fields", "ops", "inventory", "lapsed-spots"];
 
 // The sections this viewer may actually open (a bounce is worse than a hidden
 // item). Every rail/strip filters through this — the gate is still each route's.

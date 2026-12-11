@@ -83,6 +83,10 @@ scheduled run. Full reads of a whole list happen only in the night pass (`src/li
 
 ## Permissions
 
+**City managers (Ryan, 2026-12-10).** Default for city managers is full access to ops for their own
+city, scoped on the server. Only Finance, Growth, Tech, pay and staff admin are locked. Never lock an
+ops feature from city managers without Ryan asking for it.
+
 New rights follow the Phase 17 pattern: a migration adding the column off by
 default, read **fresh from the database on every request** with no JWT caching,
 granted to Ryan only, the E2E service account blocked at the database **keyed on

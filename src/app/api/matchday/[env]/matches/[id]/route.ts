@@ -8,6 +8,7 @@
 import { pathEnv, type PathEnv } from "@/lib/localMode";
 import { randomUUID } from "node:crypto";
 import { authenticateCapability } from "@/lib/capabilityAuth";
+import { cityNameFor } from "@/lib/cityScope";
 import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth"; // GET is a Match Ops READ (Part D round 2); PUT stays admin + EDIT MATCHES
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuardError, StageConfigError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
@@ -171,6 +172,20 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
   if (!auth.canEditMatches) {
     console.warn(`[edit-matches] 403: ${auth.email} attempted PUT /admin/matches/${id} without EDIT MATCHES`);
     return Response.json({ error: NO_EDIT_MATCHES }, { status: 403 });
+  }
+  /* A NEW FIELD STAYS IN THE CITY (2026-12-10). assertMatchInScope above checks the match as it is;
+   * a fieldId in the changes could move it onto another city's field. Same rule as create: a
+   * confined account (a city manager included) may only pick its own city's fields, and a failed
+   * field lookup refuses. Unconfined accounts skip this. */
+  if (auth.confinedCity && keys.includes("fieldId")) {
+    const cityName = cityNameFor(auth.confinedCity);
+    const raw = await apiGet<unknown[]>(env, "/admin/fields").catch(() => []);
+    const allowed = (Array.isArray(raw) ? raw : []).map((f) => f as Record<string, unknown>)
+      .filter((f) => (((f.city as Record<string, unknown> | undefined)?.name as string | undefined) ?? null) === cityName)
+      .map((f) => Number(f.id));
+    if (!allowed.includes(Number(changes.fieldId))) {
+      return Response.json({ error: `That field is not in ${cityName ?? auth.confinedCity}. A match can only move to your own city's fields.`, field: "fieldId" }, { status: 403 });
+    }
   }
   const actor = { canEditMatches: auth.canEditMatches, email: auth.email, userId: auth.appUserId };
 

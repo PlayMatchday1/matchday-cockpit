@@ -16,6 +16,8 @@ import { createClient } from "@supabase/supabase-js";
 import { computeManagerPayForWeek, ISO_DATE_RX, mondayOf } from "@/lib/managerPayCompute";
 import { getArrivalInfo } from "@/lib/managerPayArrival";
 import { refuseUnlessStaff } from "@/lib/adminSession";
+import { isConfined, confinedCity, type ConfinableRow } from "@/lib/cityConfinement";
+import { scopeWeekToCity } from "@/lib/appManagerPayScope";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -29,7 +31,7 @@ function constantTimeMatch(a: string, b: string): boolean {
 
 // Require a valid caller: CRON_SECRET, or a real Supabase session. 401 otherwise
 // — no anonymous access.
-async function requireSession(req: Request): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+async function requireSession(req: Request): Promise<{ ok: true; email: string | null } | { ok: false; status: number; error: string }> {
   const auth = req.headers.get("authorization") ?? "";
   if (!auth.startsWith("Bearer ")) return { ok: false, status: 401, error: "Missing Authorization header" };
   const token = auth.slice("Bearer ".length).trim();
@@ -40,7 +42,7 @@ async function requireSession(req: Request): Promise<{ ok: true } | { ok: false;
   if (!supabaseUrl || !supabaseKey) return { ok: false, status: 500, error: "Supabase env not configured" };
 
   const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret && constantTimeMatch(token, cronSecret)) return { ok: true };
+  if (cronSecret && constantTimeMatch(token, cronSecret)) return { ok: true, email: null };
 
   const sessionClient = createClient(supabaseUrl, supabaseKey, {
     global: { headers: { Authorization: `Bearer ${token}` } },
@@ -50,7 +52,7 @@ async function requireSession(req: Request): Promise<{ ok: true } | { ok: false;
   if (error || !data?.user) return { ok: false, status: 401, error: "Invalid session" };
   const staffRefusal = await refuseUnlessStaff(data.user.email);
   if (staffRefusal) return { ok: false, status: staffRefusal.status, error: "Not a cockpit user" };
-  return { ok: true };
+  return { ok: true, email: data.user.email ?? null };
 }
 
 export async function GET(req: Request) {
@@ -86,7 +88,21 @@ export async function GET(req: Request) {
   });
 
   try {
-    const payload = await computeManagerPayForWeek(supabase, weekStart, { isAdmin: true });
+    /* OTHER CITIES' PAY STAYS OTHER CITIES' (2026-12-10). This route only checked for a staff row, so a
+     * city-confined account (a city manager included) could read every city's week here; the staff
+     * app trimmed it afterwards. A confined caller now gets its own city only, by the same
+     * scopeWeekToCity the staff app uses (running it twice changes nothing), and an account confined
+     * to a city the Clubhouse cannot resolve gets nothing. The cron caller is unchanged. */
+    let scope: string | null = null;
+    if (gate.email) {
+      const { data: me } = await supabase.from("app_users").select("*").ilike("email", gate.email.replace(/[%_\\]/g, "\\$&")).maybeSingle();
+      if (me && isConfined(me as ConfinableRow)) {
+        scope = confinedCity(me as ConfinableRow);
+        if (!scope) return Response.json({ error: "Your account's city is not one the Clubhouse recognises." }, { status: 403 });
+      }
+    }
+    const full = await computeManagerPayForWeek(supabase, weekStart, { isAdmin: true });
+    const payload = scope ? scopeWeekToCity(full, scope) : full;
     const arrival = await getArrivalInfo(supabase, weekStart);
     return Response.json({
       ...payload,

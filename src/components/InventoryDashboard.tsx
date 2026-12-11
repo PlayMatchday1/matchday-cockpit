@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw, Link2, Check, Pencil, Trash2, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { isCityManager } from "@/lib/useAuth";
 import { useAuth } from "@/lib/useAuth";
 import CityChip from "@/components/CityChip";
 import { CITIES } from "@/lib/types";
@@ -36,9 +37,6 @@ async function bearerHeaders(): Promise<Record<string, string> | null> {
   if (!token) return null;
   return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 }
-
-const SELECT_COLS =
-  "id, submitted_at, name, city, white, green, orange, blue, black, red, balls, needs";
 
 // Literal bib colors (six). Counts are SETS.
 const BIB: Record<BibColorKey, { label: string; style: React.CSSProperties }> = {
@@ -73,12 +71,14 @@ export default function InventoryDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const { data, error: e } = await supabase
-        .from("inventory_submissions")
-        .select(SELECT_COLS)
-        .order("submitted_at", { ascending: false });
-      if (e) throw e;
-      setRows((data ?? []) as InventoryRow[]);
+      /* THROUGH /api/inventory/list (2026-12-10), which keeps a city-confined account (a city
+       * manager included) to its own city's rows. */
+      const headers = await bearerHeaders();
+      if (!headers) throw new Error("Your session has ended. Sign in again.");
+      const res = await fetch("/api/inventory/list", { headers, cache: "no-store" });
+      const j = (await res.json().catch(() => null)) as { rows?: InventoryRow[]; error?: string } | null;
+      if (!res.ok || !j?.rows) throw new Error(j?.error ?? `HTTP ${res.status}`);
+      setRows(j.rows);
       setSyncedAt(
         new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       );
@@ -141,7 +141,9 @@ export default function InventoryDashboard() {
 
   // --- admin edit / delete ---
   const { appUser } = useAuth();
-  const isAdmin = appUser?.is_admin === true;
+  /* A CITY MANAGER EDITS THEIR OWN CITY'S SUBMISSIONS (Ryan, 2026-12-10). The list they see is
+   * already their city only (/api/inventory/list), and every edit route checks the stored row's city. */
+  const isAdmin = appUser?.is_admin === true || isCityManager(appUser);
   const [editRow, setEditRow] = useState<InventoryRow | null>(null);
   const [deleteRow, setDeleteRow] = useState<InventoryRow | null>(null);
   const [busy, setBusy] = useState(false);

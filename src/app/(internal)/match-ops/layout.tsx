@@ -38,7 +38,10 @@ const CM_PAGE_PREFIXES = ["/match-ops/gameday", "/match-ops/master-schedule", "/
    * all navigate to /match-ops/matches/..., and chat and change-log links open /match-ops/match-panel/...
    * Their routes are on CITY_MANAGER_MATCH_ROUTES and serve a city manager, but the list above left
    * the pages out, so a manager who clicked through from Master Schedule got NotForRole. */
-  "/match-ops/matches", "/match-ops/match-panel"];
+  "/match-ops/matches", "/match-ops/match-panel",
+  /* OPS FOR THEIR OWN CITY BY DEFAULT (Ryan, 2026-12-10; CLAUDE.md "City managers"). Each page's
+   * routes scope to the session's city on the server (cityManagerMatchAccess.ts, cityConfinement.ts). */
+  "/match-ops/field-ops", "/match-ops/fields", "/match-ops/player-lookup", "/match-ops/reviews", "/match-ops/inventory"];
 function cityManagerMayOpen(pathname: string): boolean {
   if (pathname === "/match-ops" || pathname === "/match-ops/") return true;
   return CM_PAGE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));

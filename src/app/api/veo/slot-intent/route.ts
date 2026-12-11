@@ -20,9 +20,10 @@
 // player-visible and a person presses the button that writes it — see /api/veo/reconcile. Nothing
 // here reaches the MatchDay API at all.
 //
-// CONFINED ACCOUNTS ARE REFUSED, and it costs nothing to arrange: authenticateCrm runs
-// assertConfinedRoute over this path and the path is not on the allowlist. A pattern is fleet
-// configuration, the same judgement /api/veo/intent already makes.
+// A CITY MANAGER, FOR THEIR OWN CITY ONLY (2026-12-10). Other confined accounts are still refused by
+// the allowlist; a city manager reaches this route (cityManagerMatchAccess.ts) and may read or set a
+// pattern only when the slot's city is the session's city. The city comes from the request, so it
+// is compared with the session's before anything is read or written.
 import { localModeRefusal } from "@/lib/localMode";
 import { authenticateCrm } from "@/lib/crmAuth";
 import { slotKeyOf } from "@/lib/veoSchedule";
@@ -54,6 +55,7 @@ export async function GET(req: Request) {
   const u = new URL(req.url).searchParams;
   const k = keyFrom({ city: u.get("city"), field: u.get("field"), weekday: u.get("weekday"), hhmm: u.get("hhmm") });
   if (typeof k === "string") return Response.json({ error: k }, { status: 400 });
+  if (auth.confinedCity !== null && k.city !== auth.confinedCity) return Response.json({ error: "That slot is not in your city." }, { status: 403 });
   const { data, error } = await auth.supabase.from("veo_slot_intent")
     .select("enabled, set_by, set_at")
     .eq("city", k.city).eq("field", k.field).eq("weekday", k.weekday).eq("hhmm", k.hhmm).maybeSingle();
@@ -91,6 +93,7 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const k = keyFrom(body);
   if (typeof k === "string") return Response.json({ error: k }, { status: 400 });
+  if (auth.confinedCity !== null && k.city !== auth.confinedCity) return Response.json({ error: "That slot is not in your city." }, { status: 403 });
   const enabled = body.enabled === true;
 
   if (!enabled) {

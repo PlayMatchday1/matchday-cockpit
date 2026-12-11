@@ -9,8 +9,11 @@
 // row is a confined account: its own grants work (EDIT MATCHES, EDIT CREDITS), the city boundary
 // applies to every read and write (assertMatchInScope, playerCityAllowed, the per-route scope
 // checks), and every MatchDay write goes through recordWrite into change_log under their name.
-// Every route NOT below is refused exactly as before: Finance, Manager Pay admin, Partner
-// Dashboards, User access, Promo Codes, Fields, Player Lookup, Members, Tech, Settings.
+// SINCE 2026-12-10 a city manager with a city is a confined account on EVERY route (capabilities.ts
+// isCityManagerConfined), so the confined pages' routes (cityConfinement.ts: Gameday, Player Lookup,
+// Fields, Reviews, chats, Master Schedule's week) answer them too. This list adds the ops routes the
+// confined six never had. Refused as before: Finance, Manager Pay admin, Partner Dashboards, User
+// access, Members, Tech, Settings, and desktop Growth.
 //
 // AN EXPLICIT LIST, NOT A PREFIX OF /api/matchday/. That prefix also carries memberships and
 // strikes; a route added under it next month must be denied to a city manager by default.
@@ -43,6 +46,14 @@ export const CITY_MANAGER_MATCH_ROUTES: readonly RegExp[] = [
   /^\/api\/lapsed-spots$/,
   /^\/api\/slate-notes$/,
   /^\/api\/match-promotion$/,
+  /* OPS FOR THEIR OWN CITY, BY DEFAULT (Ryan, 2026-12-10; CLAUDE.md "City managers"). Each route below
+   * scopes to the session's city in its own handler:
+   *   Field Ops: board, write and schedule files keep to fields whose city resolves to the session's.
+   *   Inventory: the list and every edit, delete and manager removal judge the stored row's city.
+   *   Master Schedule's camera chip and pattern: assertMatchInScope, and the slot's city. */
+  /^\/api\/field-ops\/(board|write|schedule-files)$/,
+  /^\/api\/inventory\/(list|delete-manager|[0-9a-f-]{36})$/,
+  /^\/api\/veo\/(intent|slot-intent)$/,
 ];
 
 export function isCityManagerMatchRoute(pathname: string): boolean {
