@@ -546,7 +546,17 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
   const status = lib.slice(lib.indexOf("export async function coversStatus"), lib.indexOf("export const coversGet"));
   const at = (x: string) => { const i = gate.indexOf(x); return i < 0 ? Infinity : i; };
   is("coversGate's first act is the Match Ops read gate", at("await authenticateMatchOpsRead(req)") < Math.min(at("confinedCity"), at("coversTarget()"), at("canEditMatches")), true);
-  is("...it refuses a confined account", /auth\.confinedCity\) return \{ ok: false/.test(gate), true);
+  /* RULE CHANGED (Ryan, 2026-12-10: "open them to city managers for their city"). The gate no longer refuses every
+   * confined account; it refuses one whose city cannot be resolved and hands the rest a scope that every handler
+   * must check. Which confined accounts reach these routes at all is the route list's job (city managers only). */
+  is("...it refuses a confined account whose city cannot be resolved", /auth\.confined && \(!auth\.confinedCity \|\| !scopeName\)\) return \{ ok: false/.test(gate), true);
+  {
+    const dir = join(process.cwd(), "src/app/api/covers");
+    const files = (function walk(d: string): string[] { return readdirSync(d).flatMap((n) => { const q = join(d, n); return statSync(q).isDirectory() ? walk(q) : n === "route.ts" ? [q] : []; }); })(dir)
+      .filter((f) => !f.includes("/status/"));
+    const short = files.filter((f) => { const src = readFileSync(f, "utf8"); return (src.match(/export async function /g) ?? []).length !== (src.match(/\bscope(Field|Cover|Matches)\(/g) ?? []).length; });
+    is(`...every handler that takes an id checks it against the city (${files.length} route files; short: ${short.map((f) => f.slice(dir.length)).join(", ") || "none"})`, files.length >= 5 && short.length === 0, true);
+  }
   is("...it closes (503) without the Offers config", /coversTarget\(\)/.test(gate) && /status: 503/.test(gate), true);
   is("...writes need EDIT MATCHES and the signed-in person's email", /if \(write\)/.test(gate) && /!auth\.canEditMatches/.test(gate) && /!ctx\.staff/.test(gate), true);
   is("coversStatus also starts at the Match Ops read gate", /authenticateMatchOpsRead\(req\)/.test(status), true);

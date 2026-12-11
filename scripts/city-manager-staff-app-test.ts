@@ -124,6 +124,10 @@ console.log("\n── desktop match management (Ryan 2026-12-03): marked on the 
     "/api/schedule-master/remove", "/api/changelog", "/api/veo/intentx", "/api/finance/pnl",
     "/api/lapsed-spots/extra", "/api/match-promotionx", "/api/slate-notes/../admin/users",
   ];
+  for (const r of ["/api/covers/status", "/api/covers/fields/10", "/api/covers/fields/10/default", "/api/covers/matches", "/api/covers/matches/21917", "/api/covers/covers/5"])
+    t(`cover route ${r} (2026-12-10)`, () => assert.equal(isCityManagerMatchRoute(r), true));
+  for (const r of ["/api/covers/fields/x", "/api/covers/fields/10/other", "/api/covers/covers"])
+    t(`not a cover route ${r}`, () => assert.equal(isCityManagerMatchRoute(r), false));
   for (const r of ["/api/veo/intent", "/api/veo/slot-intent", "/api/field-ops/board", "/api/field-ops/write", "/api/field-ops/schedule-files", "/api/inventory/list"])
     t(`ops route ${r} (2026-12-10)`, () => assert.equal(isCityManagerMatchRoute(r), true));
   for (const r of MATCH_ROUTES) t(`match route ${r}`, () => assert.equal(isCityManagerMatchRoute(r), true));

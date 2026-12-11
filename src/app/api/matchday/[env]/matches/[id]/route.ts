@@ -9,6 +9,7 @@ import { pathEnv, type PathEnv } from "@/lib/localMode";
 import { randomUUID } from "node:crypto";
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { cityNameFor } from "@/lib/cityScope";
+import { fieldCityInScope } from "@/lib/fieldScope";
 import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth"; // GET is a Match Ops READ (Part D round 2); PUT stays admin + EDIT MATCHES
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuardError, StageConfigError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
@@ -74,7 +75,17 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string; id
       apiGet<unknown[]>(env, `/admin/fields`).catch(() => []),
       apiGet<unknown[]>(env, `/admin/matches/${id}/players`).catch(() => []),
     ]);
-    const fieldList = (fields as Record<string, unknown>[]).map((f) => ({
+    /* A CITY-CONFINED CALLER (a city manager, Ryan 2026-12-10) IS OFFERED ITS OWN CITY'S FIELDS ONLY,
+     * by the same fieldCityInScope the template route uses. The PUT refuses a field outside the city
+     * anyway; this keeps the web editor's and the staff app's dropdowns (both read this list) from
+     * offering one. The match's own current field stays listed so the form can show it. */
+    const bound = { confined: auth.confined, confinedCity: auth.confinedCity };
+    const currentFieldId = Number(((match.field as Record<string, unknown> | undefined)?.id) ?? match.fieldId);
+    const scopedFields = auth.confined
+      ? (fields as Record<string, unknown>[]).filter((f) => Number(f.id) === currentFieldId
+          || fieldCityInScope(bound, f.city as Parameters<typeof fieldCityInScope>[1]))
+      : (fields as Record<string, unknown>[]);
+    const fieldList = scopedFields.map((f) => ({
       id: f.id as number, title: (f.title as string | undefined)?.trim() ?? `Field ${f.id}`,
       city: ((f.city as Record<string, unknown> | undefined)?.name as string | undefined) ?? null,
     }));

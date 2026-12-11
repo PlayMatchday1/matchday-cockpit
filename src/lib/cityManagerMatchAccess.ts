@@ -54,6 +54,9 @@ export const CITY_MANAGER_MATCH_ROUTES: readonly RegExp[] = [
   /^\/api\/field-ops\/(board|write|schedule-files)$/,
   /^\/api\/inventory\/(list|delete-manager|[0-9a-f-]{36})$/,
   /^\/api\/veo\/(intent|slot-intent)$/,
+  /* Field cover photos (Ryan, 2026-12-10): every field, cover and match id is checked against the
+   * session's city in fieldCoversServer.ts (scopeField / scopeCover / scopeMatches). */
+  /^\/api\/covers\/(status|fields\/\d+(\/default)?|matches(\/\d+)?|covers\/\d+)$/,
 ];
 
 export function isCityManagerMatchRoute(pathname: string): boolean {

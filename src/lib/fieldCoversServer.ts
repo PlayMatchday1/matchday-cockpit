@@ -3,7 +3,10 @@ import "server-only";
 //
 // THE GATE, in order (every route calls coversGate first):
 //   1. Signed in with Match Ops read (authenticateMatchOpsRead: the E2E service account is refused there by email).
-//   2. Not confined to a city. Covers are a field-wide setting and these routes take bare field and match ids.
+//   2. A city-confined account (a city manager, Ryan 2026-12-10: "open them to city managers for their city")
+//      acts only on its own city: every field id is checked against the covers backend's own field list, a cover id
+//      must belong to one of the city's fields, and every match id must be in the city (scope* below). Deny on any
+//      failed lookup. Other confined accounts never reach these routes (the confined route list).
 //   3. The target: the same config every Offers route uses (src/lib/offersConfig.ts: OFFERS_ENV, OFFERS_API_BASE_URL
 //      and the credentials, all checked against the write client's own host allowlist). Covers ship with Offers in
 //      1.88 on the same backend, so they talk to the same place. Unset or wrong, 503 and no request leaves.
@@ -15,7 +18,10 @@ import "server-only";
 // stores nothing); a verdict from a read-back of the API, not from the 2xx. Never log a body that holds a person.
 
 import { randomUUID } from "node:crypto";
-import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
+import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth";
+import { cityNameFor } from "@/lib/cityScope";
+import { CONFINED_CITY_ERROR } from "@/lib/cityConfinement";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, type ClientEnv, type WriteActor } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { LOCAL_MDAPI_HOST } from "@/lib/localMode";
@@ -25,7 +31,9 @@ import { staffEmailOf, WHO_ARE_YOU } from "@/lib/staffIdentity";
 import { S3_HOSTS, presignedPutHeaders, fieldUploadTag } from "@/lib/fieldPhotos";
 import { COVERS_UNAVAILABLE, coverFileProblem, type CoverVerdict } from "@/lib/fieldCovers";
 
-export type CoversCtx = { env: ClientEnv; baseUrl: string; email: string; actor: WriteActor; staff: string | null; canEdit: boolean };
+export type CoversCtx = { env: ClientEnv; baseUrl: string; email: string; actor: WriteActor; staff: string | null; canEdit: boolean;
+  /** null = unconfined. Otherwise the city's code (ATX) and the name the API uses (Austin). */
+  scope: { city: string; cityName: string } | null; sb: SupabaseClient };
 
 /** The target, or null when cover photos are not available here (see 3 above). Read per request. */
 export function coversTarget(): { env: ClientEnv; baseUrl: string } | null {
@@ -37,12 +45,14 @@ export function coversTarget(): { env: ClientEnv; baseUrl: string } | null {
 export async function coversGate(req: Request, write: boolean): Promise<{ ok: true; ctx: CoversCtx } | { ok: false; res: Response }> {
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return { ok: false, res: Response.json({ error: auth.error }, { status: auth.status }) };
-  if (auth.confinedCity) return { ok: false, res: Response.json({ error: "Cover photos are managed by Match Ops, not per city." }, { status: 403 }) };
+  const scopeName = auth.confinedCity ? cityNameFor(auth.confinedCity) : null;
+  if (auth.confined && (!auth.confinedCity || !scopeName)) return { ok: false, res: Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 }) };
   const target = coversTarget();
   if (!target) return { ok: false, res: Response.json({ error: COVERS_UNAVAILABLE, unavailable: true }, { status: 503 }) };
   const ctx: CoversCtx = {
     env: target.env, baseUrl: target.baseUrl, email: auth.email, canEdit: auth.canEditMatches, staff: staffEmailOf(auth.email),
     actor: { canEditMatches: auth.canEditMatches, email: auth.email, userId: auth.appUserId },
+    scope: auth.confined && auth.confinedCity && scopeName ? { city: auth.confinedCity, cityName: scopeName } : null, sb: auth.supabase,
   };
   if (write) {
     if (!auth.canEditMatches) {
@@ -60,9 +70,59 @@ export async function coversStatus(req: Request): Promise<Response> {
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const env = coversTarget()?.env ?? null;
   return Response.json({
-    available: env !== null && !auth.confinedCity, env, canEdit: auth.canEditMatches,
-    reason: env === null ? COVERS_UNAVAILABLE : auth.confinedCity ? "Cover photos are managed by Match Ops, not per city." : null,
+    available: env !== null && (!auth.confined || !!auth.confinedCity), env, canEdit: auth.canEditMatches,
+    reason: env === null ? COVERS_UNAVAILABLE : auth.confined && !auth.confinedCity ? CONFINED_CITY_ERROR : null,
   });
+}
+
+/* ── THE CITY BOUNDARY (2026-12-10) ─────────────────────────────────────────────────────────────
+ * Each returns null when the request may go on, or the refusal to send. Unconfined: always null.
+ * The covers backend may be staging (OFFERS_ENV), whose ids are not production's, so fields and
+ * staging matches are judged by that backend itself; only production matches use the mirror. */
+const NOT_YOURS = () => Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
+export async function scopeField(ctx: CoversCtx, fieldId: number): Promise<Response | null> {
+  if (!ctx.scope) return null;
+  try {
+    const raw = await coversGet<unknown>(ctx, "/admin/fields");
+    const arr = (Array.isArray(raw) ? raw : ((raw as { data?: unknown[] })?.data ?? [])) as Record<string, unknown>[];
+    const f = arr.find((x) => Number(x.id) === fieldId);
+    const city = ((f?.city as Record<string, unknown> | undefined)?.name as string | undefined) ?? null;
+    return f && city === ctx.scope.cityName ? null : NOT_YOURS();
+  } catch { return NOT_YOURS(); }
+}
+/** The cover must be one of this field's, and the field in the city. */
+export async function scopeCover(ctx: CoversCtx, coverId: number, fieldId: number): Promise<Response | null> {
+  if (!ctx.scope) return null;
+  const f = await scopeField(ctx, fieldId);
+  if (f) return f;
+  try {
+    const list = await coversGet<{ covers?: { id: number }[] }>(ctx, `/admin/fields/${fieldId}/covers`);
+    return (list.covers ?? []).some((c) => c.id === coverId) ? null : NOT_YOURS();
+  } catch { return NOT_YOURS(); }
+}
+const STAGING_MATCH_CHECKS = 30;
+export async function scopeMatches(ctx: CoversCtx, matchIds: number[]): Promise<Response | null> {
+  if (!ctx.scope) return null;
+  if (ctx.env === "production") {
+    const { data, error } = await ctx.sb.from("mdapi_matches").select("api_id, city_identifier").in("api_id", matchIds);
+    const ok = !error && matchIds.every((id) => (data ?? []).some((r) => Number(r.api_id) === id && r.city_identifier === ctx.scope!.city));
+    if (ok) return null;
+    // The mirror can be a day old: a refused id is confirmed live before the refusal stands.
+    for (const id of matchIds.filter((id) => !(data ?? []).some((r) => Number(r.api_id) === id && r.city_identifier === ctx.scope!.city))) {
+      const s = await assertMatchInScope(ctx.sb, ctx.scope.city, id, "production");
+      if (!s.ok) return NOT_YOURS();
+    }
+    return null;
+  }
+  if (matchIds.length > STAGING_MATCH_CHECKS) return Response.json({ error: `Send at most ${STAGING_MATCH_CHECKS} matches at a time.` }, { status: 400 });
+  for (const id of matchIds) {
+    try {
+      const m = await coversGet<Record<string, unknown>>(ctx, `/admin/matches/${id}`);
+      const city = (((m.field as Record<string, unknown> | undefined)?.city as Record<string, unknown> | undefined)?.name as string | undefined) ?? null;
+      if (city !== ctx.scope.cityName) return NOT_YOURS();
+    } catch { return NOT_YOURS(); }
+  }
+  return null;
 }
 
 export const coversGet = <T>(ctx: CoversCtx, path: string, query?: Record<string, string | number | boolean>) => apiGet<T>(ctx.env, path, query, ctx.baseUrl);

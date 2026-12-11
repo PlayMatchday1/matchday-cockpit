@@ -1,6 +1,6 @@
 // PUT /api/covers/fields/{fieldId}/default — replace the field's Default cover: multipart { file }. That is
 // fields.cover_s3_key: every match on Default AND the Field Partners card. Read back from the covers list.
-import { coversGate, coversGet, coverWrite, fileFrom, idParam, uploadCoverImage } from "@/lib/fieldCoversServer";
+import { scopeField, coversGate, coversGet, coverWrite, fileFrom, idParam, uploadCoverImage } from "@/lib/fieldCoversServer";
 import type { FieldCovers } from "@/lib/fieldCovers";
 
 export const runtime = "nodejs";
@@ -12,6 +12,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ fieldId: string
   if (!g.ok) return g.res;
   const fieldId = idParam((await ctx.params).fieldId);
   if (!fieldId) return Response.json({ error: "A numeric field id is required." }, { status: 400 });
+  { const refused = await scopeField(g.ctx, fieldId); if (refused) return refused; }
   const f = await fileFrom(req);
   if (!f.ok) return f.res;
   const up = await uploadCoverImage(g.ctx, fieldId, "cover", f.file);

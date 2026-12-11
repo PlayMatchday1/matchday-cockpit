@@ -4,7 +4,7 @@
 //   PUT    multipart { file, fieldId }  replace the image
 //   DELETE ?fieldId=  remove: soft delete, every match using it back to Default (one backend transaction)
 // fieldId names the field whose list is the read-back.
-import { coversGate, coversGet, coverWrite, fileFrom, idParam, upstreamMessage, uploadCoverImage } from "@/lib/fieldCoversServer";
+import { scopeCover, coversGate, coversGet, coverWrite, fileFrom, idParam, upstreamMessage, uploadCoverImage } from "@/lib/fieldCoversServer";
 import { coverNameProblem, type FieldCovers } from "@/lib/fieldCovers";
 
 export const runtime = "nodejs";
@@ -20,6 +20,11 @@ export async function GET(req: Request, ctx: Ctx) {
   if (!g.ok) return g.res;
   const coverId = idParam((await ctx.params).coverId);
   if (!coverId) return Response.json({ error: "A numeric cover id is required." }, { status: 400 });
+  if (g.ctx.scope) {
+    const fid = idParam(new URL(req.url).searchParams.get("fieldId") ?? "");
+    if (!fid) return Response.json({ error: "A numeric field id is required." }, { status: 400 });
+    const refused = await scopeCover(g.ctx, coverId, fid); if (refused) return refused;
+  }
   try {
     return Response.json(await coversGet(g.ctx, `/admin/field-covers/${coverId}/usage`));
   } catch (e) {
@@ -34,6 +39,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   const body = (await req.json().catch(() => null)) as { name?: unknown; fieldId?: unknown } | null;
   const fieldId = idParam(String(body?.fieldId ?? ""));
   if (!coverId || !fieldId) return Response.json({ error: "Numeric cover and field ids are required." }, { status: 400 });
+  { const refused = await scopeCover(g.ctx, coverId, fieldId); if (refused) return refused; }
   const name = String(body?.name ?? "").replace(/\s+/g, " ").trim();
   let current: FieldCovers;
   try { current = await coversGet<FieldCovers>(g.ctx, `/admin/fields/${fieldId}/covers`); }
@@ -58,6 +64,7 @@ export async function PUT(req: Request, ctx: Ctx) {
   if (!f.ok) return f.res;
   const fieldId = idParam(String(f.form.get("fieldId") ?? ""));
   if (!coverId || !fieldId) return Response.json({ error: "Numeric cover and field ids are required." }, { status: 400 });
+  { const refused = await scopeCover(g.ctx, coverId, fieldId); if (refused) return refused; }
   const up = await uploadCoverImage(g.ctx, fieldId, "extraCover", f.file);
   if (!up.ok) return Response.json({ verdict: up.verdict, error: up.error }, { status: 502 });
   const w = await coverWrite(g.ctx, {
@@ -75,6 +82,7 @@ export async function DELETE(req: Request, ctx: Ctx) {
   const coverId = idParam((await ctx.params).coverId);
   const fieldId = idParam(new URL(req.url).searchParams.get("fieldId") ?? "");
   if (!coverId || !fieldId) return Response.json({ error: "Numeric cover and field ids are required." }, { status: 400 });
+  { const refused = await scopeCover(g.ctx, coverId, fieldId); if (refused) return refused; }
   const w = await coverWrite<{ upcomingMatchesReset: number; matchesReset: number }>(g.ctx, {
     what: "remove", method: "DELETE", path: `/admin/field-covers/${coverId}`,
     logBody: { field_id: fieldId, cover_id: coverId },

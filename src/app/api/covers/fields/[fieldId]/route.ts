@@ -1,7 +1,7 @@
 // GET  /api/covers/fields/{fieldId} — the field's Default and extra covers, each with its upcoming-match count.
 // POST /api/covers/fields/{fieldId} — add an extra cover: multipart { name, file }. Upload, then register; the
 //      verdict is the register's, read back from the list (the new id with that name and that file).
-import { coversGate, coversGet, coverWrite, fileFrom, idParam, upstreamMessage, uploadCoverImage } from "@/lib/fieldCoversServer";
+import { scopeField, coversGate, coversGet, coverWrite, fileFrom, idParam, upstreamMessage, uploadCoverImage } from "@/lib/fieldCoversServer";
 import { coverNameProblem, type CoverView, type FieldCovers } from "@/lib/fieldCovers";
 
 export const runtime = "nodejs";
@@ -15,6 +15,7 @@ export async function GET(req: Request, ctx: Ctx) {
   if (!g.ok) return g.res;
   const fieldId = idParam((await ctx.params).fieldId);
   if (!fieldId) return Response.json({ error: "A numeric field id is required." }, { status: 400 });
+  { const refused = await scopeField(g.ctx, fieldId); if (refused) return refused; }
   try {
     return Response.json(await coversGet<FieldCovers>(g.ctx, `/admin/fields/${fieldId}/covers`));
   } catch (e) {
@@ -27,6 +28,7 @@ export async function POST(req: Request, ctx: Ctx) {
   if (!g.ok) return g.res;
   const fieldId = idParam((await ctx.params).fieldId);
   if (!fieldId) return Response.json({ error: "A numeric field id is required." }, { status: 400 });
+  { const refused = await scopeField(g.ctx, fieldId); if (refused) return refused; }
   const f = await fileFrom(req);
   if (!f.ok) return f.res;
   const name = String(f.form.get("name") ?? "").replace(/\s+/g, " ").trim();

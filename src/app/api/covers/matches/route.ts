@@ -1,6 +1,6 @@
 // PUT /api/covers/matches { matchIds: number[], coverId: number | null } — "Apply to other upcoming matches".
 // All-or-nothing on the backend. LANDED only when EVERY match reads back with the cover; one log entry per batch.
-import { coversGate, coversGet, coverWrite, idParam } from "@/lib/fieldCoversServer";
+import { scopeMatches, coversGate, coversGet, coverWrite, idParam } from "@/lib/fieldCoversServer";
 import type { MatchCover } from "@/lib/fieldCovers";
 
 export const runtime = "nodejs";
@@ -16,6 +16,7 @@ export async function PUT(req: Request) {
   if (!ids.length || ids.length > 200 || ids.some((x) => x === null) || new Set(ids).size !== ids.length) return Response.json({ error: "Send 1 to 200 distinct match ids." }, { status: 400 });
   if (body?.coverId !== null && coverId === null) return Response.json({ error: "Send a cover id, or null for Default." }, { status: 400 });
   const matchIds = ids as number[];
+  { const refused = await scopeMatches(g.ctx, matchIds); if (refused) return refused; }
   const readAll = async () => {
     const rows = await Promise.all(matchIds.map((id) => coversGet<MatchCover>(g.ctx, `/admin/matches/${id}/cover`)));
     return { matches: rows.map((m) => ({ matchId: m.matchId, coverId: m.cover?.id ?? null, coverName: m.cover?.name ?? "Default" })) } as Record<string, unknown>;
