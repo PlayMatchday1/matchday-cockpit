@@ -235,14 +235,14 @@ function SelectBar(props: {
   const selectAll = (
     <label className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: MUTED }}>
       <input type="checkbox" data-testid="queue-select-all" checked={all} onChange={() => props.onSelectAll(!all)} className="h-4 w-4 accent-[#0e3b2c]" />
-      Select all{props.allIds.length ? ` ${props.allIds.length}` : ""}
+      {n === 0 ? `Select all${props.allIds.length ? ` ${props.allIds.length}` : ""}` : "All"}
     </label>
   );
   if (n === 0) return <div className="-mt-1 flex items-center">{selectAll}</div>;
   return (
     <div data-testid="queue-select-bar" className="relative flex flex-wrap items-center gap-2 rounded-[10px] bg-[#f7f7f3] px-3 py-2 text-[12px]" style={{ color: INK }}>
       {selectAll}
-      <span className="font-semibold" data-testid="queue-selected-count">{n} selected</span>
+      {/* The count is on Mark done (N); a separate "N selected" pushed the bar to two lines in the 360px queue. */}
       <span className="flex-1" />
       <button type="button" onClick={props.onExitSelect} className="font-semibold" style={{ color: MUTED }}>Clear</button>
       <button type="button" data-testid="queue-assign-selected" onClick={() => setAssignOpen((o) => !o)}
