@@ -53,6 +53,8 @@ export const CITY_SECTIONS: RailItem[] = [
     desc: "One player in your city: account, membership, matches", icon: iconFor("player-lookup") },
   { key: "city-mo-reviews", group: MATCHES, label: "Match Reviews", href: "/match-ops/reviews",
     desc: "Per-match ratings and manager standings", icon: iconFor("reviews") },
+  { key: "city-mo-promos", group: MATCHES, label: "Promo Codes", href: "/match-ops/promos",
+    desc: "Discount codes that work in your city, read only", icon: iconFor("promos") },
   { key: "city-mo-fields", group: FIELDS, label: "Fields", href: "/match-ops/fields",
     desc: "Your city's pitches and their details", icon: iconFor("fields") },
   { key: "city-mo-field-ops", group: FIELDS, label: "Field Ops", href: "/match-ops/field-ops",

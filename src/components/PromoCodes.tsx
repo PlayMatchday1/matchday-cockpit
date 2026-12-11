@@ -8,6 +8,7 @@
 // REDEEMED everywhere is lib/promoRedemptions (our copy), never MatchDay's usageCount. All times are TRUE UTC shown in America/Chicago
 // (promoTz) — the OPPOSITE model from the match screens; the two must never share helpers.
 
+import { cityFromAbbr } from "@/lib/cityMap";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { byTime, money, type UseRow } from "@/lib/promoUsesModel";
 import { leftFromStats, notPlayedLine, type RedemptionStats } from "@/lib/promoRedemptions";
@@ -33,11 +34,16 @@ async function authFetch(path: string, init?: RequestInit): Promise<Response> {
   return fetch(path, { ...init, headers: { ...(init?.headers ?? {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, cache: "no-store" });
 }
 
+const cityNameOf = (abbr: string) => cityFromAbbr(abbr) ?? abbr;
+
 type ListResp = {
   data: PromoRow[]; totalItems: number; nowIso: string; error?: string;
   // ?all=1 only. rawCount vs distinctCount is the no-ORDER-BY trap made visible: if the API handed
   // back the same row twice while assembling, these differ.
   rawCount?: number; distinctCount?: number; elapsedMs?: number; complete?: boolean;
+  // A city-confined caller (a city manager, 2026-12-10): its city, and how many field- or
+  // match-limited codes were left out (promoCityScope.ts).
+  scopeCity?: string; hiddenLimited?: number;
 };
 
 type Assembly = { raw: number; distinct: number; total: number; ms: number; complete: boolean };
@@ -154,6 +160,7 @@ export default function PromoCodes() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [justCreated, setJustCreated] = useState<PromoRow[]>([]);
+  const [scopeNote, setScopeNote] = useState<{ city: string; hidden: number; searching: boolean } | null>(null);
 
   const [detailId, setDetailId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -194,6 +201,7 @@ export default function PromoCodes() {
     try {
       const [l, p] = await Promise.all([getList({ bucket: "live", all: 1 }), getList({ bucket: "past", all: 1 })]);
       setLive({ rows: sortByCreatedDesc(l.data), total: l.totalItems, page: 1 });
+      setScopeNote(l.scopeCity ? { city: l.scopeCity, hidden: (l.hiddenLimited ?? 0) + (p.hiddenLimited ?? 0), searching: false } : null);
       setPast({ rows: sortByCreatedDesc(p.data), total: p.totalItems, page: 1 });
       setAssembly({
         live: { raw: l.rawCount ?? l.data.length, distinct: l.distinctCount ?? l.data.length, total: l.totalItems, ms: l.elapsedMs ?? 0, complete: l.complete !== false },
@@ -211,6 +219,7 @@ export default function PromoCodes() {
     try {
       const r = await getList({ code: text, page: 1 });
       setSearch({ rows: r.data, total: r.totalItems, page: 1 });
+      setScopeNote(r.scopeCity ? { city: r.scopeCity, hidden: r.hiddenLimited ?? 0, searching: true } : null);
       setNowIso(r.nowIso);
       // auto-expand PAST if the search hit there
       if (r.data.some((row) => promoBucket(row, r.nowIso) === "past")) setPastOpen(true);
@@ -324,6 +333,16 @@ export default function PromoCodes() {
           <div className="htop">
             <div>
               <h1 className="h1">Promo Codes</h1>
+              {scopeNote ? (
+                <p className="sub" data-testid="promo-scope" style={{ margin: "4px 0 0", fontSize: 13, color: "#5f6b66" }}>
+                  {`Codes that work in ${cityNameOf(scopeNote.city)}, read only. `}
+                  {scopeNote.hidden > 0
+                    ? scopeNote.searching
+                      ? `${scopeNote.hidden} matching code${scopeNote.hidden === 1 ? " is" : "s are"} limited to other cities' fields or matches, or could not be checked.`
+                      : `${scopeNote.hidden} code${scopeNote.hidden === 1 ? " is" : "s are"} limited to particular fields or matches and not listed here; search a code to check whether it includes ${cityNameOf(scopeNote.city)}.`
+                    : ""}
+                </p>
+              ) : null}
 
             </div>
             <span className="newwrap">

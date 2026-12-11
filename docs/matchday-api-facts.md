@@ -9255,6 +9255,12 @@ holdout 0 unless raised.
   spots at match price + NEW_USERS 100% code and `123ref` discounts on first-time players' first-match-day
   bookings) ÷ first-time players. Oct 11–Nov 9 read: free $841 (76, equal to Free First Match's "Free
   spots given"), codes $2,090 (186), referral $0, Total $8.97 vs ad-only $5.89.
+- **A code's fields and matches are on the DETAIL only (read 2026-12-10).** `GET /admin/promocodes/{id}` (through
+  `/api/promos/detail/{id}`, codes 21235 SPECIFIC_FIELDS and 11990 SPECIFIC_MATCHES) carries `fieldPromocodes[]`
+  `{id, fieldId, promocodeId, createdAt, updatedAt, field{..., cityId, abbr, id}}` and `matchPromocodes[]`
+  `{id, matchId, promocodeId, createdAt, updatedAt, match{..., fieldId, ...}}`. List rows carry neither. On 2026-12-10
+  39 live codes were limited (25 SPECIFIC_FIELDS, 14 SPECIFIC_MATCHES) of 6,690 in the mirror. Used by
+  `lib/promoCityScope.ts` to scope Promo Codes for a city manager.
 - **The promo mirror carries no city.** `mdapi_promocodes` has no city or field list (`target_match_type`
   SPECIFIC_FIELDS says only that one exists). A code's city is read from where its bookings were.
 

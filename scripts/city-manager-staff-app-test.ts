@@ -42,6 +42,8 @@ for (const cap of ["growth", "lifecycle", "finance", "grantAccess"] as Capabilit
 t("desktop EDIT CREDITS follows the column (off in the preset)", () => assert.equal(can(desk, "editCredits", "g@x.com"), false));
 t("desktop + EDIT CREDITS ticked: granted", () => assert.equal(can({ ...desk, can_edit_credits: true }, "editCredits", "g@x.com"), true));
 t("desktop Match Ops read gate admits", () => assert.equal(matchOpsReadGate(desk, "g@x.com").ok, true));
+t("Promo Codes read only: MANAGE PROMOS refused even when ticked (2026-12-10)", () => assert.equal(can({ ...desk, can_manage_promos: true }, "managePromos", "g@x.com"), false));
+t("...the promo list route is on their route list", () => assert.equal(assertConfinedRoute(desk, "https://x/api/promos/list").ok, true));
 t("not city-manager-confined on the desktop", () => assert.equal(isCityManagerConfined(desk), false));
 const noCity = { ...preset, city_identifier: null };
 t("a city manager with NO city: still city-manager-confined", () => assert.equal(isCityManagerConfined(noCity), true));

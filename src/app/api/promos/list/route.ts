@@ -10,6 +10,31 @@ import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
 import type { PromoRow } from "@/lib/promoModel";
 import { createClient } from "@supabase/supabase-js";
 import { statsFor } from "@/lib/promoRedemptions";
+import { isLimitedPromo, promoInCity, LIMITED_CHECKS } from "@/lib/promoCityScope";
+
+/* A CITY-CONFINED CALLER (a city manager, Ryan 2026-12-10) GETS ITS CITY'S CODES: every code that
+ * works in all cities, and a field- or match-limited code only once it is checked to include the
+ * city (promoCityScope.ts). Browsing does not check limited codes (one detail read each) and reports
+ * how many it left out; a code search checks up to LIMITED_CHECKS, one read at a time. */
+async function scopeRows(rows: PromoRow[], city: string, checkLimited: boolean): Promise<{ rows: PromoRow[]; hiddenLimited: number }> {
+  const out: PromoRow[] = [];
+  let hiddenLimited = 0, checks = 0;
+  const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim(), key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const sb = sbUrl && key ? createClient(sbUrl, key, { auth: { persistSession: false } }) : null;
+  for (const r of rows) {
+    if (!isLimitedPromo(r.targetMatchType)) { out.push(r); continue; }
+    if (!checkLimited || !sb || checks >= LIMITED_CHECKS) { hiddenLimited++; continue; }
+    checks++;
+    try {
+      const d = await getMatchdayApiClient().get<Record<string, unknown>>(`/admin/promocodes/${r.id}`);
+      const detail = (d && typeof d === "object" && "data" in d ? (d as { data: Record<string, unknown> }).data : d) ?? {};
+      if (await promoInCity(sb, detail, city)) out.push(r); else hiddenLimited++;
+    } catch {
+      hiddenLimited++; // a failed check never widens the list
+    }
+  }
+  return { rows: out, hiddenLimited };
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,6 +65,8 @@ export async function GET(req: Request) {
     }
   }
 
+  if (auth.confined && !auth.confinedCity) return Response.json({ error: "Your account's city is not one the Clubhouse recognises." }, { status: 403 });
+  const city = auth.confined ? auth.confinedCity : null;
   const code = (url.searchParams.get("code") ?? "").trim();
   const bucket = url.searchParams.get("bucket") === "live" ? "live" : "past";
   const page = Math.max(1, Number(url.searchParams.get("page") ?? "1") || 1);
@@ -92,8 +119,11 @@ export async function GET(req: Request) {
         }
       }));
 
+      const all = [...byId.values()];
+      const sc = city ? await scopeRows(all, city, false) : null;
       return Response.json({
-        data: [...byId.values()],
+        data: sc ? sc.rows : all,
+        ...(sc ? { scopeCity: city, hiddenLimited: sc.hiddenLimited } : {}),
         totalItems,
         rawCount,                       // rows the API handed back, duplicates included
         distinctCount: byId.size,       // after dedupe — a gap between these two IS the trap firing
@@ -110,7 +140,9 @@ export async function GET(req: Request) {
   try {
     const client = getMatchdayApiClient();
     const r = await client.get<{ data?: PromoRow[]; totalItems?: number }>("/api/v1/admin/promocodes", query);
-    return Response.json({ data: r.data ?? [], totalItems: r.totalItems ?? 0, nowIso, page, pageSize: PAGE });
+    const sc = city ? await scopeRows(r.data ?? [], city, !!code) : null;
+    return Response.json({ data: sc ? sc.rows : (r.data ?? []), totalItems: r.totalItems ?? 0, nowIso, page, pageSize: PAGE,
+      ...(sc ? { scopeCity: city, hiddenLimited: sc.hiddenLimited } : {}) });
   } catch (e) {
     const msg = e instanceof MatchdayApiError ? `promo list HTTP ${e.status}` : e instanceof Error ? e.message : String(e);
     return Response.json({ error: msg }, { status: 502 });

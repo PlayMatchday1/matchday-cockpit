@@ -41,7 +41,9 @@ const CM_PAGE_PREFIXES = ["/match-ops/gameday", "/match-ops/master-schedule", "/
   "/match-ops/matches", "/match-ops/match-panel",
   /* OPS FOR THEIR OWN CITY BY DEFAULT (Ryan, 2026-12-10; CLAUDE.md "City managers"). Each page's
    * routes scope to the session's city on the server (cityManagerMatchAccess.ts, cityConfinement.ts). */
-  "/match-ops/field-ops", "/match-ops/fields", "/match-ops/player-lookup", "/match-ops/reviews", "/match-ops/inventory"];
+  "/match-ops/field-ops", "/match-ops/fields", "/match-ops/player-lookup", "/match-ops/reviews", "/match-ops/inventory",
+  /* Promo Codes, read only, their city (Ryan, 2026-12-10): /api/promos/list and /detail scope it (promoCityScope.ts). */
+  "/match-ops/promos"];
 function cityManagerMayOpen(pathname: string): boolean {
   if (pathname === "/match-ops" || pathname === "/match-ops/") return true;
   return CM_PAGE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));

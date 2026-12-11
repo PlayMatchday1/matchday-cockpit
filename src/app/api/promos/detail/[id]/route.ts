@@ -6,6 +6,7 @@ import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
 import { toPromoUsers, type PromoRow } from "@/lib/promoModel";
 import { createClient } from "@supabase/supabase-js";
 import { statsFor, type RedemptionStats } from "@/lib/promoRedemptions";
+import { promoInCity } from "@/lib/promoCityScope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,8 +31,19 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // read is reported as such, never as 0.
     // THE LINKED PLAYERS ARE TRIMMED (2026-12-05): userPromocodes carries each player's whole record
     // (address, location, credit). Only id, name, email and phone go to the browser (toPromoUsers).
+    /* A CITY-CONFINED CALLER (a city manager, 2026-12-10): a field- or match-limited code outside its
+     * city is refused, and the players linked to a SPECIFIC_USERS code (names, emails, phones, from
+     * any city) are not sent, only how many there are. promoCityScope.ts. */
+    if (auth.confined) {
+      const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim(), sbKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+      if (!auth.confinedCity || !sbUrl || !sbKey
+          || !(await promoInCity(createClient(sbUrl, sbKey, { auth: { persistSession: false } }), d as unknown as Record<string, unknown>, auth.confinedCity))) {
+        return Response.json({ error: "That code is limited to fields or matches outside your city." }, { status: 403 });
+      }
+    }
     const { usageCount: _drop, userPromocodes, ...rest } = d as Detail & { userPromocodes?: unknown }; void _drop;
-    const promo = { ...rest, users: toPromoUsers(userPromocodes) };
+    const linked = toPromoUsers(userPromocodes);
+    const promo = auth.confined ? { ...rest, users: [], usersHidden: linked.length } : { ...rest, users: linked };
     let redeemed: RedemptionStats | null = null, redeemedError: string | null = null;
     try {
       const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim(), key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();

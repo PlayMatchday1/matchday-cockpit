@@ -105,6 +105,8 @@ function confinedBlocks(row: CapRow | null | undefined, cap: Capability): boolea
    * Growth, Tech, pay and staff admin). The staff app's Growth tab (2026 Daily Matches, their city,
    * read only) was already theirs and is left as it was: the row is marked there. */
   if (cap === "growth" && isCityManagerWithCity(row) && (row as CapRow)[STAFF_APP_KEY] !== true) return true;
+  /* PROMO CODES ARE READ ONLY FOR A CITY MANAGER (Ryan, 2026-12-10), whatever MANAGE PROMOS says. */
+  if (cap === "managePromos" && isCityManagerWithCity(row)) return true;
   if (CONFINED_CAPABILITIES.has(cap)) return false;
   // Write grants still resolve on their own column. Confinement decides WHERE, not WHAT: it
   // neither grants a write nor revokes one, it scopes the data the write acts on. can_manage_promos
