@@ -186,6 +186,9 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", imp
   // LAPSED-MEMBER SPOTS — a read-only list of free future spots and their holders' membership
   // state. Same Match Ops gate as the rest: it names players and the matches they are on.
   "lapsed-spots/route.ts",
+  // Last Week by City (Slate Review since 2026-12-14): the report read and the Notes write, both scoped to the session's city in the route.
+  "last-week-by-city/notes/route.ts",
+  "last-week-by-city/route.ts",
   // Phase 26 — Manager Check-In. Marks/result are Clubhouse-only (no proven MatchDay write for
   // userStatus); the MOVE is a live MatchDay write and carries its own EDIT MATCHES check inside
   // the route, which is why the whole route sits on the read gate.

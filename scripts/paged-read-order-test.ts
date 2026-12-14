@@ -125,6 +125,7 @@ export const UNIQUE_KEYS: Record<string, string[][]> = {
 export const REVIEWED: Record<string, string> = {
   "src/lib/pagedRpc.ts:?": "the one paged reader of database functions: sorts on RPC_ORDER[fn] and throws for a function with no entry (asserted below)",
   "src/lib/growthFromViews.ts:?": "generic helper selectAll(sb, table, cols, order): sorts on the order its caller passes; every call is checked below",
+  "src/lib/lastWeekByCity.ts:?": "the body of all(label, q, orderCol), moved from scripts/last-week-by-city.mts: its three callers sort on api_id, the primary key of mdapi_matches, mdapi_match_players and mdapi_reviews",
   "src/lib/dataRoom.ts:?": "generic helper selectAll(sb, table, cols, order): sorts on the order its caller passes; every call is checked below",
   "src/app/api/growth/competitors/route.ts:?": "generic helper selectAll(sb, table, cols, order): every call is checked below",
   "src/app/api/growth/locations/competitors/route.ts:?": "generic helper all(sb, table, cols, order): every call is checked below",
