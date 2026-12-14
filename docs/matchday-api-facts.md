@@ -10155,3 +10155,37 @@ Migration 0281 (applied by Ryan 2026-12-09, confirmed read-only: table answers, 
   bucket. Four `change_log` rows, source `Field Ops · schedule`: uploaded, replaced, removed, removed.
 - UNKNOWN: HEIC and Excel through this path (not exercised; they open as downloads by design), and a
   file near 20 MB (only 625-byte files were sent).
+
+## App 1.93 backend, as the Clubhouse reads it (2026-12-13, NOT on production)
+
+Source: `~/Code/backend-193`, branch `feature/1.93-waitlists` at 723c5588, read only. None of this
+is on the production API; every 1.93 key below is ABSENT there today.
+
+- **`maxTeamSize4Team` means two different things.** Production stores a TOTAL (this doc, "Capacity
+  model"; the production backend's `autoBumpMatch` compares it with `maxPlayerCount`,
+  `user-matches.service.ts:307` at 4a932750). The mirror agrees: `mdapi_matches`, 302 upcoming
+  matches, synced 2026-12-13 23:40 UTC, pairs (2-team, 4-team) = 22/40 ×71, 18/36 ×60, 22/32 ×26,
+  14/20 ×25, 24/28 ×21, always 4-team >= 2-team. The 1.93 tournament code reads it as PLAYERS PER
+  TEAM: `teamSize = max((twoTeamMax + spots) / 4, maxTeamSize4Team ?? 0)` and 4 × teamSize spots open
+  when the tournament makes (`tournament.service.ts:301`, `:468`; plan §19.4, D15). A 24/28 match
+  with 4 tournament spots would open 112, a 22/40 one 160. Unresolved: Ryan's call.
+- **No featured matches in 1.93.** `is_featured` / `feature_label` exist only on the unshipped
+  `feature/matchday2-combined` (migration `20261025200000_add_featured_to_matches`); no route, DTO
+  or column in backend-193 (`grep -ri featured apps/api/src` is empty).
+- **SOCIAL and BEGINNER are not categories yet.** `MatchCategory` is still OPEN, PREMIER, LEGENDS,
+  ACADEMY, CO_ED, FEMINE, TOURNAMENT (plan §19.12, §19.14: on hold).
+- **City switch:** `cities.hold_rules_enabled`, written by `PUT /admin/cities/:id { holdRulesEnabled }`
+  (admins only; refused for a city with its own Stripe account; a Prisma partial update,
+  `cities.repository.ts:104`). Turning it on stamps NEW matches only; existing ones move through
+  `POST /admin/cities/:id/hold-rules/stamp?dryRun=true` (`admin-hold-rules.controller.ts`). A second,
+  global switch is the API's env var `APP_WAITLISTS_193` (`GET app-config` `features.waitlists193`).
+- **Staff holds view:** `GET /admin/matches/:id` adds `holds` (`matches.service.ts:4191`
+  `holdsForAdmin`): id, userId, kind, state, userMatchId, guestUserMatchIds, subtotal, creditAmount,
+  cardAmount, serviceFee, holdAmount (cents), paymentIntentId, placeHoldAt, fixCardBy,
+  captureBefore, leftAt, capturedAt, releasedAt, releaseReason, lastError, createdAt. It does NOT
+  carry `waitlistEntryId`, a name, a waitlist position or auto-confirm, and no staff route lists
+  `match_waitlist_entries`. A hold with no `userMatchId` is therefore read as waiting (SPOT: the
+  waitlist; TOURNAMENT: the tournament spots), an inference, not a field.
+- **Auto-cancel:** the per-match `auto_canceled_minutes` is whatever the creator sends (database
+  default 0), so the 60-minute default is the Clubhouse's (`newMatchFromField.ts`). Mirror: 298 of
+  302 upcoming matches carry 75, 4 carry 0.
