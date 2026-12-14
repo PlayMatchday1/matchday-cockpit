@@ -6,7 +6,7 @@
 // ACCESS: the Match Ops gate. A city manager writes their own city's note only; the city comes from the
 // session, never from the body. Clubhouse's own table, no MatchDay call, so there is no read-back: the
 // database answering without an error is the verdict, logged as LANDED in change_log under
-// "Last Week by City · note" with who made it (as Slate Review's notes are). The note is staff text about a
+// "Slate Review · note" with who made it (the label Slate Review's notes have always used). The note is staff text about a
 // city's week, never a message to a player.
 
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
@@ -62,8 +62,8 @@ export async function PUT(req: Request) {
   try {
     await supabaseLogStore().insert({
       saveId: crypto.randomUUID(), at: new Date().toISOString(), actorName: auth.email, actorEmail: auth.email,
-      source: "Last Week by City · note", env: "production", matchId: null,
-      matchName: `Last Week by City · ${city} · week of ${weekStart}`,
+      source: "Slate Review · note", env: "production", matchId: null,
+      matchName: `Slate Review · ${city} · week of ${weekStart}`,
       method: body ? "PUT" : "DELETE", endpoint: `/last-week-by-city/notes/${encodeURIComponent(city)}/${weekStart}`, body: {}, outcome: "landed", serverSaid: null,
       changes: [{ key: "note", field: "Note", before, after: body || null }],
     });

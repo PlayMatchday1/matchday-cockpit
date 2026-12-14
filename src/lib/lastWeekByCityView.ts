@@ -143,16 +143,19 @@ ${s}.tw{overflow:visible}${s}.money table{width:100%;font-size:11px}${s}.foot{di
 
 /** The standalone page: exactly the script's file when `notes` is absent. With `notes` (the Clubhouse's
  *  PDF) the Notes rows and the notes page's print block are added, and each city starts a new page. */
-export function lwPageHtml(r: Pick<LwReport, "range" | "cities" | "money">, opts?: { notes?: Record<string, string>; onePerPage?: boolean }) {
+export function lwPageHtml(r: Pick<LwReport, "range" | "cities" | "money">, opts?: { notes?: Record<string, string>; onePerPage?: boolean; title?: string; docTitle?: string }) {
+  /* THE NAME (Ryan, 2026-12-14): the Clubhouse page and its PDF are "Slate Review" and pass it; the
+   * script's file keeps "Last Week by City", so it stays byte for byte what it was. */
+  const title = opts?.title ?? "Last Week by City";
   const moneyByKey = new Map(r.money.map((m) => [m.key, m]));
   const extra = opts?.notes || opts?.onePerPage
     ? `<style>${lwNotesCss()}${opts?.onePerPage ? `\n@media print{.card{break-after:page;page-break-after:always}.card:last-child{break-after:auto;page-break-after:auto}}` : ""}</style>\n`
     : "";
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Last Week by City</title>
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(opts?.docTitle ?? title)}</title>
 <style>
 ${lwCss()}
 </style>${extra ? "\n" + extra.trimEnd() : ""}</head><body><div class="wrap">
-<header><h1>Last Week by City</h1><p>${r.range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
+<header><h1>${esc(title)}</h1><p>${r.range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
 ${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key])).join("")}
 </div></body></html>
 `;

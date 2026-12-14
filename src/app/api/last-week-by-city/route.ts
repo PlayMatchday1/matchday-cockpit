@@ -1,4 +1,4 @@
-// LAST WEEK BY CITY, THE READ (Ryan, 2026-12-14): /match-ops/last-week-by-city (was /match-ops/slate-review, which redirects).
+// LAST WEEK BY CITY, THE READ (Ryan, 2026-12-14): /match-ops/slate-review (Slate Review).
 //
 // GET ?week=YYYY-MM-DD (a Monday) -> the week's report (lastWeekByCity.ts, the script's numbers) and the
 // week's Notes (city_week_notes, 0283). Read only; no MatchDay API calls, only our Supabase copies.

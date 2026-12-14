@@ -1,6 +1,6 @@
 "use client";
 
-// LAST WEEK BY CITY (Ryan, 2026-12-14): Slate Review is now this report, live. The numbers are the script's
+// SLATE REVIEW (Ryan, 2026-12-14): the "Last Week by City" report, live, under the Slate Review name. The numbers are the script's
 // (scripts/last-week-by-city.mts and this page both run src/lib/lastWeekByCity.ts), and the cards are its
 // markup and CSS (lastWeekByCityView.ts), so the page, the script's file and the PDF cannot drift apart.
 //
@@ -104,8 +104,8 @@ export default function LastWeekByCityView() {
     if (!report) return;
     const notes: Record<string, string> = {};
     for (const n of data?.notes ?? []) notes[n.city] = n.body;
-    const html = lwPageHtml({ range: report.range, cities: shown, money: report.money }, { notes, onePerPage: true })
-      .replace("<title>Last Week by City</title>", `<title>Last Week by City, ${report.range}${cityFilter ? `, ${shown[0]?.label ?? ""}` : ""}</title>`);
+    const html = lwPageHtml({ range: report.range, cities: shown, money: report.money },
+      { notes, onePerPage: true, title: "Slate Review", docTitle: `Slate Review, ${report.range}${cityFilter ? `, ${shown[0]?.label ?? ""}` : ""}` });
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
     Object.assign(frame.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
@@ -129,7 +129,7 @@ export default function LastWeekByCityView() {
     <div className="lwbc">
       <style>{`${lwCss(S)}\n${lwNotesCss(S)}\n${PAGE_CSS}`}</style>
       <div className="wrap">
-        <header><h1>Last Week by City</h1><p>{rangeLabel(week)} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
+        <header><h1>Slate Review</h1><p>{rangeLabel(week)} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
 
         <div className="bar">
           <button type="button" aria-label="Previous week" onClick={() => setWeek(addDaysYmd(week, -7))}>◀</button>

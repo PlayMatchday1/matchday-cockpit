@@ -1,6 +1,6 @@
 // LAST WEEK BY CITY (Ryan, 2026-12-09): the slate review's one-page city summary, as a static HTML file.
 // SINCE 2026-12-14 THE NUMBERS LIVE IN src/lib/lastWeekByCity.ts and the markup in src/lib/lastWeekByCityView.ts,
-// shared with the Clubhouse page (/match-ops/last-week-by-city). This file only reads the week, writes the file
+// shared with the Clubhouse page (/match-ops/slate-review, named Slate Review there). This file only reads the week, writes the file
 // and the PDF, and prints the report. Watch shows up to 3 items since then (it was 2).
 //
 //   npx tsx --conditions=react-server scripts/last-week-by-city.mts 2026-11-30 [--out ~/Desktop/last-week-by-city-dec-6.html]
