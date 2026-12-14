@@ -13,12 +13,13 @@ const TABS: Tab[] = [
   { href: "/admin/reports", label: "Reports" },
   { href: "/admin/canned-responses", label: "Canned responses" },
   { href: "/admin/fields", label: "Fields" },
+  { href: "/admin/release-193", label: "1.93 switches" },
 ];
 
 export default function AdminSubNav({
   active,
 }: {
-  active: "users" | "reports" | "canned-responses" | "fields";
+  active: "users" | "reports" | "canned-responses" | "fields" | "release-193";
 }) {
   return (
     <div
@@ -32,7 +33,8 @@ export default function AdminSubNav({
           (active === "reports" && t.href === "/admin/reports") ||
           (active === "canned-responses" &&
             t.href === "/admin/canned-responses") ||
-          (active === "fields" && t.href === "/admin/fields");
+          (active === "fields" && t.href === "/admin/fields") ||
+          (active === "release-193" && t.href === "/admin/release-193");
         return (
           <Link
             key={t.href}
