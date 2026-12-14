@@ -1,19 +1,18 @@
 "use client";
 
-// Slate Review — lives in the Match Ops rail, so it's gated like Match Ops:
-// page="matchops" (the same permission Master Schedule, Reviews and Field Ops
-// use), NOT finance. Anyone who can open Match Ops sees the whole page,
-// including the Match P&L card. There is no finance sub-gate anywhere on it.
+// Slate Review is LAST WEEK BY CITY since 2026-12-14 (Ryan): one card per city, the script's numbers, live.
+// Gated like Match Ops (page="matchops"), as Slate Review always was. City managers reach it through the
+// match-ops layout's CM_PAGE_PREFIXES and see their own city only (the route filters on the server).
 
 import PagePermissionGuard from "@/components/PagePermissionGuard";
-import SlateReviewView from "./SlateReviewView";
+import LastWeekByCityView from "./LastWeekByCityView";
 
 export const dynamic = "force-dynamic";
 
 export default function SlateReviewPage() {
   return (
     <PagePermissionGuard page="matchops">
-      <SlateReviewView />
+      <LastWeekByCityView />
     </PagePermissionGuard>
   );
 }

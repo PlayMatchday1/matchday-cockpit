@@ -45,6 +45,8 @@ export const CITY_MANAGER_MATCH_ROUTES: readonly RegExp[] = [
   // Lapsed Spots, Slate Review notes, Match Promotion: each scoped to the session's city in its route.
   /^\/api\/lapsed-spots$/,
   /^\/api\/slate-notes$/,
+  // Last Week by City (Slate Review since 2026-12-14): the report and its Notes, both scoped to the session's city.
+  /^\/api\/last-week-by-city(\/notes)?$/,
   /^\/api\/match-promotion$/,
   /* OPS FOR THEIR OWN CITY, BY DEFAULT (Ryan, 2026-12-10; CLAUDE.md "City managers"). Each route below
    * scopes to the session's city in its own handler:

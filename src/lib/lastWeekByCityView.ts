@@ -1,0 +1,159 @@
+// LAST WEEK BY CITY: the shapes and the markup (Ryan, 2026-12-09; in the Clubhouse 2026-12-14).
+//
+// PURE: no imports, so the page, the route, the PDF and scripts/last-week-by-city.mts all draw from the
+// same strings. The numbers come from lastWeekByCity.ts (server only). The markup and CSS are the Nov 22
+// page's, as the script wrote them, unchanged; the Notes row and its print block are the Dec 6 notes page's.
+
+export type Colour = "g" | "y" | "r" | "w";
+export type LwCity = {
+  key: string; label: string; made: number; low: number; matches: number; otherCancels: Record<string, number>;
+  rate: number | null; colour: Colour; stars: number | null; prevStars: number | null; reviewCount: number;
+  bars: number[]; cancels: { place: string; n: number; when: string }[]; reviewLines: { place: string; when: string; issue: string }[]; reviewNote: string; watch: string | null;
+};
+export type FieldMoney = { place: string; rateLabel: string; launched: string | null; liveWeeks: number | null; total: number; made: number; cxl: number;
+  cash: number; members: number; memberRate: number; memberRateFromCity: boolean; memberValue: number; revenue: number; cost: number; net: number; free: number; paid: number; spots: number; fresh: number; credits: number };
+export type CityMoney = { key: string; label: string; memberRate: number; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; financeWithFee: number; venmo: number };
+export type LwReport = {
+  weekStart: string; weekEnd: string; range: string; weeks: string[];
+  cities: LwCity[]; money: CityMoney[];
+  /** The script's console report, line for line (freshness, partner math, mismatches). Not drawn on the page. */
+  log: string[];
+  builtAt: string;
+};
+export type LwNote = { city: string; weekStart: string; body: string; updatedBy: string; updatedAt: string };
+
+/** Max Watch items on a card (Ryan, 2026-12-14: 3; the script showed 2 until then). */
+export const WATCH_MAX = 3;
+
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const addDaysYmd = (ymd: string, n: number) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+export const dowOfYmd = (ymd: string) => new Date(`${ymd}T12:00:00Z`).getUTCDay();
+export const rangeLabel = (weekStart: string) => {
+  const weekEnd = addDaysYmd(weekStart, 6);
+  return weekStart.slice(5, 7) === weekEnd.slice(5, 7)
+    ? `${MON[Number(weekStart.slice(5, 7)) - 1]} ${Number(weekStart.slice(8, 10))} to ${Number(weekEnd.slice(8, 10))}`
+    : `${MON[Number(weekStart.slice(5, 7)) - 1]} ${Number(weekStart.slice(8, 10))} to ${MON[Number(weekEnd.slice(5, 7)) - 1]} ${Number(weekEnd.slice(8, 10))}`;
+};
+/** The last full Monday to Sunday week before the given Chicago day: the Monday a week before this week's. */
+export const lastFullWeekStart = (todayYmd: string) => {
+  const dow = dowOfYmd(todayYmd);
+  return addDaysYmd(todayYmd, -((dow + 6) % 7) - 7);
+};
+
+export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+export const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
+const fmtLaunch = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10))}/${ymd.slice(2, 4)}` : "");
+
+/** The city's Money by Field table, for the bottom of its card. Scrolls sideways inside the card. */
+export const moneyTableHtml = (cm: CityMoney) => {
+  const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
+    + `<td class="d">${total ? "" : r.launched ? fmtLaunch(r.launched) : "Not launched"}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.cash)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td><td>${usd(r.revenue)}</td>`
+    + `<td>${usd(r.cost)}</td><td class="nt${Math.round(r.net) < 0 ? " neg" : Math.round(r.net) > 0 ? " pos" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.paid}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
+  return `<div class="money"><div class="k">Money by Field</div><div class="tw"><table>
+<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Cash</th><th>Members</th><th>Member<br>value</th><th>Total<br>revenue</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>Paid</th><th>New</th><th>Credits</th></tr></thead>
+<tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></div>`;
+};
+
+const arrow = (now: number | null, before: number | null) => (now == null || before == null || now === before ? "" : now > before ? ` <span class="up">▲</span>` : ` <span class="down">▼</span>`);
+
+/** The card's head: name, dot, pills, the Last 4 weeks bars. */
+export const cardTopHtml = (c: LwCity) => {
+  const max = Math.max(...c.bars, 0);
+  const bars = c.bars.map((v, i) => `<div class="b${i === 3 ? " last" : ""}"><div class="fill" style="height:${max > 0 ? Math.max(2, Math.round((v / max) * 100)) : 2}%"></div><span>${v.toFixed(1)}</span></div>`).join("");
+  // ★ 4.67 ▲ +0.25: the change is between the two averages as shown (two decimals); just the stars when
+  // the week before had no reviews.
+  const now2 = c.stars == null ? null : Math.round(c.stars * 100), prev2 = c.prevStars == null ? null : Math.round(c.prevStars * 100);
+  const delta = now2 == null || prev2 == null ? "" : now2 > prev2 ? ` <span class="up">▲ +${((now2 - prev2) / 100).toFixed(2)}</span>`
+    : now2 < prev2 ? ` <span class="down">▼ -${((prev2 - now2) / 100).toFixed(2)}</span>` : " 0.00";
+  const rv = c.stars == null ? "" : `<span class="pill rv">★ ${c.stars.toFixed(2)}${delta}</span>`;
+  return `<div class="top"><div><h2><span class="dot"></span>${esc(c.label)}</h2>
+<div class="stats"><span class="pill">${c.matches} matches</span><span class="pill ok">${c.made} made</span><span class="pill bad">${c.low} cancelled</span>${rv}</div></div>
+<div class="trend"><div class="tl">Last 4 weeks${arrow(c.bars[3], c.bars[2])}</div><div class="bars">${bars}</div></div></div>
+`;
+};
+
+/** Watch, Cancels, Player Reviews. */
+export const cardRowsHtml = (c: LwCity) => [
+  c.watch ? `<div class="row"><div class="k">Watch</div><div class="v">${esc(c.watch)}</div></div>` : "",
+  `<div class="row"><div class="k">Cancels</div><div class="v">${c.cancels.length ? `<ul>${c.cancels.map((x) => `<li><b>${esc(x.place)}</b> <span class="n">${x.n}</span> <span class="t">${esc(x.when)}</span></li>`).join("")}</ul>` : "None"}</div></div>`,
+  `<div class="row"><div class="k">Player Reviews</div><div class="v">${c.reviewLines.length ? `<ul>${c.reviewLines.map((x) => `<li><b>${esc(x.place)}</b> <span class="t">${esc(x.when)}</span> ${esc(x.issue)}</li>`).join("")}</ul>` : esc(c.reviewNote)}</div></div>`,
+].join("");
+
+/** The Notes row as the Dec 6 notes page wrote it. Empty when there is no note. */
+export const noteRowHtml = (body: string | null | undefined) =>
+  body && body.trim() ? `<div class="row note"><div class="k">Notes</div><div class="v">${esc(body.trim())}</div></div>` : "";
+
+export const cardHtml = (c: LwCity, cm: CityMoney | undefined, note?: string | null) => `<section class="card ${c.colour}">
+${cardTopHtml(c)}${noteRowHtml(note)}${cardRowsHtml(c)}${cm ? moneyTableHtml(cm) : ""}</section>`;
+
+/** The page CSS. `s` scopes every rule under a wrapper (".lwbc ") for the Clubhouse page; "" is the
+ *  standalone file, byte for byte the script's. */
+export const lwCss = (s = "") => `${s ? s.trim() : "body"}{margin:0;background:#f4eee1;font-family:-apple-system,"Helvetica Neue",Helvetica,Arial,sans-serif;color:#15241f}
+${s}.wrap{max-width:780px;margin:0 auto;padding:28px 18px 40px}
+${s}header{background:#003326;color:#f4eee1;border-radius:16px;padding:20px 22px;margin-bottom:16px}
+${s}header h1{margin:0;font-size:24px} ${s}header p{margin:6px 0 0;opacity:.8;font-size:14px}
+${s}.card{background:#fff;border-radius:16px;padding:18px 20px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.06);border-top:6px solid #ccc}
+${s}.card.g{border-color:#2CDB87} ${s}.card.y{border-color:#f2c200} ${s}.card.r{border-color:#FF6955} ${s}.card.w{border-color:#b9c2bf}
+${s}.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:10px}
+${s}h2{margin:0 0 8px;font-size:20px;color:#003326;display:flex;align-items:center;gap:8px}
+${s}.dot{width:12px;height:12px;border-radius:50%;background:#ccc}
+${s}.g .dot{background:#2CDB87} ${s}.y .dot{background:#f2c200} ${s}.r .dot{background:#FF6955} ${s}.w .dot{background:#b9c2bf}
+${s}.stats{display:flex;flex-wrap:wrap;gap:6px}
+${s}.pill{background:#f1efe8;border-radius:999px;padding:3px 10px;font-size:13px;font-weight:600}
+${s}.pill.ok{background:#e1f8ec;color:#0b7a45} ${s}.pill.bad{background:#ffe6e1;color:#b8321f} ${s}.pill.rv{background:#eef3ff;color:#1d4fb8}
+${s}.trend{text-align:right;min-width:170px} ${s}.tl{font-size:12px;color:#6b7a75;font-weight:600;margin-bottom:4px}
+${s}.bars{display:flex;gap:6px;align-items:flex-end;height:54px;justify-content:flex-end}
+${s}.b{width:34px;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;position:relative}
+${s}.b .fill{width:100%;background:#d9e7e0;border-radius:5px 5px 2px 2px} ${s}.b.last .fill{background:#003326}
+${s}.b span{font-size:11px;color:#4a5a55;margin-top:3px} ${s}.b.last span{font-weight:700;color:#15241f}
+${s}.row{display:flex;gap:12px;padding:8px 0;border-top:1px solid #f0ece2;font-size:15px;line-height:1.45}
+${s}.k{width:118px;flex:0 0 118px;font-weight:700;color:#003326;font-size:13px;padding-top:2px}
+${s}.v ul{margin:0;padding:0;list-style:none} ${s}.v li{margin:2px 0}
+${s}.n{display:inline-block;background:#ffe6e1;color:#b8321f;border-radius:6px;font-size:12px;font-weight:700;padding:0 6px;margin:0 4px}
+${s}.t{color:#4a5a55}
+${s}.up{color:#0f9d58} ${s}.down{color:#d93a25}
+${s}.money{border-top:1px solid #f0ece2;padding-top:8px;margin-top:2px} ${s}.money .k{width:auto;margin-bottom:4px}
+${s}.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+${s}.money table{border-collapse:collapse;font-size:12px;min-width:100%}
+${s}.money th{font-size:10.5px;line-height:1.2;color:#6b7a75;font-weight:600;text-align:right;padding:3px 4px;border-bottom:1px solid #f0ece2;vertical-align:bottom}
+${s}.money td{text-align:right;padding:3px 4px;white-space:nowrap;border-top:1px solid #f0ece2;font-variant-numeric:tabular-nums}
+${s}.money th.f,${s}.money td.f,${s}.money th.d,${s}.money td.d{text-align:left} ${s}.money td.f .t{display:block;font-size:10.5px;line-height:1.1}
+${s}.money tr.tot td{font-weight:700;border-top:2px solid #003326}
+${s}.money td.nt{font-weight:700} ${s}.money td.neg{color:#d93a25} ${s}.money td.pos{color:#0b7a45}
+@media (max-width:560px){${s}.top{flex-direction:column} ${s}.trend{text-align:left} ${s}.bars{justify-content:flex-start} ${s}.k{width:90px;flex-basis:90px}}
+@media print{
+@page{size:Letter landscape;margin:0.3in}
+html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+${s}.wrap{max-width:none;padding:0}
+${s}header{margin-bottom:10px;padding:14px 18px}
+${s}.card{break-inside:avoid;page-break-inside:avoid;box-shadow:none;margin-bottom:10px;padding:12px 16px}
+${s}.row{padding:5px 0;font-size:13px}
+${s}.tw{overflow:visible}
+${s}.money table{width:100%;font-size:10px}
+${s}.money th{font-size:9px;padding:2px 3px} ${s}.money td{padding:2px 3px} ${s}.money td.f .t{font-size:9px}
+}`;
+
+/** The Dec 6 notes page's added block: the Notes row's weight and its print rules. */
+export const lwNotesCss = (s = "") => `${s}.row.note .v{font-weight:600;color:#003326}
+@media print{@page{size:Letter landscape;margin:0.35in}
+body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+${s}.wrap{max-width:none;padding:0}
+${s}.card{break-inside:avoid;page-break-inside:avoid;box-shadow:none;border:1px solid #e6e0d2;border-top-width:6px}
+${s}.tw{overflow:visible}${s}.money table{width:100%;font-size:11px}${s}.foot{display:none}}`;
+
+/** The standalone page: exactly the script's file when `notes` is absent. With `notes` (the Clubhouse's
+ *  PDF) the Notes rows and the notes page's print block are added, and each city starts a new page. */
+export function lwPageHtml(r: Pick<LwReport, "range" | "cities" | "money">, opts?: { notes?: Record<string, string>; onePerPage?: boolean }) {
+  const moneyByKey = new Map(r.money.map((m) => [m.key, m]));
+  const extra = opts?.notes || opts?.onePerPage
+    ? `<style>${lwNotesCss()}${opts?.onePerPage ? `\n@media print{.card{break-after:page;page-break-after:always}.card:last-child{break-after:auto;page-break-after:auto}}` : ""}</style>\n`
+    : "";
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Last Week by City</title>
+<style>
+${lwCss()}
+</style>${extra ? "\n" + extra.trimEnd() : ""}</head><body><div class="wrap">
+<header><h1>Last Week by City</h1><p>${r.range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
+${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key])).join("")}
+</div></body></html>
+`;
+}

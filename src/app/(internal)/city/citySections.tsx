@@ -42,7 +42,7 @@ export const CITY_SECTIONS: RailItem[] = [
   { key: "city-mo-master", group: MATCHES, label: "Master Schedule", href: "/match-ops/master-schedule",
     desc: "The week's matches: create, copy, edit", icon: iconFor("master") },
   { key: "city-mo-slate-review", group: MATCHES, label: "Slate Review", href: "/match-ops/slate-review",
-    desc: "Weekly decision snapshot for your city", icon: iconFor("slate-review") },
+    desc: "Last Week by City for your city", icon: iconFor("slate-review") },
   { key: "city-mo-lapsed-spots", group: MATCHES, label: "Lapsed Spots", href: "/match-ops/lapsed-spots",
     desc: "Free future spots held by someone who is no longer a member", icon: iconFor("lapsed-spots") },
   { key: "city-mo-match-promotion", group: MATCHES, label: "Match Promotion", href: "/match-ops/match-promotion",
