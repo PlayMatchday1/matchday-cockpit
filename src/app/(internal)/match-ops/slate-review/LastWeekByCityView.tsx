@@ -20,7 +20,7 @@ import { useAuth, isCityManager } from "@/lib/useAuth";
 import { normalizeCity } from "@/lib/cityMap";
 import { shortWho } from "@/lib/notes";
 import {
-  addDaysYmd, cardRowsHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, moneyTableHtml, rangeLabel,
+  addDaysYmd, cardRowsHtml, noteBodyHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, moneyTableHtml, rangeLabel,
   type LwCity, type LwNote, type LwReport,
 } from "@/lib/lastWeekByCityView";
 import CancelPatterns from "./CancelPatterns";
@@ -58,10 +58,13 @@ ${S}.bar .sp{flex:1}
 ${S}.bar .pdf{background:#003326;color:#f4eee1;border-color:#003326;font-weight:600}
 ${S}.meta{font-size:11.5px;color:#6b7a75;margin:-6px 0 12px}
 ${S}.meta button{font:inherit;color:#1d4fb8;background:none;border:0;padding:0;cursor:pointer;text-decoration:underline}
-${S}.note textarea{width:100%;box-sizing:border-box;font:inherit;font-weight:600;color:#003326;font-size:15px;line-height:1.45;border:1px dashed transparent;border-radius:8px;padding:2px 6px;margin:-3px -7px;background:transparent;resize:none;overflow:hidden}
+${S}.note textarea{width:100%;box-sizing:border-box;font:inherit;font-weight:400;color:inherit;font-size:inherit;line-height:1.45;border:1px dashed transparent;border-radius:8px;padding:2px 6px;margin:-3px -7px;background:transparent;resize:none;overflow:hidden}
 ${S}.note textarea:hover{border-color:#e6e0d2}
 ${S}.note textarea:focus{outline:none;border-color:#003326;border-style:solid;background:#fffdf7}
 ${S}.note textarea::placeholder{font-weight:400;color:#9aa6a1}
+${S}.note .shown{cursor:text;border:1px dashed transparent;border-radius:8px;padding:2px 6px;margin:-3px -7px;white-space:normal}
+${S}.note .shown:hover{border-color:#e6e0d2}
+${S}.note .shown:focus{outline:none;border-color:#003326}
 ${S}.note .who{font-size:11px;color:#6b7a75;font-weight:400;margin-top:2px}
 ${S}.note .who.err{color:#d93a25}
 ${S}.empty{background:#fff;border-radius:16px;padding:22px;color:#4a5a55;font-size:14px}
@@ -185,14 +188,18 @@ function CityCard({ c, money, week, note, notesAvailable, onSaved }: {
   );
 }
 
-/** Notes: bold, the first row of the card. Saves on blur; shows who saved it and when. */
+/** Notes: the first row of the card, regular weight. Shows the note as text (lines as bullets); a click
+ *  opens the box. Saves on blur; shows who saved it and when. */
 function NotesRow({ city, week, note, available, onSaved }: { city: string; week: string; note: LwNote | null; available: boolean; onSaved: (n: LwNote | null) => void }) {
   const [text, setText] = useState(note?.body ?? "");
   const [state, setState] = useState<{ saving: boolean; err: string | null }>({ saving: false, err: null });
+  const [editing, setEditing] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { setText(note?.body ?? ""); setState({ saving: false, err: null }); }, [note?.body, week, city]);
   const fit = () => { const el = ref.current; if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; } };
-  useEffect(fit, [text]);
+  useEffect(fit, [text, editing]);
+  useEffect(() => { if (editing) ref.current?.focus(); }, [editing]);
+  const open = () => { if (available && !state.saving) setEditing(true); };
 
   const save = async () => {
     const body = text.trim();
@@ -213,10 +220,15 @@ function NotesRow({ city, week, note, available, onSaved }: { city: string; week
     <div className="row note">
       <div className="k">Notes</div>
       <div className="v" style={{ flex: 1, minWidth: 0 }}>
-        <textarea ref={ref} rows={1} value={text} disabled={!available || state.saving} maxLength={4000}
-          placeholder={available ? "Add a note for this week" : "Notes wait on migration 0283"}
-          aria-label={`Notes for ${city}, week of ${week}`}
-          onChange={(e) => setText(e.target.value)} onBlur={() => void save()} />
+        {!editing && text.trim()
+          ? <div className="shown" role="button" tabIndex={available ? 0 : -1} aria-label={`Edit notes for ${city}, week of ${week}`}
+              onClick={open} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); open(); } }}
+              dangerouslySetInnerHTML={{ __html: noteBodyHtml(text) }} />
+          : <textarea ref={ref} rows={1} value={text} disabled={!available || state.saving} maxLength={4000}
+              placeholder={available ? "Add a note for this week" : "Notes wait on migration 0283"}
+              aria-label={`Notes for ${city}, week of ${week}`}
+              onFocus={() => setEditing(true)}
+              onChange={(e) => setText(e.target.value)} onBlur={() => { setEditing(false); void save(); }} />}
         {state.err ? <div className="who err">{state.err}</div>
           : state.saving ? <div className="who">Saving…</div>
           : note ? <div className="who">{shortWho(note.updatedBy)}, {fmtWhen(note.updatedAt)}</div> : null}

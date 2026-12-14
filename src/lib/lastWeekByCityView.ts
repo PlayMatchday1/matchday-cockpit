@@ -79,9 +79,17 @@ export const cardRowsHtml = (c: LwCity) => [
   `<div class="row"><div class="k">Player Reviews</div><div class="v">${c.reviewLines.length ? `<ul>${c.reviewLines.map((x) => `<li><b>${esc(x.place)}</b> <span class="t">${esc(x.when)}</span> ${esc(x.issue)}</li>`).join("")}</ul>` : esc(c.reviewNote)}</div></div>`,
 ].join("");
 
-/** The Notes row as the Dec 6 notes page wrote it. Empty when there is no note. */
+/** The Notes row (lines as a bullet list since 2026-12-14). Empty when there is no note. */
 export const noteRowHtml = (body: string | null | undefined) =>
-  body && body.trim() ? `<div class="row note"><div class="k">Notes</div><div class="v">${esc(body.trim())}</div></div>` : "";
+  body && body.trim() ? `<div class="row note"><div class="k">Notes</div><div class="v">${noteBodyHtml(body)}</div></div>` : "";
+
+/** A note's text as markup (Ryan, 2026-12-14). One line with no leading "-" is plain text. Several lines,
+ *  or any line starting with "-", is a tight bullet list: one item per non-empty line, the "-" dropped. */
+export function noteBodyHtml(body: string): string {
+  const lines = body.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length <= 1 && !/^[-•]/.test(lines[0] ?? "")) return esc(lines[0] ?? "");
+  return `<ul class="nl">${lines.map((l) => `<li>${esc(l.replace(/^[-•]\s*/, ""))}</li>`).join("")}</ul>`;
+}
 
 export const cardHtml = (c: LwCity, cm: CityMoney | undefined, note?: string | null) => `<section class="card ${c.colour}">
 ${cardTopHtml(c)}${noteRowHtml(note)}${cardRowsHtml(c)}${cm ? moneyTableHtml(cm) : ""}</section>`;
@@ -134,8 +142,10 @@ ${s}.money table{width:100%;font-size:10px}
 ${s}.money th{font-size:9px;padding:2px 3px} ${s}.money td{padding:2px 3px} ${s}.money td.f .t{font-size:9px}
 }`;
 
-/** The Dec 6 notes page's added block: the Notes row's weight and its print rules. */
-export const lwNotesCss = (s = "") => `${s}.row.note .v{font-weight:600;color:#003326}
+/** The Notes row's look and the notes page's print rules. Since 2026-12-14 (Ryan) a note reads like the
+ *  Watch and Cancels rows: regular weight, same size, normal text colour; lines become a tight bullet list. */
+export const lwNotesCss = (s = "") => `${s}.row.note .v{font-weight:400}
+${s}.row.note .v ul.nl{list-style:disc;padding-left:18px;margin:0} ${s}.row.note .v ul.nl li{margin:0}
 @media print{@page{size:Letter landscape;margin:0.35in}
 body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 ${s}.wrap{max-width:none;padding:0}
