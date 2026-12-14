@@ -615,7 +615,7 @@ if (E2E) {
   const WARM = [
     "/home", "/match-ops", "/match-ops/gameday", "/match-ops/change-log", "/match-ops/field-ops",
     "/match-ops/master-schedule", "/match-ops/partner-dashboards", "/match-ops/reviews",
-    "/match-ops/slate-review", "/match-ops/promos", "/match-ops/player-lookup",
+    "/match-ops/last-week-by-city", "/match-ops/promos", "/match-ops/player-lookup",
     "/match-ops/player-chats", "/match-ops/manager-pay/history",
     "/city/manager-pay", "/city/reviews", "/city/gameday",
     "/match-ops/match-panel/17494", "/match-ops/matches/2470", "/match-ops/matches/501/roster",

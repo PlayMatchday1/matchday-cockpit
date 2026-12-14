@@ -38,7 +38,7 @@ const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:]
 const TAX_INCLUSIVE_CALLERS: readonly (readonly [string, string])[] = [];
 const PRE_TAX_CALLERS = [
   ["src/lib/matchPnL.ts", "joined to roster-derived DPP"],
-  ["src/components/SlateMatchPnLSection.tsx", "joined to Slate Review's $12.00 pre-tax DPP"],
+  // SlateMatchPnLSection.tsx left (2026-12-14): deleted with the old Slate Review, which no longer draws it.
   ["src/lib/fieldEconomics.ts", "joined to roster-derived revenue"],
 ] as const;
 

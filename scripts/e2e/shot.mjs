@@ -27,7 +27,7 @@ const ALL_ROUTES = [
   "/match-ops", "/match-ops/field-ops", "/match-ops/inventory",
   "/match-ops/manager-pay", "/match-ops/master-schedule", "/match-ops/match-chats",
   "/match-ops/match-chats/automation", "/match-ops/partner-dashboards", "/match-ops/player-chats",
-  "/match-ops/reviews", "/match-ops/slate-review",
+  "/match-ops/reviews", "/match-ops/last-week-by-city",
 ];
 
 const routes = process.argv.slice(2).length ? process.argv.slice(2) : ALL_ROUTES;

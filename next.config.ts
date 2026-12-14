@@ -226,19 +226,26 @@ const nextConfig: NextConfig = {
         destination: "/membership",
         permanent: true,
       },
+      // Slate Review became Last Week by City on 2026-12-14 and moved to its own URL; the old one
+      // keeps working (Ryan). The query is passed through.
+      {
+        source: "/match-ops/slate-review",
+        destination: "/match-ops/last-week-by-city",
+        permanent: true,
+      },
       // Slate Review moved out of Finance into Match Ops on 2026-08-02, and the
       // standalone Match P&L tab was absorbed into it. Both old Finance deep
       // links redirect to the new page.
       {
         source: "/admin/finance",
         has: [{ type: "query", key: "tab", value: "slate-review" }],
-        destination: "/match-ops/slate-review",
+        destination: "/match-ops/last-week-by-city",
         permanent: true,
       },
       {
         source: "/admin/finance",
         has: [{ type: "query", key: "tab", value: "match-pnl" }],
-        destination: "/match-ops/slate-review",
+        destination: "/match-ops/last-week-by-city",
         permanent: true,
       },
       // Field Ops ?fo= deep links (inventory / veo / community / fields) are

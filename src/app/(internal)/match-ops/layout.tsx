@@ -32,7 +32,7 @@ import NotForRole from "@/components/NotForRole";
  * redirects to Gameday Ops), and the two chat consoles, whose routes have always served a city
  * manager's chats grant (crmAuth). Any other /match-ops page draws NotForRole instead of an empty
  * shell over refused reads. A courtesy: the server refuses those pages' routes regardless. */
-const CM_PAGE_PREFIXES = ["/match-ops/gameday", "/match-ops/master-schedule", "/match-ops/slate-review",
+const CM_PAGE_PREFIXES = ["/match-ops/gameday", "/match-ops/master-schedule", "/match-ops/last-week-by-city",
   "/match-ops/lapsed-spots", "/match-ops/match-promotion", "/match-ops/match-chats", "/match-ops/player-chats",
   /* THE MATCH EDITOR AND THE MATCH PANEL PAGE (2026-12-07). Master Schedule's create, copy and edit
    * all navigate to /match-ops/matches/..., and chat and change-log links open /match-ops/match-panel/...

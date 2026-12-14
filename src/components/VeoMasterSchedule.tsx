@@ -214,7 +214,7 @@ export default function VeoMasterSchedule() {
   const [range, setRange] = useState<{ from: string; to: string } | null>(null);
   const [monthData, setMonthData] = useState<{ matches: GridMatch[]; dataAsOf: string | null } | null>(null);
   /* CANCELLED IS OFF BY DEFAULT and the label is "Show cancelled in grid" — the exact wording
-   * SlateWeekSchedule.tsx:287 already uses. One control, one name, across two pages. */
+   * the old Slate Review week grid used (SlateWeekSchedule.tsx, deleted 2026-12-14). */
   const [showCx, setShowCx] = useState(false);
   /* PHONE ONLY. Which bottom sheet is open, and which day the map has inked. Both are inert above
    * 640px because nothing renders the controls that set them. */
