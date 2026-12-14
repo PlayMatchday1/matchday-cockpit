@@ -96,7 +96,9 @@ const MIN_PAID = 5;
 
 /** Build the report for the Monday to Sunday week starting `weekStart` (a Monday, YYYY-MM-DD). Throws on the
  *  first read error; nothing is written. */
-export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string): Promise<LwReport> {
+export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string, opts?: { history?: boolean }): Promise<LwReport> {
+  /** history false: the two weeks before are not built (their Net is only read for this week's Watch). */
+  const history = opts?.history !== false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart) || dowOf(weekStart) !== 1) throw new Error(`${weekStart} is not a Monday.`);
   const weekEnd = addDays(weekStart, 6);
   const log: string[] = [];
@@ -224,6 +226,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
 
   const cityKeys = [...new Set(matches.filter((m) => inWeek(m.day, weekStart)).map((m) => m.city))];
   const watchOverflow: string[] = [];
+  const watchItems = new Map<string, { place: string; issue: string }[]>();
   const cities: LwCity[] = cityKeys.map((key): LwCity => {
     const cm = matches.filter((m) => m.city === key);
     const wk = cm.filter((m) => inWeek(m.day, weekStart));
@@ -280,15 +283,12 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
 
     // Watch: a field with 2+ low-player cancels, a slot cancelled for low players two weeks running, a
     // manager late or missing in the reviews.
-    /* A LIST, ONE LINE PER FIELD (Ryan, 2026-12-14): the same items, in the same order (manager no-shows,
-     * manager late, then a field's 2+ cancels, then repeat slots), each now a field and a few words. Items
-     * about one field share its line, joined with commas, so a field never appears twice. At most WATCH_MAX
-     * lines; the rest are in the report. */
+    /* WATCH (Ryan, 2026-12-14): what Cancels does not show. Manager no-shows, then manager late (reviews),
+     * then a field's 2+ low-player cancels; a field whose Net was negative 3 weeks running is added after
+     * Money by Field is built, below. Repeat slots are no longer here: Cancels shows "(n of 4)". One line per
+     * field (items about one field joined with commas), at most WATCH_MAX lines; the rest are in the report. */
     const items: { place: string; issue: string }[] = [], itemCancels: typeof items = [];
     for (const c of cancels) if (c.n >= 2) itemCancels.push({ place: c.place, issue: `${c.n} low-player cancels` });
-    const prevSlots = new Set(cm.filter((m) => inWeek(m.day, addDays(weekStart, -7)) && m.cancelled && reasonOf(m) === "players").map(slotOf));
-    const itemRepeats: typeof items = [];
-    for (const m of lowCancels) if (prevSlots.has(slotOf(m))) itemRepeats.push({ place: placeOf(m), issue: `${DOW[dowOf(m.day)]} ${fmtTime(m.time)} cancelled 2 weeks running` });
     const mgrIssues = new Map<string, { place: string; when: string; what: string }>();
     for (const r of cr) {
       const iss = issuesOf(r);
@@ -300,16 +300,13 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
       if (noShow || !mgrIssues.has(k)) mgrIssues.set(k, { place: r.place, when, what: noShow ? "manager no-show" : "manager late" });
     }
     for (const x of [...mgrIssues.values()].sort((a, b) => (a.what === b.what ? 0 : a.what === "manager no-show" ? -1 : 1))) items.push({ place: x.place, issue: `${x.what} ${x.when} (reviews)` });
-    items.push(...itemCancels, ...itemRepeats);
-    const lineOfPlace = new Map<string, string[]>();
-    for (const it of items) { const l = lineOfPlace.get(it.place) ?? lineOfPlace.set(it.place, []).get(it.place)!; if (!l.includes(it.issue)) l.push(it.issue); }
-    const watchLines = [...lineOfPlace].map(([place, issues]) => ({ place, issue: issues.join(", ") }));
-    if (watchLines.length > WATCH_MAX) watchOverflow.push(`${CITY_LABEL[key] ?? key}: ${watchLines.slice(WATCH_MAX).map((w) => `${w.place} ${w.issue}`).join(" | ")}`);
+    items.push(...itemCancels);
+    watchItems.set(key, items);
 
     return {
       key, label: CITY_LABEL[key] ?? key, made: made.length, low: lowCancels.length, matches: matchesN, otherCancels, rate, colour,
       stars, prevStars, reviewCount: cr.length, bars: weeks.map((w) => md(cm.filter((m) => inWeek(m.day, w)))), cancels, reviewLines, reviewNote,
-      watch: watchLines.slice(0, WATCH_MAX),
+      watch: [],
     };
   }).filter((c) => c.matches > 0).sort((a, b) => a.label.localeCompare(b.label));
 
@@ -613,6 +610,31 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
       venmo: dRows.filter((d) => d.source !== "Stripe").reduce((s, d) => s + Number(d.net_cents), 0) / 100 });
   }
 
+  /* NET NEGATIVE 3 WEEKS RUNNING (Ryan, 2026-12-14): a field (same city, same short name) whose Money by
+   * Field Net rounds below $0 this week and in each of the two weeks before, each week built by this same
+   * function without its own history. A field missing from either earlier week's table is not flagged. */
+  const negNet: string[] = [];
+  if (history) {
+    const prior = await Promise.all([addDays(weekStart, -14), addDays(weekStart, -7)].map((w) => buildLastWeekByCity(sb, w, { history: false })));
+    const netOf = (r: LwReport) => new Map<string, number>(r.money.flatMap((cmo) => cmo.rows.map((row) => [`${cmo.key}|${row.place}`, row.net] as const)));
+    const [n2, n1] = prior.map(netOf);
+    for (const cmo of money) for (const row of cmo.rows) {
+      const k = `${cmo.key}|${row.place}`;
+      const nets = [n2.get(k), n1.get(k), row.net];
+      if (nets.every((n) => n != null && Math.round(n) < 0)) {
+        watchItems.get(cmo.key)?.push({ place: row.place, issue: "Net negative 3 weeks running" });
+        negNet.push(`${cmo.label} ${row.place} (${nets.map((n) => usd(n!)).join(", ")})`);
+      }
+    }
+  }
+  for (const c of cities) {
+    const lineOfPlace = new Map<string, string[]>();
+    for (const it of watchItems.get(c.key) ?? []) { const l = lineOfPlace.get(it.place) ?? lineOfPlace.set(it.place, []).get(it.place)!; if (!l.includes(it.issue)) l.push(it.issue); }
+    const lines = [...lineOfPlace].map(([place, issues]) => ({ place, issue: issues.join(", ") }));
+    if (lines.length > WATCH_MAX) watchOverflow.push(`${c.label}: ${lines.slice(WATCH_MAX).map((w) => `${w.place} ${w.issue}`).join(" | ")}`);
+    c.watch = lines.slice(0, WATCH_MAX);
+  }
+
   /* ── REPORT (the script's console lines) ──────────────────────────────────────────────────────── */
   const wkMatches = matches.filter((m) => inWeek(m.day, weekStart));
   const syncs = wkMatches.map((m) => m.syncedAt).sort();
@@ -624,6 +646,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
   const dropped = cityKeys.filter((k) => !shown.has(k));
   if (dropped.length) log.push(`Left out (no made or low-player matches): ${dropped.join(", ")}`);
   if (watchOverflow.length) log.push(`Watch items past ${WATCH_MAX}, not shown: ${watchOverflow.join("; ")}`);
+  log.push(history ? `Net negative 3 weeks running (two weeks before, the week before, this week): ${negNet.join("; ") || "none"}` : "Net history not built (history off).");
   for (const c of cities) {
     const other = Object.entries(c.otherCancels).map(([k, n]) => `${k} ${n}`).join(", ") || "none";
     log.push(`\n${c.label} [${c.colour}] matches ${c.matches} = made ${c.made} + low ${c.low}; rate ${c.rate == null ? "n/a" : c.rate.toFixed(1) + "%"}; left out: ${other}`);

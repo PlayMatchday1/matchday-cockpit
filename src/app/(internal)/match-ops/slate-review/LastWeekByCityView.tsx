@@ -43,8 +43,14 @@ async function authFetch(path: string, init?: RequestInit): Promise<Response> {
 type Payload = { report: LwReport; notes: LwNote[]; notesAvailable: boolean; scope: string | null };
 
 /* The page's own bits on top of the script's CSS: the controls bar, the editable Notes box, the collapsed
- * Cancel patterns section. Scoped under .lwbc like the rest. */
-const PAGE_CSS = `${S}.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
+ * Cancel patterns section. Scoped under .lwbc like the rest.
+ * MONEY BY FIELD WITHOUT SIDEWAYS SCROLL (Ryan, 2026-12-14): the page is 1180px wide instead of the file's
+ * 780px, which fits all sixteen columns on a laptop; on a narrower screen the table still scrolls inside
+ * the card, with the Field column pinned so every row keeps its name. The PDF and the script's file keep
+ * their own print widths. */
+const PAGE_CSS = `${S}.wrap{max-width:1180px}
+${S}.money th.f,${S}.money td.f{position:sticky;left:0;z-index:1;background:#fff;box-shadow:1px 0 0 #f0ece2}
+${S}.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
 ${S}.bar button,${S}.bar select,${S}.bar input{font:inherit;font-size:13px;border:1px solid #d9d2c2;background:#fff;border-radius:10px;padding:6px 10px;color:#15241f;min-height:34px}
 ${S}.bar button:disabled{opacity:.45;cursor:not-allowed}
 ${S}.bar .wk{font-weight:700;color:#003326;font-size:14px;padding:0 4px}

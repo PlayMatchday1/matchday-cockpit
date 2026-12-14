@@ -27,7 +27,7 @@ const tag = (week: string) => `last-week-by-city:${week}`;
 
 const cachedReport = (week: string) => unstable_cache(
   () => buildLastWeekByCity(makeServerClient(), week),
-  ["last-week-by-city-v2", week],
+  ["last-week-by-city-v3", week],
   { revalidate: 3600, tags: [tag(week)] },
 )();
 
