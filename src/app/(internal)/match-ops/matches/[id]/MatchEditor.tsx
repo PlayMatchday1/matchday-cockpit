@@ -47,7 +47,9 @@ import { useAuth, canEditMatches } from "@/lib/useAuth";
 import { can } from "@/lib/capabilities";
 import { wallDate, wallTime, buildStartDate, shiftedEndDate, isInvertedPair } from "@/lib/matchWallClock";
 import { tzShift, tzLabelOfCity } from "@/lib/matchTimezone";
-import { missingForNewMatch, newMatchBody } from "@/lib/newMatchFromField";
+import { missingForNewMatch, newMatchBody, autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES } from "@/lib/newMatchFromField";
+import { newCategoryOptions } from "@/lib/matchCategories";
+import { tournamentLine, holdRows, holdTimeFormatter, type TournamentCheck, type AdminHold } from "@/lib/release193";
 
 // MatchDay startDate/endDate are WALL-CLOCK strings mislabelled "…Z" (the true instant is
 // startDateUtc). NEVER `new Date()` them — that re-shifts to the viewer's timezone and
@@ -101,6 +103,77 @@ function matchLengthLabel(startIso: string, endIso: string): string {
 }
 const wallStamp = (iso: string) => `${wallDate(iso)} ${hhmm12(wallTime(iso))}`; // "2026-08-09 8:00 PM"
 
+/* ── 1.93: WHO IS HOLDING A SPOT OR A WAITLIST PLACE, AND WERE THEY CHARGED ─────────────────────
+ * Read-only, from the `holds` the 1.93 backend adds to GET admin/matches/:id (release193.ts). Built
+ * so staff can answer "was I charged?" without Stripe. Three states, each said:
+ *   holds ABSENT          the API in use is not the 1.93 backend (production today);
+ *   holdRules false       the match is on today's rules, so there are no holds to show;
+ *   holds []              a 1.93 match nobody has held yet.
+ * The waitlist place and the auto-confirm switch are NOT in the backend's admin answer, so they are
+ * not shown rather than guessed. */
+function HoldsSection({ meta, open, onToggle }: { meta: Record<string, unknown>; open: boolean; onToggle: () => void }) {
+  const present = "holds" in meta;
+  const holds = (Array.isArray(meta.holds) ? meta.holds : []) as AdminHold[];
+  const names = (meta.holdNames ?? {}) as Record<string, string>;
+  const fmt = holdTimeFormatter(typeof meta.cityTz === "string" && meta.cityTz ? meta.cityTz : "America/Chicago");
+  const rows = holdRows(holds, (id) => names[String(id)] ?? `Player ${id}`, fmt);
+  const summary = !present ? "not on this backend yet"
+    : meta.holdRules === false ? "today's rules, no holds"
+    : rows.length === 0 ? "none yet"
+    : `${rows.filter((r) => r.place === "Spot").length} on spots · ${rows.filter((r) => r.place === "Waitlist").length} waiting · ${rows.filter((r) => r.place === "Tournament spots").length} tournament`;
+  return (
+    <Section id="holds" title="Holds and waitlist" open={open} onToggle={onToggle} summary={<span data-testid="holds-sum">{summary}</span>}>
+      <div data-testid="holds">
+        {!present ? (
+          <div className="ladderNote" data-testid="holds-absent">
+            The MatchDay API this Clubhouse talks to does not send holds yet. They arrive with the 1.93 backend; until then there is nothing to show here.
+          </div>
+        ) : meta.holdRules === false ? (
+          <div className="ladderNote" data-testid="holds-old-rules">
+            This match is on today&apos;s rules: players pay when they join, so there are no holds or waitlist places. Its city&apos;s 1.93 switch is off, or the match was booked before it went on.
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="ladderNote" data-testid="holds-none">This match is on the 1.93 rules{meta.holdState ? ` (${String(meta.holdState) === "ON" ? "made" : String(meta.holdState).toLowerCase()})` : ""}. Nobody has held a spot or a waitlist place yet.</div>
+        ) : (
+          <>
+            {meta.holdState ? <div className="ladderNote" data-testid="holds-state" style={{ marginTop: 0, marginBottom: 8 }}>
+              <b>{String(meta.holdState) === "ON" ? "Made." : String(meta.holdState) === "WAITING" ? "Not made yet." : "Cancelled."}</b>{" "}
+              {String(meta.holdState) === "ON" ? "The match reached its minimum: holds on spots are charged, and anyone joining now is charged at once."
+                : String(meta.holdState) === "WAITING" ? "Holds on spots are charged the moment the match reaches its minimum; nobody has been charged for a spot yet."
+                : "Holds were released and charges refunded."}
+            </div> : null}
+            <div className="holdsWrap">
+              <table className="holdsT" data-testid="holds-table">
+                <thead><tr>
+                  <th>Player</th><th>Where</th><th>Status</th><th>Charged?</th>
+                  <th className="num">Spots</th><th className="num">Card</th><th className="num">Service fee</th><th className="num">Credit used</th><th className="num">On the card</th>
+                </tr></thead>
+                <tbody>{rows.map((r) => (
+                  <tr key={r.id} data-testid="hold-row" data-hold={r.id} data-place={r.place} data-charged={r.charged}>
+                    <td>{r.who}<span className="hsub">id {r.userId}</span></td>
+                    <td>{r.place}</td>
+                    <td><span className={`hpill ${r.tone}`}>{r.status}</span>{r.detail ? <span className="hsub">{r.detail}</span> : null}</td>
+                    <td>{r.charged}</td>
+                    <td className="num">{r.spots}</td>
+                    <td className="num">{fmtUsd(r.card)}</td>
+                    <td className="num">{fmtUsd(r.fee)}</td>
+                    <td className="num">{fmtUsd(r.credit)}</td>
+                    <td className="num"><b>{fmtUsd(r.total)}</b></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+            <div className="ladderNote" data-testid="holds-gaps">
+              &ldquo;On the card&rdquo; is the card amount plus the service fee: what the bank shows as held or charged. Credit used is set aside from the wallet and given back on a release or refund.
+              Waitlist place and auto-confirm are not shown: the backend&apos;s staff answer does not include them yet.
+            </div>
+          </>
+        )}
+      </div>
+    </Section>
+  );
+}
+
 type FieldRow = { id: number; title: string; city: string | null };
 type Data = Record<string, unknown>;
 type Spec = {
@@ -110,7 +183,8 @@ type Spec = {
 };
 
 const LADDER = ["fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h"];
-const CATS: [string, string][] = [["OPEN", "Open — Open to all"], ["PREMIER", "Premier — four stars and up"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"], ["CO_ED", "Co-ed"], ["FEMINE", "Women’s"], ["TOURNAMENT", "Tournament"]];
+// SOCIAL and BEGINNER join this list only once the backend has them (src/lib/matchCategories.ts).
+const CATS: [string, string][] = [["OPEN", "Open — Open to all"], ["PREMIER", "Premier — four stars and up"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"], ["CO_ED", "Co-ed"], ["FEMINE", "Women’s"], ["TOURNAMENT", "Tournament"], ...newCategoryOptions()];
 const TYPES: [string, string][] = [["REGULAR", "Regular"], ["EVENT", "Special event"], ["BRACKET", "Bracket"], ["GROUP", "Group"]];
 
 function specs(fields: FieldRow[], managers: { id: number; name: string; offCity?: boolean }[] = [],
@@ -140,7 +214,7 @@ function specs(fields: FieldRow[], managers: { id: number; name: string; offCity
     { key: "guestCount", group: "price", kind: "number", label: "Guest count", hint: "Spots a player can buy for someone with no account" },
     ...LADDER.map((k, i) => ({ key: k, group: "ladder", kind: "number", label: ["36 h", "24 h", "12 h", "6 h", "3 h"][i] } as Spec)),
     { key: "autoCanceled", group: "auto", kind: "toggle", label: "Auto-cancel", hint: "Cancel automatically if the match has not filled" },
-    { key: "autoCanceledMinutes", group: "auto", kind: "number", label: "Auto-cancel minutes", hint: "Minutes before kick-off" },
+    { key: "autoCanceledMinutes", group: "auto", kind: "number", label: "Auto-cancel minutes", hint: `Minutes before kick-off. Default ${AUTO_CANCEL_DEFAULT_MINUTES}` },
     { key: "minPlayerCount", group: "auto", kind: "number", label: "Min players", hint: "Below this, it cancels" },
     { key: "isFreeMember", group: "auto", kind: "toggle", label: "Free to member", hint: "Members join special events at no charge" },
     { key: "isAutoBump", group: "auto", kind: "toggle", label: "Auto bump to tourney", hint: "Grow the match to a tournament if it fills" },
@@ -287,7 +361,9 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     setLoaded(ed); setState(JSON.parse(JSON.stringify(ed)));
     setMeta({ id: m.id, startDate: m.startDate, endDate: m.endDate, isCancelled: m.isCancelled, teams: m.teams, fieldTitle: m.fieldTitle, cityName: m.cityName, occupancy: m.occupancy, maxPlayerCount: m.maxPlayerCount,
       // The free first match switch, read-only here; a Copy match carries it (matchEditModel.ts firstMatchFreeOnCreate).
-      ...(hasFirstMatchFree(m) ? { [FIRST_MATCH_FREE_KEY]: m[FIRST_MATCH_FREE_KEY] } : {}) });
+      ...(hasFirstMatchFree(m) ? { [FIRST_MATCH_FREE_KEY]: m[FIRST_MATCH_FREE_KEY] } : {}),
+      // 1.93, read-only and PRESENT OR ABSENT (route pickMatch): absent = not on this backend yet
+      ...Object.fromEntries(["holdRules", "holdState", "holds", "holdNames", "tournamentCheck", "tournamentSpots", "cityTz"].filter((k) => k in m).map((k) => [k, m[k]])) });
     // THE INVERTED-PAIR GUARD. A match whose end is on or before its start is reachable — the
     // server does not validate it — so both inputs are HELD and the reason is shown. Editing a
     // broken pair would rewrite it from a duration that is negative.
@@ -734,7 +810,11 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     const dirty = fieldChanged(f.key, loaded[f.key], state[f.key]);
     return (
       <div className={`tg${dirty ? " dirty" : ""}`} key={f.key} data-f={f.key}>
-        <button type="button" data-testid={`in-${f.key}`} aria-pressed={!!state[f.key]} onClick={() => set(f.key, !state[f.key])}><i /></button>
+        <button type="button" data-testid={`in-${f.key}`} aria-pressed={!!state[f.key]} onClick={() => {
+          set(f.key, !state[f.key]);
+          // Auto-cancel switched on with no lead: the 60-minute default (newMatchFromField.ts)
+          if (f.key === "autoCanceled") { const lead = autoCancelLeadOnSwitch(!state[f.key], state.autoCanceledMinutes); if (lead != null) set("autoCanceledMinutes", lead); }
+        }}><i /></button>
         <span><span className="tl">{f.label}</span><span className="th">{f.hint}</span></span>
       </div>
     );
@@ -1251,6 +1331,22 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                 {capField("maxTeamSize2Team", "Max spots, 2 teams", 2, "not available as a 2-team match")}
                 {capField("maxTeamSize4Team", "Max spots, 4 teams", 4, "not available as a 4-team match")}
               </div>
+              {/* 1.93 TOURNAMENT SPOTS. Only on a match the backend says has them (tournamentCheck);
+                  the line is worked out from the boxes as they stand, so it moves as they are edited. */}
+              {(() => {
+                const tc = meta?.tournamentCheck as TournamentCheck | null | undefined;
+                if (!tc) return null;
+                if (!tc.splits) return <div className="ladderNote" data-testid="me-tournament-nosplit" style={{ marginTop: 4 }}>{tc.message ?? "The tournament spots don't split into 4 teams."}</div>;
+                const tl = tournamentLine(state.maxTeamSize2Team, state.maxTeamSize4Team, tc);
+                if (!tl) return null;
+                return (
+                  <div className="ladderNote" data-testid="me-tournament-line" data-opens={tl.opens} style={{ marginTop: 4 }}>
+                    <b>Tournament spots.</b> {tl.text}
+                    {meta?.holdRules === false ? " Tournament spots run only on a match on the 1.93 rules; this one is on today's rules." : ""}
+                    {tl.clash ? <div className="ladderNote bad" data-testid="me-tournament-clash" style={{ marginTop: 6 }}>{tl.clash}</div> : null}
+                  </div>
+                );
+              })()}
               {capContradiction ? (
                 <div className="ladderNote" data-testid="cap-contradiction" style={{ marginTop: 4 }}>
                   <b>Capacity contradiction.</b> {capContradiction} Nothing is changed for you.
@@ -1381,6 +1477,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
         </div>
 
         {/* Roster — the ACTUAL roster: real names, grouped by real team + number. */}
+        {meta.id != null && <HoldsSection meta={meta} open={!!openSec.holds} onToggle={() => toggleSec("holds")} />}
+
         <Section id="roster" title="Roster" open={!!openSec.roster} onToggle={() => toggleSec("roster")}
           summary={<span className={over > 0 ? "over" : undefined} data-testid="pcount">
             {meta.id == null ? "not created yet" : <>{occupancy}{cap != null ? <> of {cap}{over > 0 ? <b data-testid="cap-over"> · over by {over}</b> : occupancy === cap ? " · full" : ""}</> : " · no cap (special event)"}</>}
@@ -1555,6 +1653,17 @@ const CSS = `
 .me .ladder .f label{text-align:center}
 .me .ladder input{text-align:center;font-variant-numeric:tabular-nums}
 .me .ladderNote{font-size:11px;color:var(--muted);margin-top:9px;line-height:1.5}
+.me .holdsWrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+.me .holdsT{width:100%;border-collapse:collapse;font-size:12px}
+.me .holdsT th{text-align:left;font-size:10px;font-weight:900;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.me .holdsT td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.me .holdsT tr:last-child td{border-bottom:0}
+.me .holdsT .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.me .holdsT .hsub{display:block;font-size:10.5px;color:var(--muted);margin-top:2px}
+.me .hpill{display:inline-block;font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:99px;border:1px solid var(--line);background:var(--slot)}
+.me .hpill.ok{background:var(--mintSoft);border-color:var(--mintEdge);color:var(--mintInk)}
+.me .hpill.warn{background:var(--amber);border-color:var(--amberEdge);color:var(--amberInk)}
+.me .hpill.bad{background:var(--coral);border-color:var(--coralEdge);color:var(--coralInk)}
 .me .ladderBtn{font:inherit;font-size:12px;font-weight:700;border:1px solid var(--line, #DCE5DF);background:#fff;border-radius:8px;padding:5px 10px;cursor:pointer;margin-right:4px}
 .me .ladderNote b{color:var(--coralInk);font-weight:900}
 .me .ladderNote code{background:var(--slot);border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:10.5px}

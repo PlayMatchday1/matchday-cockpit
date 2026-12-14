@@ -12,6 +12,7 @@
 // the roster link and Veo control are SPANS with role + keyboard handling, because a
 // <button> cannot nest inside a <button> (it silently ends the outer one).
 
+import { categoryTag } from "@/lib/matchCategories";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -2112,6 +2113,11 @@ function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, 
               backend without it, and absent is not "off". Inside .n, beside the price it qualifies,
               so it never competes with the cancels chip for the grid's one chip area. */}
           {m.firstMatchFreeEnabled === false && <span className="gtag" data-testid="gday-not-free" title="Free first match is off: new players pay full price">Not free</span>}
+          {/* THE 1.93 CATEGORY TAG (Social, Beginner), in its own colour. None of the seven older
+              categories has one, so this shows nothing until a match carries one of the two. */}
+          {(() => { const ct = categoryTag(m.category); return ct
+            ? <span className="gtag" data-testid="gday-category" style={{ background: ct.bg, color: "#fff", borderColor: ct.bg }}>{ct.label}</span>
+            : null; })()}
         </div>
         {/* THE CHIP IS A DIRECT CHILD OF .gm, NOT OF .n, AND THAT IS THE WHOLE POINT.
             Inside .n it shared the title's inline flow, so a long name pushed it onto a line of its

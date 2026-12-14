@@ -22,6 +22,8 @@ import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
 import { refreshMatchMirror, tombstoneMatchMirror } from "@/lib/mirrorWriteThrough";
 import { rosterOptions } from "@/lib/managerAssign";
 import { ladderClampPatch } from "@/lib/fakeLadder";
+import { timezoneFor } from "@/lib/cityTimezones";
+import { normalizeCityName } from "@/lib/cityNormalization";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,7 +56,38 @@ function pickMatch(m: Record<string, unknown>) {
   // the same number gameday/the drawer use. NOT players.length (which includes cancelled
   // user-match rows and reads as over-capacity). Editor headlines this against the cap.
   out.occupancy = (m._count as Record<string, unknown> | undefined)?.players ?? null;
+  /* 1.93, PRESENT OR ABSENT, NEVER null — the same rule as the free first match key above. The
+   * production API sends none of these yet; an absent key is how the editor says "not on this
+   * backend" rather than showing an empty holds list that reads as "nobody is holding a spot".
+   * Read-only: none is in EDITABLE, so the PUT refuses them. (src/lib/release193.ts) */
+  for (const k of RELEASE_193_KEYS) if (k in m) out[k] = m[k];
+  // The match's own zone, for the hold times (true UTC instants). Null for a city not in the table.
+  out.cityTz = timezoneFor(normalizeCityName(String(city.name ?? ""))) ?? null;
   return out;
+}
+
+const RELEASE_193_KEYS = ["holdRules", "holdState", "holds", "tournamentCheck", "tournamentSpots"] as const;
+
+type Sb = { from: (t: string) => { select: (c: string) => { in: (k: string, v: number[]) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }> } } };
+async function holdNamesFor(sb: unknown, holds: { userId: number }[], roster: Record<string, unknown>[]): Promise<Record<number, string>> {
+  const names: Record<number, string> = {};
+  const nameOf = (u: Record<string, unknown> | undefined) => [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim();
+  for (const p of roster) {
+    const u = p.user as Record<string, unknown> | undefined;
+    const id = Number(u?.id ?? p.userId);
+    const n = nameOf(u);
+    if (Number.isFinite(id) && n) names[id] = n;
+  }
+  const missing = [...new Set(holds.map((h) => Number(h.userId)).filter((id) => Number.isFinite(id) && !names[id]))];
+  if (missing.length) {
+    const r = await (sb as Sb).from("mdapi_users").select("id, first_name, last_name").in("id", missing);
+    if (r.error) console.warn(`[match ${missing.length} hold names] mdapi_users: ${r.error.message}`);
+    for (const row of (r.data ?? []) as { id: number; first_name: string | null; last_name: string | null }[]) {
+      const n = [row.first_name, row.last_name].filter(Boolean).join(" ").trim();
+      if (n) names[row.id] = n;
+    }
+  }
+  return names;
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ env: string; id: string }> }) {
@@ -110,6 +143,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string; id
     // REAL active players (excl fakes AND cancelled) for the fakeSpotLeft ceiling math. Derived from
     // the ROSTER because the detail _count has only { players } — no fakePlayers (proven on prod).
     picked.realOccupancy = realOccupancyFromRoster(Number(picked.occupancy) || 0, (players ?? []) as RosterRow[]);
+    /* 1.93: A NAME FOR EVERY HOLD. The backend's holds carry a userId only. A booked player's name is
+     * on the roster (p.user); a waiting player has no roster row, so the rest come from our mirror
+     * (mdapi_users). A name neither has is left out and the screen shows the id. */
+    if (Array.isArray(picked.holds) && picked.holds.length) {
+      picked.holdNames = await holdNamesFor(auth.supabase, picked.holds as { userId: number }[], (players ?? []) as Record<string, unknown>[]);
+    }
     return Response.json({ match: picked, fields: fieldList, players: players ?? [], managers, managersAllCities });
   } catch (e) {
     return errToResponse(e);

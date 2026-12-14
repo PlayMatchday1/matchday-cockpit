@@ -23,6 +23,8 @@
  *                              the form and editable before anything is written:
  *                                type REGULAR 805/805 · category OPEN 775/805
  *                                autoCanceled true 785/805 · autoCanceledMinutes 75 785/805
+ *                                (75 WAS the default; from 1.93 it is 60, Ryan 2026-12-13: see
+ *                                AUTO_CANCEL_DEFAULT_MINUTES below)
  *                                isFreeMember true 755/805 · isAutoBump false 577/805
  *                                guestCount 10 564/805
  *
@@ -40,13 +42,28 @@
 
 import { EDITABLE_KEYS } from "./matchEditModel";
 
+/* THE AUTO-CANCEL DEFAULT IS 60 MINUTES BEFORE KICKOFF (1.93, Ryan 2026-12-13). The player sees the
+ * minimum as "by 6:00 PM" for a 7:00 PM match (backend-193 docs/1.93-plan.md §19.1; the backend's own
+ * fallback DEFAULT_CUTOFF_MINUTES_BEFORE_KICKOFF went 75 -> 60 with it). The per-match number is
+ * whatever the Clubhouse sends at create, so the default lives here. A DEFAULT ONLY: a copy keeps
+ * its source's value, and no existing match is changed. */
+export const AUTO_CANCEL_DEFAULT_MINUTES = 60;
+
+/** Turning auto-cancel ON with no lead set (blank or 0) fills in the default, so the switch never
+ *  arms a cancel at kickoff itself. An existing lead is left exactly as it is. */
+export function autoCancelLeadOnSwitch(nextOn: boolean, currentMinutes: unknown): number | null {
+  if (!nextOn) return null;
+  const n = currentMinutes === "" || currentMinutes == null ? 0 : Number(currentMinutes);
+  return Number.isFinite(n) && n > 0 ? null : AUTO_CANCEL_DEFAULT_MINUTES;
+}
+
 type Data = Record<string, unknown>;
 
 export const NEW_MATCH_DEFAULTS: Readonly<Data> = {
   type: "REGULAR",
   category: "OPEN",
   autoCanceled: true,
-  autoCanceledMinutes: 75,
+  autoCanceledMinutes: AUTO_CANCEL_DEFAULT_MINUTES,
   isFreeMember: true,
   isAutoBump: false,
   guestCount: 10,

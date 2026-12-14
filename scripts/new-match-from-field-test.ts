@@ -9,7 +9,7 @@
  * Also the city directory's two filters, because "Philadelphia appears, El Paso and New York do
  * not" is the whole of what Ryan asked the city lists to do (2026-10-28).
  */
-import { newMatchTemplate, newMatchBody, missingForNewMatch, NEW_MATCH_TEAMS } from "../src/lib/newMatchFromField";
+import { newMatchTemplate, newMatchBody, missingForNewMatch, NEW_MATCH_TEAMS, autoCancelLeadOnSwitch } from "../src/lib/newMatchFromField";
 import { buildCityDirectory, citiesWithFields, fieldFormCities } from "../src/lib/cityDirectory";
 import { timezoneFor } from "../src/lib/cityTimezones";
 import { normalizeCityName } from "../src/lib/cityNormalization";
@@ -52,7 +52,15 @@ is("  a 4-team total of 0 is a value, and is sent", b.maxTeamSize4Team, 0);
 is("  no null is sent for an unset manager", "managerId" in b, false);
 is("  no null is sent for the add-on spot price", "additionalSpotPrice" in b, false);
 is("  no null rung is sent (the route fills the default ladder)", "fakeSpotLeft36h" in b, false);
-is("  pre-filled settings travel", [b.autoCanceled, b.autoCanceledMinutes, b.isFreeMember, b.guestCount], [true, 75, true, 10]);
+is("  pre-filled settings travel", [b.autoCanceled, b.autoCanceledMinutes, b.isFreeMember, b.guestCount], [true, 60, true, 10]); // 75 -> 60: the 1.93 default (Ryan, 2026-12-13)
+
+console.log("\nAUTO-CANCEL SWITCHED ON: 60 ONLY WHERE NO LEAD IS SET (1.93)");
+is("  on, blank lead -> 60", autoCancelLeadOnSwitch(true, ""), 60);
+is("  on, null lead -> 60", autoCancelLeadOnSwitch(true, null), 60);
+is("  on, lead 0 -> 60", autoCancelLeadOnSwitch(true, 0), 60);
+is("  on, an existing 75 is kept", autoCancelLeadOnSwitch(true, 75), null);
+is("  on, an existing 90 is kept", autoCancelLeadOnSwitch(true, 90), null);
+is("  off changes no lead", autoCancelLeadOnSwitch(false, ""), null);
 
 console.log("\nTHE CITY DIRECTORY — Philadelphia in, El Paso and New York out, Warsaw unchanged");
 // Shaped as GET /cities and /admin/fields answered on 2026-10-28 (trimmed to what is read).

@@ -57,6 +57,8 @@ import { TEMPLATE_LABELS, buildTemplateBody, smsSegments, unfilledTokens } from 
 import { defaultLadder } from "@/lib/fakeLadder";
 import { bibFixMoves, overflowFakes, SIZE_MAX, SIZE_MIN } from "@/lib/appMatchV2";
 import { shrinkSaveOrder } from "@/lib/sizeShrinkSave";
+import { newCategoryOptions } from "@/lib/matchCategories";
+import { autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES } from "@/lib/newMatchFromField";
 
 // Only these two `type` values are exposed. The known enum also has BRACKET and GROUP and the full
 // set is UNKNOWN (no spec in repo). A match whose current type is NOT one of these renders as
@@ -75,6 +77,8 @@ const SIZES = TEAM_SIZES;
 const CATEGORIES: [string, string][] = [
   ["OPEN", "Open"], ["PREMIER", "Premier"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"],
   ["CO_ED", "Co-ed"], ["FEMINE", "Women\u2019s"], ["TOURNAMENT", "Tournament"],
+  // SOCIAL and BEGINNER, once the backend has them (src/lib/matchCategories.ts)
+  ...newCategoryOptions(),
 ];
 
 /* The API keys this panel stages. startDate/endDate are derived from the WHEN date+time and go as
@@ -1663,10 +1667,14 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
             })()}
 
             <hr className="mp-secrule" />
-            <Toggle id="mp-ac" on={!!cur.autoCanceled} dirty={isDirty("autoCanceled")} onToggle={(v) => setField("autoCanceled", v)}
+            <Toggle id="mp-ac" on={!!cur.autoCanceled} dirty={isDirty("autoCanceled")} onToggle={(v) => {
+              setField("autoCanceled", v);
+              // Switched on with no lead: the 60-minute default (newMatchFromField.ts)
+              const lead = autoCancelLeadOnSwitch(v, cur.autoCanceledMinutes); if (lead != null) setField("autoCanceledMinutes", lead);
+            }}
               title="Auto-cancel" sub="Cancel automatically if the match has not filled" />
             <div className="mp-grid">
-              <label className="mp-f"><span className="mp-lb">AUTO-CANCEL MINUTES <em>before kickoff</em></span>
+              <label className="mp-f"><span className="mp-lb">AUTO-CANCEL MINUTES <em>before kickoff · default {AUTO_CANCEL_DEFAULT_MINUTES}</em></span>
                 <input data-testid="mp-acmin" inputMode="numeric" value={cur.autoCanceledMinutes == null ? "" : String(cur.autoCanceledMinutes)} disabled={!cur.autoCanceled}
                   className={isDirty("autoCanceledMinutes") ? "mp-chg" : ""} onChange={(e) => setField("autoCanceledMinutes", e.target.value.trim() === "" ? "" : Number(e.target.value))} /></label>
               {/* ── THE FIELD THE GAMEDAY BANNER STEPPER ALSO WRITES ────────────────────────────
