@@ -8,7 +8,7 @@ export type Colour = "g" | "y" | "r" | "w";
 export type LwCity = {
   key: string; label: string; made: number; low: number; matches: number; otherCancels: Record<string, number>;
   rate: number | null; colour: Colour; stars: number | null; prevStars: number | null; reviewCount: number;
-  bars: number[]; cancels: { place: string; n: number; when: string }[]; reviewLines: { place: string; when: string; issue: string }[]; reviewNote: string; watch: string | null;
+  bars: number[]; cancels: { place: string; n: number; when: string; slots: { when: string; n: number; of: number }[] }[]; reviewLines: { place: string; when: string; issue: string }[]; reviewNote: string; watch: { place: string; issue: string }[];
 };
 export type FieldMoney = { place: string; rateLabel: string; launched: string | null; liveWeeks: number | null; total: number; made: number; cxl: number;
   cash: number; members: number; memberRate: number; memberRateFromCity: boolean; memberValue: number; revenue: number; cost: number; net: number; free: number; paid: number; spots: number; fresh: number; credits: number };
@@ -74,8 +74,8 @@ export const cardTopHtml = (c: LwCity) => {
 
 /** Watch, Cancels, Player Reviews. */
 export const cardRowsHtml = (c: LwCity) => [
-  c.watch ? `<div class="row"><div class="k">Watch</div><div class="v">${esc(c.watch)}</div></div>` : "",
-  `<div class="row"><div class="k">Cancels</div><div class="v">${c.cancels.length ? `<ul>${c.cancels.map((x) => `<li><b>${esc(x.place)}</b> <span class="n">${x.n}</span> <span class="t">${esc(x.when)}</span></li>`).join("")}</ul>` : "None"}</div></div>`,
+  c.watch.length ? `<div class="row"><div class="k">Watch</div><div class="v"><ul>${c.watch.map((x) => `<li><b>${esc(x.place)}</b> ${esc(x.issue)}</li>`).join("")}</ul></div></div>` : "",
+  `<div class="row"><div class="k">Cancels</div><div class="v">${c.cancels.length ? `<ul>${c.cancels.map((x) => `<li><b>${esc(x.place)}</b> <span class="n">${x.n}</span> <span class="t">${x.slots.map((s) => `${esc(s.when)} <span class="h${s.n >= 3 ? " hot" : ""}">(${s.n} of ${s.of})</span>`).join(", ")}</span></li>`).join("")}</ul>` : "None"}</div></div>`,
   `<div class="row"><div class="k">Player Reviews</div><div class="v">${c.reviewLines.length ? `<ul>${c.reviewLines.map((x) => `<li><b>${esc(x.place)}</b> <span class="t">${esc(x.when)}</span> ${esc(x.issue)}</li>`).join("")}</ul>` : esc(c.reviewNote)}</div></div>`,
 ].join("");
 
@@ -111,6 +111,7 @@ ${s}.k{width:118px;flex:0 0 118px;font-weight:700;color:#003326;font-size:13px;p
 ${s}.v ul{margin:0;padding:0;list-style:none} ${s}.v li{margin:2px 0}
 ${s}.n{display:inline-block;background:#ffe6e1;color:#b8321f;border-radius:6px;font-size:12px;font-weight:700;padding:0 6px;margin:0 4px}
 ${s}.t{color:#4a5a55}
+${s}.h{color:#9aa6a1;font-size:.92em} ${s}.h.hot{color:#d93a25;font-weight:700}
 ${s}.up{color:#0f9d58} ${s}.down{color:#d93a25}
 ${s}.money{border-top:1px solid #f0ece2;padding-top:8px;margin-top:2px} ${s}.money .k{width:auto;margin-bottom:4px}
 ${s}.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}

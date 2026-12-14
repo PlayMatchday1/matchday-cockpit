@@ -236,10 +236,25 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
     const colour = rate == null ? "w" : rate < 15 ? "g" : rate <= 30 ? "y" : "r";
 
     // Cancels by field, most first.
+    /* SLOT HISTORY (Ryan, 2026-12-14): after each cancel, "(n of 4)": in how many of the 4 weeks the bars
+     * cover (this one included) the same slot (field, weekday, start time) was cancelled for low players.
+     * A slot newer than that counts from the first of those weeks it had a match at all, played or
+     * cancelled for any reason ("1 of 2"). The read starts at the oldest of the 4 weeks, so a slot that
+     * skipped a week before reappearing is counted from its first match inside the window. */
+    const slotHistory = (m: M) => {
+      const s = slotOf(m);
+      const at = cm.filter((x) => slotOf(x) === s);
+      const first = weeks.findIndex((w) => at.some((x) => inWeek(x.day, w)));
+      const n = weeks.filter((w) => at.some((x) => inWeek(x.day, w) && x.cancelled && reasonOf(x) === "players")).length;
+      return { n, of: weeks.length - Math.max(0, first) };
+    };
     const byPlace = new Map<string, M[]>();
     for (const m of lowCancels) (byPlace.get(placeOf(m)) ?? byPlace.set(placeOf(m), []).get(placeOf(m))!).push(m);
     const cancels = [...byPlace].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-      .map(([place, ms]) => ({ place, n: ms.length, when: ms.map((m) => `${DOW[dowOf(m.day)]} ${fmtTime(m.time)}`).join(", ") }));
+      .map(([place, ms]) => {
+        const slots = ms.map((m) => ({ when: `${DOW[dowOf(m.day)]} ${fmtTime(m.time)}`, ...slotHistory(m) }));
+        return { place, n: ms.length, slots, when: slots.map((x) => `${x.when} (${x.n} of ${x.of})`).join(", ") };
+      });
 
     // Reviews.
     const cr = reviews.filter((r) => r.city === key && inWeek(r.day, weekStart));
@@ -265,29 +280,36 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
 
     // Watch: a field with 2+ low-player cancels, a slot cancelled for low players two weeks running, a
     // manager late or missing in the reviews.
-    const watch: string[] = [], watchCancels: string[] = [];
-    for (const c of cancels) if (c.n >= 2) watchCancels.push(`${c.place}, ${c.n} low-player cancels`);
+    /* A LIST, ONE LINE PER FIELD (Ryan, 2026-12-14): the same items, in the same order (manager no-shows,
+     * manager late, then a field's 2+ cancels, then repeat slots), each now a field and a few words. Items
+     * about one field share its line, joined with commas, so a field never appears twice. At most WATCH_MAX
+     * lines; the rest are in the report. */
+    const items: { place: string; issue: string }[] = [], itemCancels: typeof items = [];
+    for (const c of cancels) if (c.n >= 2) itemCancels.push({ place: c.place, issue: `${c.n} low-player cancels` });
     const prevSlots = new Set(cm.filter((m) => inWeek(m.day, addDays(weekStart, -7)) && m.cancelled && reasonOf(m) === "players").map(slotOf));
-    const watchRepeats: string[] = [];
-    for (const m of lowCancels) if (prevSlots.has(slotOf(m))) watchRepeats.push(`${placeOf(m)} ${DOW[dowOf(m.day)]} ${fmtTime(m.time)}, cancelled 2 weeks running`);
-    const mgrIssues = new Map<string, string>();
+    const itemRepeats: typeof items = [];
+    for (const m of lowCancels) if (prevSlots.has(slotOf(m))) itemRepeats.push({ place: placeOf(m), issue: `${DOW[dowOf(m.day)]} ${fmtTime(m.time)} cancelled 2 weeks running` });
+    const mgrIssues = new Map<string, { place: string; when: string; what: string }>();
     for (const r of cr) {
       const iss = issuesOf(r);
       const noShow = iss.includes("manager no-show");
       const late = iss.includes("manager late") || r.tags.some(isLateTag);
       if (!noShow && !late) continue;
-      const k = `${r.place} ${DOW[dowOf(r.day)]} ${fmtDate(r.day)}`;
-      if (noShow || !mgrIssues.has(k)) mgrIssues.set(k, noShow ? "manager no-show" : "manager late");
+      const when = `${DOW[dowOf(r.day)]} ${fmtDate(r.day)}`;
+      const k = `${r.place} ${when}`;
+      if (noShow || !mgrIssues.has(k)) mgrIssues.set(k, { place: r.place, when, what: noShow ? "manager no-show" : "manager late" });
     }
-    for (const [k, what] of [...mgrIssues].sort((a, b) => (a[1] === b[1] ? 0 : a[1] === "manager no-show" ? -1 : 1))) watch.push(`${k}, ${what} (reviews)`);
-    watch.push(...watchCancels, ...watchRepeats);
-    const uniq = [...new Set(watch)];
-    if (uniq.length > WATCH_MAX) watchOverflow.push(`${CITY_LABEL[key] ?? key}: ${uniq.slice(WATCH_MAX).join(" | ")}`);
+    for (const x of [...mgrIssues.values()].sort((a, b) => (a.what === b.what ? 0 : a.what === "manager no-show" ? -1 : 1))) items.push({ place: x.place, issue: `${x.what} ${x.when} (reviews)` });
+    items.push(...itemCancels, ...itemRepeats);
+    const lineOfPlace = new Map<string, string[]>();
+    for (const it of items) { const l = lineOfPlace.get(it.place) ?? lineOfPlace.set(it.place, []).get(it.place)!; if (!l.includes(it.issue)) l.push(it.issue); }
+    const watchLines = [...lineOfPlace].map(([place, issues]) => ({ place, issue: issues.join(", ") }));
+    if (watchLines.length > WATCH_MAX) watchOverflow.push(`${CITY_LABEL[key] ?? key}: ${watchLines.slice(WATCH_MAX).map((w) => `${w.place} ${w.issue}`).join(" | ")}`);
 
     return {
       key, label: CITY_LABEL[key] ?? key, made: made.length, low: lowCancels.length, matches: matchesN, otherCancels, rate, colour,
       stars, prevStars, reviewCount: cr.length, bars: weeks.map((w) => md(cm.filter((m) => inWeek(m.day, w)))), cancels, reviewLines, reviewNote,
-      watch: uniq.length ? uniq.slice(0, WATCH_MAX).join(". ") : null,
+      watch: watchLines.slice(0, WATCH_MAX),
     };
   }).filter((c) => c.matches > 0).sort((a, b) => a.label.localeCompare(b.label));
 
@@ -608,7 +630,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string)
     log.push(`  stars ${c.stars?.toFixed(2) ?? "none"} (${c.reviewCount} reviews) vs ${c.prevStars?.toFixed(2) ?? "none"}; match/18 ${c.bars.map((b) => b.toFixed(1)).join(" | ")}`);
     log.push(`  cancels: ${c.cancels.map((x) => `${x.place} ${x.n} (${x.when})`).join("; ") || "none"}`);
     log.push(`  reviews: ${c.reviewLines.length ? c.reviewLines.map((x) => `${x.place} ${x.when} ${x.issue}`).join(" | ") : c.reviewNote}`);
-    log.push(`  watch: ${c.watch ?? "(row left out)"}`);
+    log.push(`  watch: ${c.watch.length ? c.watch.map((w) => `${w.place} ${w.issue}`).join(" | ") : "(row left out)"}`);
   }
   log.push(`\nMONEY BY FIELD. Revenue joins ${piMatch.size} payment intents to ${txns.size} fin_txn rows (${[...typesSeen].map(([k, n]) => `${k} ${n}`).join(", ")}); ${usd(chargedInWeek / 100)} of it was charged inside the week.`);
   log.push(`Cancel one-offs table ${overridesAvailable ? "read" : "NOT PRESENT (0280 not applied)"}; FREE rows with no Finance payment type: ${freeUnclassified}.`);
