@@ -10155,3 +10155,52 @@ Migration 0281 (applied by Ryan 2026-12-09, confirmed read-only: table answers, 
   bucket. Four `change_log` rows, source `Field Ops · schedule`: uploaded, replaced, removed, removed.
 - UNKNOWN: HEIC and Excel through this path (not exercised; they open as downloads by design), and a
   file near 20 MB (only 625-byte files were sent).
+
+## A team-count reduction STRANDS rows on the removed teams (2026-12-14)
+
+**PROVEN ON PRODUCTION.** `PUT /admin/matches/{id} {teamNumbers: 2, maxPlayerCount: 18}` on a 4-team
+match removes teams 3 and 4 from `teams[]` and **leaves every row seated on them where it was**.
+MatchDay does not move them. Evidence, live roster reads (`GET /admin/matches/{id}/players` via the
+roster route) on 2026-12-14 after the 6:27 AM Central reductions (change_log, Gameday Ops):
+
+| match | stranded rows after the reduction | seats |
+|---|---|---|
+| 21868 (Soccer Central, Dec 14 10 PM) | 4 fakes | team 3 #1, #4 · team 4 #2, #3 |
+| 21873 (Dec 15) | 1 fake | team 4 #1 |
+| 21883 (Dec 16) | 4 fakes | team 3 #1, #2 · team 4 #1, #2 |
+| 21937 (Dec 17) | 4 fakes | team 3 #1, #2 · team 4 #1, #2 |
+
+No real player was stranded in this set, so whether MatchDay strands REAL rows the same way is
+UNKNOWN. The Clubhouse now assumes it does and refuses the save (below).
+
+**WHY IT SHOWS.** Two counts disagree:
+- The player app and `_count.players` count the stranded rows as taken spots.
+- The backend fake cron `runFakeSpots` (`apps/api/src/tasks/task-matches/task-matches.service.ts`,
+  every 5 minutes, prod `4a932750`) calls `addOrRemoveFakeSpotsToMatch`
+  (`apps/api/src/core/matches/matches.service.ts:1342`), which counts free seats only over
+  `teams[] × teamCapacity(maxPlayerCount, teams.length)`. A row on a removed team occupies no seat
+  in that grid, so the cron cannot see it.
+
+So the cron holds the RUNG by its own count, and the app shows **rung − stranded**. 21868 had
+`fakeSpotLeft3h = 7` and showed "3 spots left" (18 − 1 real − 14 fakes) all evening; each manual fake
+removal on teams 1 and 2 was re-filled within 5 minutes. Removing the 9 stranded fakes on 21873,
+21883 and 21937 through the roster route (all LANDED, change_log, 2026-12-14 ~8:45 PM Central) made
+21873 read 12 spots left against its in-force 36H rung of 12, where it had read 11.
+
+**CORRECTS** `teamCountConsequence` in `src/lib/rosterEditModel.ts`, whose text says "the SERVER
+decides where" the players on a removed team go. The server leaves them where they are. That text is
+no longer rendered.
+
+**WHAT THE CLUBHOUSE DOES NOW:**
+- The match panel's team-count reduction stages the fakes on the removed teams for removal in the
+  same save, sends moves and removals BEFORE the shape, and refuses to save while a real player is on
+  a removed team, naming them (`teamDropStranded`, `stageTeamCountWithFakes`, `teamDropError`).
+- Gameday flags "Stranded on removed team" for any match whose list rows have a counted row on a
+  team number not in `teams[]` (`Stranded` in `src/lib/gamedaySpots.ts`), with a one-click removal
+  of the stranded fakes through the roster route. Real players are named by seat only and are never
+  removed by it.
+- NOT covered: the full match editor's team count (`MatchEditor.tsx`, `teamNumbers` on its PUT) has
+  no such guard.
+
+**THE CRON'S OFF SWITCH.** It skips a match whose rung for the current window is 0
+(`fake_spot_left_Nh > 0` in each window's query): 0 means "leave this match alone", not "0 spots".

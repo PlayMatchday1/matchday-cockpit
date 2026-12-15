@@ -9,9 +9,11 @@ import "server-only"; // no-op under --conditions=react-server
 import {
   emptyPending, normalizePending, pendingCount, effectiveRow, sortedTeam, spotsOfTeam,
   planMove, savePlan, clearApplied, teamCountConsequence,
+  teamDropStranded, stageTeamCountWithFakes, teamDropError,
   type Pending, type RosterOrigin, type EditRow,
 } from "../src/lib/rosterEditModel";
 import { phoneLast4 } from "../src/lib/changeLog";
+import { classifyMatchSpots } from "../src/lib/gamedaySpots";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -237,6 +239,64 @@ console.log("\nPII — a phone is shown on screen and NEVER logged");
   // MUTATION: put a phone read into the POST half and prove the assertion goes red.
   const mutatedPost = postHalf.replace("const nameOf =", "const leak = (p) => p.user?.phoneNumber;\n  const nameOf =");
   is("MUTATION — the same check FAILS when the POST half reads a phone", /phone/i.test(mutatedPost), true);
+}
+
+
+console.log("\nSTRANDED ON A REMOVED TEAM (2026-12-14): a reduction takes the fakes off and refuses while a real player is there");
+{
+  // The 21868 shape: four teams, a reduction to two, fakes and one real player on teams 3 and 4.
+  const FOUR: RosterOrigin = {
+    teams: [{ id: 1, teamNumber: 1, name: "A" }, { id: 2, teamNumber: 2, name: "B" }, { id: 3, teamNumber: 3, name: "C" }, { id: 4, teamNumber: 4, name: "D" }],
+    rows: [
+      row(10, 1, 1, "Ana Kept"), row(11, 2, 9, "Ben Kept"),
+      row(20, 3, 1, "Fake C1", null, true), row(21, 3, 4, "Fake C4", null, true), row(22, 4, 2, "Fake D2", null, true),
+      row(30, 4, 3, "Rosa Stranded"),
+    ],
+  };
+  const s = teamDropStranded(FOUR, P(), 2);
+  eq("the fakes on teams 3 and 4 are found", s.fakes.map((r) => r.umId), [20, 21, 22]);
+  eq("the real player on team 4 is found", s.reals.map((r) => r.umId), [30]);
+  eq("nothing is stranded when the count goes UP", teamDropStranded(FOUR, P(), 4), { fakes: [], reals: [] });
+
+  const st = stageTeamCountWithFakes(P(), FOUR, 2, []);
+  eq("staging 2 teams stages the three stranded fakes for removal", [...st.pending.removes].sort((a, b) => a - b), [20, 21, 22]);
+  eq("...and remembers them as its own", st.auto, [20, 21, 22]);
+  is("...and never stages a REAL player's removal", st.pending.removes.includes(30), false);
+  const back = stageTeamCountWithFakes(st.pending, FOUR, 4, st.auto);
+  eq("going back to 4 teams un-stages them", back.pending.removes, []);
+  const mine = stageTeamCountWithFakes({ ...P(), removes: [10] }, FOUR, 2, []);
+  const mineBack = stageTeamCountWithFakes(mine.pending, FOUR, 4, mine.auto);
+  eq("...but a removal the operator staged survives the round trip", mineBack.pending.removes, [10]);
+
+  const err = teamDropError(FOUR, st.pending);
+  is("the save is blocked while a real player is on a removed team", typeof err, "string");
+  is("...and the block names them and their seat", /Rosa Stranded \(team 4 #3\)/.test(err ?? ""), true);
+  const moved: Pending = { ...st.pending, moves: { 30: { team: 2, playerNumber: 1 } } };
+  is("moving the real player onto a kept team clears the block", teamDropError(FOUR, moved), null);
+  const unstaged: Pending = { ...moved, removes: [20, 21] };
+  is("a fake left on a removed team, un-staged by hand, blocks too", /1 fake is still on team 3 and 4/.test(teamDropError(FOUR, unstaged) ?? ""), true);
+  is("no block without a reduction", teamDropError(FOUR, P()), null);
+
+  const plan = savePlan(moved, FOUR);
+  eq("a REDUCTION sends the moves and removals BEFORE the shape, so nobody is on a team when it goes",
+    plan.map((w) => w.kind), ["move", "remove", "remove", "remove", "shape"]);
+}
+{
+  // The Gameday flag reads the list payload: counted rows on a team the match no longer has.
+  const L = { fakeUsers: new Set([501, 502]), memberAt: () => false, codeOf: () => "" };
+  const m = { id: 21868, startDateUtc: "2026-12-15T04:00:00.000Z", registrationPrice: 1200, teams: [{ teamNumber: 1 }, { teamNumber: 2 }],
+    players: [
+      { id: 1, userId: 501, paidStatus: "FREE", team: 3, playerNumber: 4 },
+      { id: 2, userId: 502, paidStatus: "FREE", team: 1, playerNumber: 2 },
+      { id: 3, userId: 900, paidStatus: "PAID", amount: 1200, team: 4, playerNumber: 2 },
+      { id: 4, userId: 901, paidStatus: "WAITING", team: 4, playerNumber: 3 },
+    ] };
+  const sp = classifyMatchSpots(m, L);
+  eq("the stranded fake is flagged with its user-match id", sp.stranded?.fakes, [{ umId: 1, team: 3, playerNumber: 4 }]);
+  eq("the stranded real player is flagged by seat only", sp.stranded?.reals, [{ team: 4, playerNumber: 2 }]);
+  is("a fake on a team that exists is not flagged (positive control: it is counted as a fake)", sp.fake, 2);
+  eq("a WAITING row is not counted, so it is not flagged either", sp.stranded?.reals.length, 1);
+  eq("a match with no team list flags nothing", classifyMatchSpots({ ...m, teams: [] }, L).stranded, { fakes: [], reals: [] });
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

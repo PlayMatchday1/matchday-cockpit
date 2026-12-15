@@ -48,7 +48,7 @@ import {
 } from "@/lib/managerAssign";
 import { TEAM_SIZES,
   emptyPending, normalizePending, pendingCount, sortedTeam, spotsOfTeam, planMove, effectiveRow,
-  savePlan, clearApplied, rungKeyFor, teamCountWrites, teamShapeError,
+  savePlan, clearApplied, rungKeyFor, teamCountWrites, teamShapeError, stageTeamCountWithFakes, teamDropError,
   playerKinds, teamMemberCount, textsForSelection, moneyKinds, teamMoney, sumMoney, rosterCounts,
   boardSlots, boardTeamFill, dropHint, gestureFor, usd, usdPlain,
   type Pending, type RosterOrigin, type EditRow, type PlannedWrite, type PlayerKind,
@@ -648,9 +648,13 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
    * The per-team figure is the one on screen — SPOTS PER TEAM — so switching 2 -> 4 at 9 a side
    * writes 36, and teamCountWrites puts it in maxPlayerCount AND in the target mode's rung. The
    * totals are TOTALS: 36, never 9. */
+  /** The fake removals stageTeamCount staged for a reduction, so a second count change can un-stage them. */
+  const autoDropRef = useRef<number[]>([]);
   const stageTeamCount = (target: number) => {
     const per = teamCount > 0 && capacity % teamCount === 0 ? capacity / teamCount : null;
-    setPending((p) => normalizePending({ ...p, teamCount: target }, origin));
+    /* A REDUCTION TAKES THE FAKES ON THE REMOVED TEAMS OFF IN THE SAME SAVE (rosterEditModel
+     * teamDropStranded says why: MatchDay leaves them seated on a team that no longer exists). */
+    setPending((p) => { const r = stageTeamCountWithFakes(p, origin, target, autoDropRef.current); autoDropRef.current = r.auto; return r.pending; });
     // A match whose stored capacity does not divide evenly has no honest per-team figure to carry,
     // so the capacity is left exactly as stored rather than reshaped behind the operator.
     if (per == null) return;
@@ -952,7 +956,8 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
    * capacity that does not divide by the team count blocks the save and says why, rather than
    * being rounded into a number nobody chose. Checked against the STAGED pair, so it catches a
    * team-count change and a capacity edit alike. */
-  const shapeErr = teamShapeError(capacity, rosterTeamCount);
+  /* A REDUCTION THAT WOULD STRAND SOMEONE blocks Save the same way a bad shape does, and says who. */
+  const shapeErr = teamShapeError(capacity, rosterTeamCount) ?? teamDropError(origin, pending);
 
   const rungKey = rungKeyFor(teamCount);
   /* THE SAVED CEILING FOR A GIVEN TEAM COUNT, read off the staged values so a rung edited earlier
@@ -1137,7 +1142,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
         setSaving(false);
         return;   // the staged MATCH FIELDS are not sent either — stop means stop
       }
-      setPending(emptyPending());
+      setPending(emptyPending()); autoDropRef.current = [];
       // Only re-read the match here when there is nothing staged to send: `load()` reseeds `cur`,
       // and the PUT below does its own re-read anyway.
       if (changed.length === 0) await load();
@@ -1267,7 +1272,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
     { const w = orig.startDate ? parseWall(orig.startDate) : { date: "", time: "" };
       const we = orig.endDate ? parseWall(orig.endDate) : { date: "", time: "" };
       setWhen({ date: w.date, time: w.time, endDate: we.date, endTime: we.time }); }
-    setPending(emptyPending());
+    setPending(emptyPending()); autoDropRef.current = [];
     setTeamDraft(Object.fromEntries((roster?.teams ?? []).map((t) => [t.id, t.name])));
     setMovePick(null);
     setWriteResults([]);

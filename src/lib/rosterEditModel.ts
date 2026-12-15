@@ -388,7 +388,14 @@ export function savePlan(p: Pending, origin: RosterOrigin): PlannedWrite[] {
   const out: PlannedWrite[] = [];
 
   // 1 — TEAM COUNT FIRST. Every move below may name a team that does not exist yet.
-  if (n.teamCount != null) out.push({ kind: "shape", label: `Set ${n.teamCount} teams`, fields: { teamNumbers: n.teamCount } });
+  /* EXCEPT A REDUCTION, which goes AFTER the moves and removals (2026-12-14). Every move on a
+   * reduction lands on a team that already exists (normalizePending drops the rest), and the rows
+   * on the teams being removed must be off them BEFORE the teams go: MatchDay does not move them,
+   * it leaves them seated on a team that no longer exists. See teamDropStranded below. */
+  const reducing = n.teamCount != null && n.teamCount < teamCountOf(origin);
+  const shape: PlannedWrite | null = n.teamCount != null
+    ? { kind: "shape", label: `Set ${n.teamCount} teams`, fields: { teamNumbers: n.teamCount } } : null;
+  if (shape && !reducing) out.push(shape);
 
   // 2 — moves and removals, ONE PLAYER AT A TIME. Deterministic order (by umId) so a retry after a
   //     partial failure walks the same sequence rather than a fresh shuffle.
@@ -399,6 +406,7 @@ export function savePlan(p: Pending, origin: RosterOrigin): PlannedWrite[] {
   for (const um of [...n.removes].sort((a, b) => a - b)) {
     out.push({ kind: "remove", label: `Remove ${byUm.get(um)?.name ?? `user-match ${um}`}`, umId: um });
   }
+  if (shape && reducing) out.push(shape);
 
   // 3 — renames LAST: the only edit that cannot invalidate another.
   for (const id of Object.keys(n.names).map(Number).sort((a, b) => a - b)) {
@@ -406,6 +414,55 @@ export function savePlan(p: Pending, origin: RosterOrigin): PlannedWrite[] {
     out.push({ kind: "teams", label: `Rename team ${t?.teamNumber ?? id} to “${n.names[id]}”`, teamId: id, fields: { name: n.names[id] } });
   }
   return out;
+}
+
+/* ── STRANDED ON A REMOVED TEAM (2026-12-14) ─────────────────────────────────────────────────────
+ *
+ * PROVEN ON PRODUCTION. Match 21868 (Soccer Central, Dec 14 10 PM) went from 4 teams to 2 through
+ * this panel at 6:27 AM Central: PUT {teamNumbers: 2, maxPlayerCount: 18}. MatchDay removed teams 3
+ * and 4 and LEFT THE FOUR FAKES SEATED ON THEM (team 3 #1 and #4, team 4 #2 and #3, read off the
+ * live roster that evening). The same save on 21873, 21883 and 21937 left 1, 4 and 4. So "the
+ * SERVER decides where they go" was wrong: the server does not move them at all.
+ *
+ * WHY IT MATTERS. The player app counts those rows as taken spots; the backend fake cron
+ * (runFakeSpots) counts free seats only on teams that exist, so it cannot see them. It holds the
+ * spots-left rung by ITS count, and the app shows rung minus the stranded rows: 21868 had rung 7
+ * and showed 3 spots left all evening, re-inflating within 5 minutes of every manual fix.
+ *
+ * SO A REDUCTION TAKES THE FAKES ON THE REMOVED TEAMS OFF IN THE SAME SAVE, and refuses to save
+ * while a REAL player is still on one. Nobody is moved automatically: where a real person plays is
+ * the operator's call, so the panel names them and waits. */
+export function teamDropStranded(origin: RosterOrigin, p: Pending, target: number): { fakes: EditRow[]; reals: EditRow[] } {
+  if (!(target < teamCountOf(origin))) return { fakes: [], reals: [] };
+  const n = normalizePending({ ...p, teamCount: target }, origin);
+  const removed = new Set(n.removes);
+  const left = origin.rows.filter((r) => !removed.has(r.umId) && (n.moves[r.umId]?.team ?? r.team) > target);
+  return { fakes: left.filter((r) => r.fake), reals: left.filter((r) => !r.fake) };
+}
+
+/* Stage a team count, carrying the fake removals a reduction needs. `auto` is what an earlier call
+ * staged on the operator's behalf: changing the count again un-stages those before deciding afresh,
+ * so going 4 to 2 and back to 4 leaves nothing removed. Removals the operator staged are kept. */
+export function stageTeamCountWithFakes(p: Pending, origin: RosterOrigin, target: number, auto: readonly number[]): { pending: Pending; auto: number[] } {
+  const prev = new Set(auto);
+  const base: Pending = { ...p, teamCount: target, removes: p.removes.filter((um) => !prev.has(um)) };
+  const fresh = teamDropStranded(origin, base, target).fakes.map((r) => r.umId);
+  return { pending: normalizePending({ ...base, removes: [...base.removes, ...fresh] }, origin), auto: fresh };
+}
+
+/* What blocks a Save while a reduction is staged: a real player, or an un-removed fake, still on a
+ * team the save removes. Null when nothing does. Names the real players so staff can move them. */
+export function teamDropError(origin: RosterOrigin, p: Pending): string | null {
+  const n = normalizePending(p, origin);
+  if (n.teamCount == null) return null;
+  const { fakes, reals } = teamDropStranded(origin, n, n.teamCount);
+  if (reals.length === 0 && fakes.length === 0) return null;
+  const gone = Array.from({ length: teamCountOf(origin) - n.teamCount }, (_, i) => n.teamCount! + i + 1).join(" and ");
+  const parts: string[] = [];
+  if (reals.length) parts.push(`${reals.map((r) => `${r.name} (team ${r.team} #${r.playerNumber ?? "?"})`).join(", ")} ` +
+    `${reals.length === 1 ? "is" : "are"} still on team ${gone}. Move ${reals.length === 1 ? "them" : "everyone"} onto team ${Array.from({ length: n.teamCount }, (_, i) => i + 1).join(" or ")} first`);
+  if (fakes.length) parts.push(`${fakes.length} fake${fakes.length === 1 ? " is" : "s are"} still on team ${gone} and not set to be removed`);
+  return `Can't remove team ${gone}: ${parts.join("; ")}. MatchDay leaves anyone on a removed team stranded there.`;
 }
 
 // Drop the edits a write has just applied, so what remains pending is exactly what did NOT land.

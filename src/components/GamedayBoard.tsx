@@ -446,6 +446,9 @@ export default function GamedayBoard({
   const visible = shown;
   const risky = useMemo(() => scope.filter((m) => atRisk(m, now)).sort(byKickoff), [scope, now]);
   const bannerMode = strip === "risk";
+  /* Matches with a counted row on a team they no longer have (lib/gamedaySpots Stranded), in the
+   * chosen cities, cancelled ones left out: nobody plays a cancelled match. */
+  const stranded = scope.filter((m) => !m.isCancelled && ((m.spots?.stranded?.fakes.length ?? 0) + (m.spots?.stranded?.reals.length ?? 0)) > 0);
   const banners = bannerMode
     ? risky.slice().sort((a, b) => minsToDeadline(a, now) - minsToDeadline(b, now))
     : [];
@@ -776,6 +779,47 @@ export default function GamedayBoard({
     }
   };
 
+  /* ── STRANDED ON A REMOVED TEAM: THE ONE-CLICK FIX (2026-12-14) ───────────────────────────────
+   * Removes the fakes the spot summary found seated on a team the match no longer has, through the
+   * roster route, so each DELETE is read back and logged in the Change Log like any other removal.
+   * One at a time, one attempt each, and the first write that does not land stops the run: no
+   * retry, because there is no Idempotency-Key. Real players are never touched here; the strip
+   * names their seats and the roster editor is where someone decides where they play. */
+  const [strandBusy, setStrandBusy] = useState<number | null>(null);
+  const [strandMsg, setStrandMsg] = useState<Record<number, { bad: boolean; text: string }>>({});
+  const fixStranded = async (m: ApiMatch) => {
+    const fakes = m.spots?.stranded?.fakes ?? [];
+    if (fakes.length === 0 || strandBusy != null) return;
+    setStrandBusy(m.id);
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    const saveId = crypto.randomUUID();
+    let landed = 0, stop: string | null = null;
+    for (const f of fakes) {
+      try {
+        const res = await fetch(`/api/matchday/${ENV}/roster/${m.id}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ kind: "remove", userMatchId: f.umId, saveId, source: "Gameday Ops", matchName: m.name }),
+        });
+        const j = await res.json().catch(() => null);
+        const outcome = String(j?.outcome ?? "").toLowerCase();
+        if (res.ok && outcome === "landed") { landed++; continue; }
+        stop = j?.ambiguous || outcome === "unknown"
+          ? `UNKNOWN on team ${f.team} #${f.playerNumber ?? "?"}: it may or may not have landed. Reload and check before trying again`
+          : `${outcome ? outcome.toUpperCase() : "FAILED"} on team ${f.team} #${f.playerNumber ?? "?"} (${j?.error ?? `HTTP ${res.status}`})`;
+      } catch (e) {
+        stop = `UNKNOWN on team ${f.team} #${f.playerNumber ?? "?"} (${e instanceof Error ? e.message : String(e)}). Reload and check before trying again`;
+      }
+      break;
+    }
+    setStrandMsg((p) => ({ ...p, [m.id]: stop
+      ? { bad: true, text: `Stopped: ${landed} of ${fakes.length} removed, then ${stop}.` }
+      : { bad: false, text: `LANDED: ${landed} stranded fake${landed === 1 ? "" : "s"} removed.` } }));
+    setStrandBusy(null);
+    await load(date, true);
+  };
+
   /* CLOSING RE-READS THE MATCH, so the banner, the row and the Needs attention tile all reflect
    * whatever the editor did — including an edit that did not touch the minimum. */
   const closeDrawer = () => {
@@ -908,6 +952,43 @@ export default function GamedayBoard({
           : <>
               <StatStrip s={strips} active={strip} clockOf={localClock}
                 onPick={(k) => setStrip((prev) => (prev === k ? null : k))} />
+
+              {/* STRANDED ON A REMOVED TEAM. Every match on the day with a counted row on a team it no
+                  longer has, whatever filter is on: the player app shows those seats as taken and
+                  the fake cron cannot see them, so the match shows fewer spots left than its rung. */}
+              {stranded.length > 0 && (
+                <div className="gstrand" data-testid="gday-stranded">
+                  <div className="gstrand-h">Stranded on removed team</div>
+                  {stranded.map((m) => {
+                    const st = m.spots!.stranded!;
+                    const seats = (xs: { team: number; playerNumber: number | null }[]) =>
+                      xs.map((x) => `team ${x.team} #${x.playerNumber ?? "?"}`).join(", ");
+                    const msg = strandMsg[m.id];
+                    return (
+                      <div key={m.id} className="gstrand-r" data-testid={`gday-stranded-${m.id}`}>
+                        <span className="gstrand-m">{localClock(m)} · {m.name}{m.field?.city?.name ? ` · ${m.field.city.name}` : ""}</span>
+                        <span className="gstrand-d">
+                          {st.fakes.length > 0 && `${st.fakes.length} fake${st.fakes.length === 1 ? "" : "s"} (${seats(st.fakes)})`}
+                          {st.fakes.length > 0 && st.reals.length > 0 && " · "}
+                          {st.reals.length > 0 && `${st.reals.length} real player${st.reals.length === 1 ? "" : "s"} (${seats(st.reals)}): move them in the roster`}
+                        </span>
+                        {st.fakes.length > 0 && (
+                          <button type="button" className="gstrand-b" data-testid={`gday-stranded-fix-${m.id}`}
+                            disabled={!canEditMin || strandBusy != null}
+                            title={canEditMin ? "Removes these fakes through the roster route, one at a time, each logged in the Change Log" : (stepperReason ?? undefined)}
+                            onClick={() => void fixStranded(m)}>
+                            {strandBusy === m.id ? "Removing…" : `Remove ${st.fakes.length} fake${st.fakes.length === 1 ? "" : "s"}`}
+                          </button>
+                        )}
+                        {st.reals.length > 0 && canEditMin && (
+                          <button type="button" className="gstrand-b alt" onClick={() => openDrawer(m.id)}>Open roster</button>
+                        )}
+                        {msg && <span className={"gstrand-msg" + (msg.bad ? " bad" : "")} data-testid={`gday-stranded-msg-${m.id}`}>{msg.text}</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* The slot renders nothing at all outside Needs attention, and nothing there either
                   when the filter is empty - an empty box that is always there stops being looked
@@ -1639,6 +1720,16 @@ const CSS = `
    shape and keeps the controls at a hand's width of each other. */
 .gdo .gexp .gacts{max-width:720px}
 .gdo .gfoot{margin:10px 2px 0;font-size:11.5px;color:#66786E;line-height:1.5}
+.gdo .gstrand{margin:0 0 12px;border:1px solid #E9B6AC;background:#FDEEEB;border-radius:10px;padding:10px 12px}
+.gdo .gstrand-h{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#A83120;margin-bottom:6px}
+.gdo .gstrand-r{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:4px 0;font-size:13px;color:#3B2320}
+.gdo .gstrand-m{font-weight:600}
+.gdo .gstrand-d{color:#6B4A45}
+.gdo .gstrand-b{margin-left:auto;font:inherit;font-size:12px;font-weight:600;padding:4px 10px;border-radius:7px;border:1px solid #A83120;background:#A83120;color:#fff;cursor:pointer}
+.gdo .gstrand-b.alt{margin-left:0;background:#fff;color:#A83120}
+.gdo .gstrand-b:disabled{opacity:.5;cursor:not-allowed}
+.gdo .gstrand-msg{flex-basis:100%;font-size:12px;color:#0b7a45}
+.gdo .gstrand-msg.bad{color:#A83120}
 
 
 /* ══ PHONE FIRST BELOW 640px ═══════════════════════════════════════════════════════════════════
