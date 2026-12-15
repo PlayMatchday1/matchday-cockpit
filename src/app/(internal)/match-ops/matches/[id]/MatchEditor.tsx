@@ -1490,7 +1490,11 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                 {r.note && <span className="dn" data-testid="diff-note">{r.note}</span>}
               </div>
             ))}</div>
-            <div className="diffnote">Nothing else on this match is touched.</div>
+            {/* A REDUCTION ALSO REMOVES THE FAKES ON THE REMOVED TEAMS, so the summary says so rather
+                than promising nothing else is touched. */}
+            <div className="diffnote" data-testid="diff-drop">{drop && !dropErr && drop.removeFakes.length > 0
+              ? `Also removes ${drop.removeFakes.length} fake${drop.removeFakes.length === 1 ? "" : "s"} from the removed team${teamCount === originTeams - 1 ? "" : "s"}, first. Nothing else on this match is touched.`
+              : "Nothing else on this match is touched."}</div>
           </div></div>
         ) : <div className="nochanges" data-testid="no-changes">No changes yet.</div>}
         {/* THE MANAGER CONFIRMATION, ON THE SAVE BAR. Cancel sends nothing — there is no request in
