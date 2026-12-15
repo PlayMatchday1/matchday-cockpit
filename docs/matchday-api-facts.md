@@ -10199,8 +10199,11 @@ no longer rendered.
   team number not in `teams[]` (`Stranded` in `src/lib/gamedaySpots.ts`), with a one-click removal
   of the stranded fakes through the roster route. Real players are named by seat only and are never
   removed by it.
-- NOT covered: the full match editor's team count (`MatchEditor.tsx`, `teamNumbers` on its PUT) has
-  no such guard.
+- The full match editor (`MatchEditor.tsx`, `teamNumbers` on its PUT) applies the same rule since
+  2026-12-14 (`teamDropFromRows`): on a reduction it re-reads the roster, refuses while a real player
+  is on a removed team (named with their seat, the same sentence as the panel), removes every fake
+  there through the roster route, and only then sends the PUT. The first removal that does not land
+  stops the save; the PUT is not sent.
 
 **THE CRON'S OFF SWITCH.** It skips a match whose rung for the current window is 0
 (`fake_spot_left_Nh > 0` in each window's query): 0 means "leave this match alone", not "0 spots".

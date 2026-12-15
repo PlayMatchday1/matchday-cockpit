@@ -39,7 +39,8 @@ import { coversWrite } from "@/components/covers/coversClient";
  * functions Match panel calls — pure functions of (teamCount, perTeam) and (total, teamCount), so
  * there is nothing panel-specific in them and nothing to fork. Reimplementing either here would
  * bring back the stale-rung bug that put production match 18125 at 5.5 players a team. */
-import { rungKeyFor, teamCountWrites, teamShapeError } from "@/lib/rosterEditModel";
+import { rungKeyFor, teamCountWrites, teamShapeError, teamDropFromRows, type DropRow } from "@/lib/rosterEditModel";
+import { rosterRowCounts, rosterRowIsFake, type RosterRow } from "@/lib/gamedayModel";
 import { defaultLadder, RUNG_KEYS } from "@/lib/fakeLadder";
 import { noteLogResponse } from "@/lib/logHealth";
 import LogHealthBanner from "@/components/LogHealthBanner";
@@ -175,6 +176,22 @@ function capacityContradiction(state: Data, teamCount: number): string | null {
     return `Capacity now (${mpc}) is above every available format total (${caps.join(", ")}) — it can't fill past the largest format.`;
   }
   return null;
+}
+
+
+/* THE COUNTED ROSTER ROWS AS THE TEAM-DROP RULE READS THEM (rosterEditModel.teamDropFromRows).
+ * Cancelled and WAITING rows are left out (rosterRowCounts): they hold no seat, so they neither
+ * block a reduction nor get a DELETE. The fake flag is the API's own (rosterRowIsFake). */
+function dropRowsOf(rows: readonly Record<string, unknown>[]): DropRow[] {
+  return rows.filter((r) => rosterRowCounts(r as RosterRow)).map((r) => {
+    const u = (r.user ?? {}) as Record<string, unknown>;
+    const name = [u.firstName, u.lastName].map((x) => String(x ?? "").trim()).filter(Boolean).join(" ");
+    return {
+      umId: Number(r.id), team: r.team == null ? null : Number(r.team),
+      playerNumber: r.playerNumber == null ? null : Number(r.playerNumber),
+      name: name || `Player ${String(r.userId ?? r.id)}`, fake: rosterRowIsFake(r as RosterRow),
+    };
+  });
 }
 
 async function authFetch(path: string, init?: RequestInit): Promise<Response> {
@@ -578,6 +595,12 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
   const capacityNow = capNum(state.maxPlayerCount) ?? 0;
   const perTeamNow = teamCount > 0 && capacityNow % teamCount === 0 ? capacityNow / teamCount : null;
   const shapeErr = teamShapeError(capacityNow, teamCount);
+  /* STRANDED ON A REMOVED TEAM (docs/matchday-api-facts.md, 2026-12-14). MatchDay leaves every row
+   * on a removed team where it was, so a reduction takes the fakes there off in the same save and
+   * refuses while a real player is there. The same rule as the match panel, off the rows this editor
+   * already loaded; save() re-reads them before acting. */
+  const drop = mode === "edit" ? teamDropFromRows(dropRowsOf(players as Record<string, unknown>[]), originTeams, teamCount) : null;
+  const dropErr = drop?.error ?? null;
   /* SWITCHING MODE CARRIES THE CAPACITY WITH IT — the whole point of teamCountWrites. Staging the
    * count alone is what put a match into 4-team mode reading a rung nobody had set. A capacity
    * that does not divide has no honest per-team figure to carry, so it is left exactly as stored
@@ -893,12 +916,46 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
      * the guard. A fractional team size is a thing the player app will render to real people. */
     if (teamShapeError(capNum(state.maxPlayerCount) ?? 0, Number(state.teamNumbers ?? (Array.isArray(meta?.teams) ? (meta!.teams as unknown[]).length : 0)))) return;
     setSaving(true); setMsg(null);
+    const source = variant === "panel" ? "Master Schedule drawer" : "Match editor";
+    /* A TEAM REDUCTION CLEARS THE REMOVED TEAMS FIRST. A FRESH READ, not the rows on screen: someone
+     * may have booked since this editor loaded. A real player on a removed team refuses the whole
+     * save; every fake there is removed through the roster route (read back, logged), one at a
+     * time, and the first that does not land stops everything: the PUT is not sent. */
+    {
+      const now = Array.isArray(meta?.teams) ? (meta!.teams as unknown[]).length : 0;
+      const target = teamsMoved ? Number(state.teamNumbers) : now;
+      if (target < now) {
+        const rres = await authFetch(`/api/matchday/${FULL_EDITOR_ENV}/matches/${id}`);
+        const rjson = await rres.json().catch(() => ({}));
+        if (!rres.ok || !Array.isArray(rjson?.players)) {
+          setSaving(false);
+          setMsg({ kind: "err", text: `Couldn't re-read the roster before removing teams (${rjson?.error ?? `HTTP ${rres.status}`}). Nothing was sent.` });
+          return;
+        }
+        setPlayers(rjson.players);
+        const d = teamDropFromRows(dropRowsOf(rjson.players), now, target);
+        if (d.error) { setSaving(false); setMsg({ kind: "err", text: `${d.error} Nothing was sent.` }); return; }
+        let removed = 0;
+        for (const f of d.removeFakes) {
+          const wres = await authFetch(`/api/matchday/${FULL_EDITOR_ENV}/roster/${id}`, {
+            method: "POST",
+            body: JSON.stringify({ kind: "remove", userMatchId: f.umId, source, matchName: meta?.name == null ? null : String(meta.name) }),
+          });
+          const wj = await wres.json().catch(() => ({}));
+          if (wres.ok && String(wj?.outcome ?? "").toLowerCase() === "landed") { removed++; continue; }
+          setSaving(false);
+          setMsg({ kind: wj?.ambiguous || String(wj?.outcome ?? "").toLowerCase() === "unknown" ? "warn" : "err",
+            text: `Stopped: ${removed} of ${d.removeFakes.length} fakes on removed teams taken off, then team ${f.team} #${f.playerNumber ?? "?"} came back ${String(wj?.outcome ?? "").toUpperCase() || "FAILED"} (${wj?.error ?? `HTTP ${wres.status}`}). The team count and every other change were not sent. Reload before trying again.` });
+          return;
+        }
+      }
+    }
     // A DISTINCT SOURCE PER SURFACE. Without one, the drawer's writes logged as the route's
     // default and were indistinguishable from Match panel's — which is why an 8½-hour move on a
     // production match could not be attributed to whoever made it.
     const res = await authFetch(`/api/matchday/${FULL_EDITOR_ENV}/matches/${id}`, {
       method: "PUT",
-      body: JSON.stringify({ changes: payload, source: variant === "panel" ? "Master Schedule drawer" : "Match editor" }),
+      body: JSON.stringify({ changes: payload, source }),
     });
     const json = await res.json().catch(() => ({}));
     setSaving(false);
@@ -1241,6 +1298,12 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                   panel; the check on the save PATH is below, because a disabled button is a UI
                   fact and not a guard. */}
               {shapeErr && <div className="ladderNote bad" data-testid="me-shape-err" style={{ marginTop: 4 }}>{shapeErr}</div>}
+              {dropErr && <div className="ladderNote bad" data-testid="me-drop-err" style={{ marginTop: 4 }}>{dropErr}</div>}
+              {!dropErr && drop && drop.removeFakes.length > 0 && (
+                <div className="ladderNote" data-testid="me-drop-note" style={{ marginTop: 4 }}>
+                  {drop.removeFakes.length} fake{drop.removeFakes.length === 1 ? "" : "s"} on a removed team ({drop.removeFakes.map((r) => `team ${r.team} #${r.playerNumber ?? "?"}`).join(", ")}) {drop.removeFakes.length === 1 ? "is" : "are"} removed in this save, before the team count changes.
+                </div>
+              )}
               <div className="grid" data-testid="capacity">
                 {capField("maxPlayerCount", "Capacity now", teamCount, "special event (no cap)")}
                 {/* BOTH RUNGS ARE ALWAYS EDITABLE. The 4-team one used to grey out when auto bump
@@ -1449,7 +1512,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
           <span className="sbact">
             <button className="btn" data-testid="revert" disabled={!changedKeys.length || saving} onClick={revert}>Revert</button>
             <button className="btn go" data-testid="save"
-              disabled={saving || !canEdit || !!shapeErr || (mode === "edit" && !changedKeys.length)}
+              disabled={saving || !canEdit || !!shapeErr || !!dropErr || (mode === "edit" && !changedKeys.length)}
               onClick={() => { void save(); }} title={!canEdit ? "Read-only — you don't have EDIT MATCHES" : undefined}>
               {saving ? (mode === "create" ? "Creating…" : "Saving…") : (mode === "create" ? "Create match" : "Save")}
             </button>

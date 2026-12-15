@@ -456,13 +456,35 @@ export function teamDropError(origin: RosterOrigin, p: Pending): string | null {
   const n = normalizePending(p, origin);
   if (n.teamCount == null) return null;
   const { fakes, reals } = teamDropStranded(origin, n, n.teamCount);
-  if (reals.length === 0 && fakes.length === 0) return null;
-  const gone = Array.from({ length: teamCountOf(origin) - n.teamCount }, (_, i) => n.teamCount! + i + 1).join(" and ");
+  return teamDropMessage(reals, fakes.length, teamCountOf(origin), n.teamCount);
+}
+
+/* THE ONE SENTENCE, shared by the match panel and the full match editor so the two screens cannot
+ * word the same refusal differently. Null when nothing is in the way. */
+export function teamDropMessage(
+  reals: readonly { name: string; team: number; playerNumber: number | null }[], fakesLeft: number, teamsNow: number, target: number,
+): string | null {
+  if (reals.length === 0 && fakesLeft === 0) return null;
+  const gone = Array.from({ length: teamsNow - target }, (_, i) => target + i + 1).join(" and ");
   const parts: string[] = [];
   if (reals.length) parts.push(`${reals.map((r) => `${r.name} (team ${r.team} #${r.playerNumber ?? "?"})`).join(", ")} ` +
-    `${reals.length === 1 ? "is" : "are"} still on team ${gone}. Move ${reals.length === 1 ? "them" : "everyone"} onto team ${Array.from({ length: n.teamCount }, (_, i) => i + 1).join(" or ")} first`);
-  if (fakes.length) parts.push(`${fakes.length} fake${fakes.length === 1 ? " is" : "s are"} still on team ${gone} and not set to be removed`);
+    `${reals.length === 1 ? "is" : "are"} still on team ${gone}. Move ${reals.length === 1 ? "them" : "everyone"} onto team ${Array.from({ length: target }, (_, i) => i + 1).join(" or ")} first`);
+  if (fakesLeft) parts.push(`${fakesLeft} fake${fakesLeft === 1 ? " is" : "s are"} still on team ${gone} and not set to be removed`);
   return `Can't remove team ${gone}: ${parts.join("; ")}. MatchDay leaves anyone on a removed team stranded there.`;
+}
+
+/* THE SAME RULE FOR A SCREEN THAT HAS ROSTER ROWS BUT NO PENDING ROSTER EDITS: the full match
+ * editor, whose team count is one field on a PUT. Every fake on a removed team is removed in the
+ * same save (before the PUT); a real player on one blocks the save, named with their seat. Rows are
+ * the COUNTED ones only (the caller filters with rosterRowCounts), so a cancelled or WAITING row
+ * neither blocks nor gets a pointless DELETE. */
+export type DropRow = { umId: number; team: number | null; playerNumber: number | null; name: string; fake: boolean };
+export function teamDropFromRows(rows: readonly DropRow[], teamsNow: number, target: number): { removeFakes: DropRow[]; reals: DropRow[]; error: string | null } {
+  if (!(target < teamsNow)) return { removeFakes: [], reals: [], error: null };
+  const on = rows.filter((r) => r.team != null && r.team > target);
+  const removeFakes = on.filter((r) => r.fake);
+  const reals = on.filter((r) => !r.fake);
+  return { removeFakes, reals, error: teamDropMessage(reals.map((r) => ({ ...r, team: r.team as number })), 0, teamsNow, target) };
 }
 
 // Drop the edits a write has just applied, so what remains pending is exactly what did NOT land.

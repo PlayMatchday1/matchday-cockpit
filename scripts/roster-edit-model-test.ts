@@ -9,7 +9,7 @@ import "server-only"; // no-op under --conditions=react-server
 import {
   emptyPending, normalizePending, pendingCount, effectiveRow, sortedTeam, spotsOfTeam,
   planMove, savePlan, clearApplied, teamCountConsequence,
-  teamDropStranded, stageTeamCountWithFakes, teamDropError,
+  teamDropStranded, stageTeamCountWithFakes, teamDropError, teamDropFromRows, teamDropMessage,
   type Pending, type RosterOrigin, type EditRow,
 } from "../src/lib/rosterEditModel";
 import { phoneLast4 } from "../src/lib/changeLog";
@@ -297,6 +297,52 @@ console.log("\nSTRANDED ON A REMOVED TEAM (2026-12-14): a reduction takes the fa
   is("a fake on a team that exists is not flagged (positive control: it is counted as a fake)", sp.fake, 2);
   eq("a WAITING row is not counted, so it is not flagged either", sp.stranded?.reals.length, 1);
   eq("a match with no team list flags nothing", classifyMatchSpots({ ...m, teams: [] }, L).stranded, { fakes: [], reals: [] });
+}
+
+
+console.log("\nTHE FULL MATCH EDITOR (2026-12-14): the same team-drop rule, off roster rows");
+{
+  const rows = [
+    { umId: 10, team: 1, playerNumber: 1, name: "Ana Kept", fake: false },
+    { umId: 20, team: 3, playerNumber: 1, name: "Fake C1", fake: true },
+    { umId: 22, team: 4, playerNumber: 2, name: "Fake D2", fake: true },
+    { umId: 23, team: 2, playerNumber: 5, name: "Fake B5", fake: true },
+  ];
+  const d = teamDropFromRows(rows, 4, 2);
+  eq("4 to 2 removes exactly the fakes on teams 3 and 4", d.removeFakes.map((r) => r.umId), [20, 22]);
+  is("...and a fake on a kept team is left alone (positive control: it IS a fake)", d.removeFakes.some((r) => r.umId === 23), false);
+  is("...and nothing blocks it with no real player there", d.error, null);
+  const withReal = teamDropFromRows([...rows, { umId: 30, team: 4, playerNumber: 3, name: "Rosa Stranded", fake: false }], 4, 2);
+  is("a real player on a removed team blocks the save", typeof withReal.error, "string");
+  is("...named with their seat", /Rosa Stranded \(team 4 #3\)/.test(withReal.error ?? ""), true);
+  eq("...and is never in the removal list", withReal.removeFakes.map((r) => r.umId), [20, 22]);
+  eq("going UP removes nothing and blocks nothing", teamDropFromRows(rows, 2, 4), { removeFakes: [], reals: [], error: null });
+  eq("an unchanged count removes nothing", teamDropFromRows(rows, 4, 4).removeFakes, []);
+  eq("a 3 to 2 drop removes the team 3 fake only", teamDropFromRows(rows.filter((r) => r.team !== 4), 3, 2).removeFakes.map((r) => r.umId), [20]);
+
+  // ONE SENTENCE ON BOTH SCREENS: the panel's refusal and the editor's are the same words.
+  const FOUR: RosterOrigin = {
+    teams: [{ id: 1, teamNumber: 1, name: "A" }, { id: 2, teamNumber: 2, name: "B" }, { id: 3, teamNumber: 3, name: "C" }, { id: 4, teamNumber: 4, name: "D" }],
+    rows: [row(10, 1, 1, "Ana Kept"), row(30, 4, 3, "Rosa Stranded")],
+  };
+  is("the match panel and the full editor refuse in the same words",
+    teamDropError(FOUR, { ...P(), teamCount: 2 }), teamDropFromRows([{ umId: 30, team: 4, playerNumber: 3, name: "Rosa Stranded", fake: false }], 4, 2).error);
+  is("teamDropMessage is null when nothing is in the way", teamDropMessage([], 0, 4, 2), null);
+
+  /* SOURCE PAIRING, because save() is a component handler behind an HTTP boundary: the removals must
+   * come off a FRESH read and run BEFORE the match PUT, and Save must be disabled on the refusal.
+   * Narrow to the pairing, and assert the negative (no PUT ahead of the removal block). */
+  const ed = readFileSync("src/app/(internal)/match-ops/matches/[id]/MatchEditor.tsx", "utf8");
+  const saveAt = ed.indexOf("const save = async");
+  const body = ed.slice(saveAt, ed.indexOf("const revert =", saveAt));
+  const dropAt = body.indexOf("teamDropFromRows(dropRowsOf(rjson.players)");
+  const removeAt = body.indexOf('kind: "remove"');
+  const putAt = body.indexOf('method: "PUT"');
+  is("save() re-reads the roster and runs the team-drop rule on it", dropAt > 0, true);
+  is("...the fake removals are sent through the roster route", removeAt > dropAt, true);
+  is("...and the match PUT comes after them", putAt > removeAt, true);
+  is("NEGATIVE: there is no PUT ahead of the removal block", body.slice(0, removeAt).includes('method: "PUT"'), false);
+  is("Save is disabled while the refusal stands", /disabled=\{saving \|\| !canEdit \|\| !!shapeErr \|\| !!dropErr/.test(ed), true);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
