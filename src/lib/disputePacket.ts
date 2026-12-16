@@ -15,7 +15,7 @@ import sharp from "sharp";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { disputeDetail, type DisputeDetail } from "@/lib/disputesServer";
 import { readExtras, buildDocs, renderDoc, RECORD_FIELD, type RecordKind } from "@/lib/disputeRecords";
-import { evidenceFields, centralDate, money, reasonLabel } from "@/lib/disputesModel";
+import { evidenceFields, centralDate, money, reasonLabel, alreadyRefunded } from "@/lib/disputesModel";
 import {
   FILE_FIELD_KEYS, TEXT_FIELDS, fileFieldLabel, isFileField, screenFor, screenCaption, totalsOf, planHash, winAnsi,
   type AppScreen, type FileField, type PacketItem, type FieldFile, type PacketTotals, type ScreenKind,
@@ -155,8 +155,16 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
     sources.push({ key: `upload:${u.id}`, source: "upload", field: u.field, title: u.fileName, caption: u.caption, contentType: u.contentType, bytes: bytes ?? Buffer.alloc(0) });
   }
 
-  // Order: Stripe field order; inside a field screens, then records, then uploads (by position).
-  const rank = (s: Source) => (s.source === "screen" ? 0 : s.source === "record" ? 1 : 2);
+  // Order: Stripe field order; inside a field screens, then records, then uploads (by position). The timeline
+  // goes FIRST: the front of the first file field. A refunded charge's payment history goes first after it.
+  const refunded = alreadyRefunded(row, ev?.refunds ?? mf?.refunds, ev?.credits ?? mf?.credits);
+  const tl = sources.find((x) => x.key === "record:timeline");
+  const pay = sources.find((x) => x.key === "record:payments");
+  const rest = sources.filter((x) => x !== tl && !(refunded && x === pay));
+  const firstField = [...rest, ...(refunded && pay ? [pay] : [])].map((x) => x.field).sort((a, b) => FILE_FIELD_KEYS.indexOf(a) - FILE_FIELD_KEYS.indexOf(b))[0] ?? "uncategorized_file";
+  if (tl) tl.field = firstField;
+  if (refunded && pay) pay.field = firstField;
+  const rank = (s: Source) => (s === tl ? -2 : refunded && s === pay ? -1 : s.source === "screen" ? 0 : s.source === "record" ? 1 : 2);
   sources.sort((a, b) => FILE_FIELD_KEYS.indexOf(a.field) - FILE_FIELD_KEYS.indexOf(b.field) || rank(a) - rank(b));
   const included = (s: Source) => (s.source === "record" ? (toggles[s.key] ?? s.defaultOn) : true);
 

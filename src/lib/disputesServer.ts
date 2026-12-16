@@ -21,7 +21,7 @@ import { makeServerClient } from "@/lib/supabaseServer";
 import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
 import {
   bucketOf, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
-  type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite,
+  type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite, type CancelClaim, type CancelRequest,
 } from "@/lib/disputesModel";
 
 const CACHE_MS = 3 * 60_000;
@@ -132,6 +132,10 @@ async function readAll(): Promise<Listed> {
       chargeId, chargedAt, paymentIntentId: pi, customerId: customer, member,
       isMembershipCharge: !!inv,
       chargeMatchId: matchId, cardBrand: brand,
+      // Not in this SDK's types (API 2026-04-22); read raw. docs.stripe.com/api/disputes/object.
+      submissionMethod: ((d as unknown as { intended_submission_method?: string | null }).intended_submission_method) ?? null,
+      submissionCount: d.evidence_details?.submission_count ?? 0,
+      cameBack: (d.status === "needs_response" && (d.evidence_details?.submission_count ?? 0) > 0) || String(d.status).startsWith("appeal_"),
     };
   });
   return { rows, readAt: new Date().toISOString() };
@@ -161,12 +165,22 @@ export type DisputeDetail = { row: DisputeRow; evidence: DisputeEvidence | null;
 const detailCache = new Map<string, { at: number; value: DisputeDetail }>();
 const detailFlight = new Map<string, Promise<DisputeDetail>>();
 
+/** Drop one dispute's cached evidence (after its claimed cancel date changes). */
+export function forgetDetail(id: string) { detailCache.delete(id); }
+
 export async function disputeDetail(id: string): Promise<DisputeDetail | null> {
   const { rows } = await listDisputes();
   const listed = rows.find((r) => r.id === id);
   if (!listed) return null;
   const hit = detailCache.get(id);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  // The claimed cancel date is ours and changes by hand: re-read it every time, and rebuild when it moved
+  // (another instance may have saved it; this instance's cache would not know).
+  if (hit && Date.now() - hit.at < CACHE_MS) {
+    const claimNow = await readClaim(id);
+    const had = hit.value.evidence?.claim ?? hit.value.matchFee?.claim ?? null;
+    if (JSON.stringify(claimNow) === JSON.stringify(had)) return hit.value;
+    detailCache.delete(id);
+  }
   const inFlight = detailFlight.get(id);
   if (inFlight) return inFlight;
   const p = (async () => {
@@ -256,15 +270,80 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   ]);
 
   const who = await nameAndEmail(row.member.userId);
+  const [refunds, credits, claim] = await Promise.all([readRefunds(row.chargeId), readCredits(row.member.userId), readClaim(row.id)]);
+  // Cancel requests on any channel we keep: the in-app cancels (confirmation rows, the membership's canceled_at)
+  // and chat messages from the player that mention cancelling. Email is not kept here.
+  const msgs = await readCancelMessages(row.member.userId);
+  const cancelRequests: CancelRequest[] | null = msgs === null ? null : [
+    ...(backend?.cancelConfirmations ?? []).filter((c) => c.userSubscriptionId === membershipId).map((c) => ({ at: c.confirmedAt, channel: "app" as const, what: "cancel confirmed" })),
+    ...(membership?.canceledAt && !(backend?.cancelConfirmations ?? []).some((c) => c.userSubscriptionId === membershipId && Math.abs(new Date(c.confirmedAt).getTime() - new Date(membership!.canceledAt!).getTime()) < 120_000)
+      ? [{ at: membership.canceledAt, channel: "app" as const, what: "pressed cancel" }] : []),
+    ...msgs,
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  const afterClaim = claim ? await readAfterClaim(row.member.userId, claim.date) : null;
   return {
     row,
     evidence: {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
       customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null,
+      refunds, credits, claim, cancelRequests, afterClaim,
     },
     matchFee: null,
   };
+}
+
+async function readRefunds(chargeId: string | null): Promise<{ at: string; cents: number }[] | null> {
+  if (!chargeId) return null;
+  const { data, error } = await makeServerClient().from("fin_txn").select("gross_cents, created_at_utc").eq("kind", "refund").eq("charge_id", chargeId);
+  return error ? null : (data ?? []).map((r) => ({ at: r.created_at_utc as string, cents: Math.abs(Number(r.gross_cents) || 0) }));
+}
+
+async function readCredits(userId: number): Promise<CreditWrite[] | null> {
+  // Clubhouse credit writes: PUT /admin/players/{id}/profile carrying creditAmount (docs/matchday-api-facts.md).
+  const { data, error } = await makeServerClient().from("change_log").select("created_at, request_body, outcome, endpoint")
+    .like("endpoint", `%/players/${userId}/profile%`).order("created_at", { ascending: false }).limit(50);
+  if (error) return null;
+  return (data ?? []).filter((r) => r.request_body && typeof r.request_body === "object" && "creditAmount" in (r.request_body as object))
+    .map((r) => ({ at: r.created_at as string, cents: Number((r.request_body as { creditAmount?: unknown }).creditAmount) || null, outcome: r.outcome as string }));
+}
+
+/** The claimed cancel date staff saved (dispute_claims, migration 0285). Null when none, or before 0285. */
+export async function readClaim(disputeId: string): Promise<CancelClaim | null> {
+  const { data, error } = await makeServerClient().from("dispute_claims").select("claimed_cancel_date, channel, note, set_by, set_at").eq("dispute_id", disputeId).maybeSingle();
+  if (error || !data) return null;
+  let setBy: string | null = null;
+  if (data.set_by) { const u = await makeServerClient().from("app_users").select("full_name, email").eq("id", data.set_by).maybeSingle(); setBy = (u.data?.full_name as string) || (u.data?.email as string) || null; }
+  return { date: data.claimed_cancel_date as string, channel: data.channel as string, note: (data.note as string | null) ?? null, setBy, setAt: (data.set_at as string | null) ?? null };
+}
+
+const CANCEL_WORDS = /\b(cancel+(ed|ing|ation)?|unsubscribe|stop (my )?(membership|subscription)|end (my )?(membership|subscription))\b/i;
+/** The player's own chat messages that mention cancelling (inbound only; WhatsApp and SMS). Never logged. */
+async function readCancelMessages(userId: number): Promise<CancelRequest[] | null> {
+  const sb = makeServerClient();
+  const { data: th, error } = await sb.from("crm_threads").select("id, channel").eq("player_id", userId);
+  if (error) return null;
+  if (!th?.length) return [];
+  const chan = new Map(th.map((t) => [t.id as string, String(t.channel ?? "")]));
+  const { data, error: e2 } = await sb.from("crm_messages").select("thread_id, body, sent_at").in("thread_id", [...chan.keys()]).eq("direction", "inbound").order("sent_at").limit(2000);
+  if (e2) return null;
+  return (data ?? []).filter((m) => CANCEL_WORDS.test(String(m.body ?? ""))).map((m) => {
+    const c = chan.get(m.thread_id as string);
+    const body = String(m.body ?? "").replace(/\s+/g, " ").trim();
+    return { at: m.sent_at as string, channel: (c === "whatsapp" ? "whatsapp" : c === "sms" ? "sms" : "chat") as CancelRequest["channel"], what: `wrote "${body.length > 140 ? body.slice(0, 137) + "..." : body}"` };
+  });
+}
+
+/** Spots held on matches that started after the claimed date (Central midnight), and bookings made after it. */
+async function readAfterClaim(userId: number, ymd: string): Promise<{ matches: PeriodMatch[]; bookedAfter: number } | null> {
+  const [y, m, d] = ymd.split("-").map(Number);
+  // The day after the claimed date, at Central midnight: 06:00 UTC covers CST; CDT dates are an hour early, which only widens the window by an hour.
+  const from = new Date(Date.UTC(y, m - 1, d + 1, 6)).toISOString();
+  const matches = await readPeriodMatches(userId, { start: from, end: new Date(Date.now() + 86_400_000).toISOString() });
+  const { count, error } = await makeServerClient().from("mdapi_match_players").select("api_id", { count: "exact", head: true })
+    .eq("user_id", userId).gte("created_at", from).is("deleted_at", null);
+  if (matches === null) return null;
+  return { matches: matches.filter((x) => new Date(x.startUtc).getTime() <= Date.now()), bookedAfter: error ? 0 : count ?? 0 };
 }
 
 async function nameAndEmail(userId: number): Promise<{ name: string | null; email: string | null }> {
@@ -338,7 +417,8 @@ async function readMatchFee(row: DisputeRow): Promise<MatchFeeEvidence> {
     readChats(userId),
     nameAndEmail(userId),
   ]);
-  return { via, bookings, refundsOnCharge, credits, chats, customerName: who.name, customerEmail: who.email };
+  const [refunds, claim] = await Promise.all([readRefunds(row.chargeId), readClaim(row.id)]);
+  return { via, bookings, refundsOnCharge, credits, chats, customerName: who.name, customerEmail: who.email, refunds, claim };
 }
 
 /** Bookings that held a spot (not cancelled, not an unsettled WAITING checkout) in the charged period. */

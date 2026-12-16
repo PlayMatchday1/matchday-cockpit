@@ -341,6 +341,8 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
     "admin/disputes/[id]/stage/route.ts",
     "admin/disputes/[id]/stripe/route.ts",
     "admin/disputes/screens/route.ts",
+    // +1 admin/disputes/[id]/claim (2026-12-16) — "Cardholder says they cancelled on", kept by us. Admins only.
+    "admin/disputes/[id]/claim/route.ts",
     "admin/users/all-tabs-preset/route.ts", "admin/users/auth-status/route.ts", "admin/users/city-manager-preset/route.ts", "admin/users/city-manager/route.ts", "admin/users/delete/route.ts",
     "admin/users/match-permissions/route.ts", "admin/users/permissions/route.ts",
     "admin/users/resend-invite/route.ts",

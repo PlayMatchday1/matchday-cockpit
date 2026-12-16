@@ -19,7 +19,7 @@ import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/useAuth";
 import { useCrmAwaitingCount } from "@/lib/useCrmAwaitingCount";
 import { useManagerPayAttnCount } from "@/lib/useManagerPayAttnCount";
-import { useDisputesCount } from "@/lib/useDisputesCount";
+import { useDisputesBadge } from "@/lib/useDisputesCount";
 import { useBotQuestionsCount } from "@/lib/useBotQuestionsCount";
 import { usePartnerDashboardsCount } from "@/lib/usePartnerDashboardsCount";
 import { visibleSections, tabForPath, type RailItem } from "./sections";
@@ -46,7 +46,8 @@ export default function ChatsRail({
   const awaiting = useCrmAwaitingCount();
   const managerPayAttn = useManagerPayAttnCount();
   const partnerCount = usePartnerDashboardsCount();
-  const disputesCount = useDisputesCount();
+  const disputesBadge = useDisputesBadge();
+  const disputesCount = disputesBadge.count;
   const botQuestions = useBotQuestionsCount();
 
   // Phase 24 — only the CURRENT tab's items, derived from the route (no tab state).
@@ -132,7 +133,8 @@ export default function ChatsRail({
               {!collapsed && typeof count === "number" && count > 0 && (
                 <span
                   className="ml-auto rounded-full px-[7px] py-[1px] text-[11px] font-bold tabular-nums"
-                  style={it.badge === "disputes" ? { background: "#fbe4e2", color: "#b42318" } : active ? { background: "#e0f2e7", color: "#12704a" } : { background: "rgba(0,0,0,.045)", color: "#8d9c94" }}
+                  title={it.badge === "disputes" ? (disputesBadge.urgent ? `${count} due in 3 days or less` : `${count} need a response`) : undefined}
+                  style={it.badge === "disputes" && disputesBadge.urgent ? { background: "#fbe4e2", color: "#b42318" } : active ? { background: "#e0f2e7", color: "#12704a" } : { background: "rgba(0,0,0,.045)", color: "#8d9c94" }}
                 >
                   {count}
                 </span>

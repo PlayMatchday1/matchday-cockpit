@@ -4,6 +4,7 @@
 import { authenticateAdmin } from "@/lib/adminAuth";
 import { disputeDetail, logDisputeEvent, DisputesReadError } from "@/lib/disputesServer";
 import { readScreens } from "@/lib/disputePacket";
+import { alertState } from "@/lib/disputeAlerts";
 import { screenFor } from "@/lib/disputePacketModel";
 
 export const runtime = "nodejs";
@@ -32,7 +33,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       if (ev.terms) note("signup", ev.terms.termsVersion, ev.terms.appVersion);
       if (ev.cancel) note("cancel", ev.terms?.termsVersion ?? null, ev.cancel.appVersion);
     }
-    return Response.json({ ...d, screenNotes, logged }, { headers: { "Cache-Control": "no-store" } });
+    const alert = await alertState(id).catch(() => null);
+    return Response.json({ ...d, screenNotes, alert, logged }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     const msg = e instanceof DisputesReadError ? e.message : "The dispute could not be read.";
     return Response.json({ error: msg, logged }, { status: 502 });

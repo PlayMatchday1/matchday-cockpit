@@ -46,7 +46,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       uploadsEnabled: pk.uploadsEnabled, screensEnabled: pk.screensEnabled,
       uploads: pk.uploads.map(({ storagePath: _s, ...u }) => u),
       stripe: stripeNow ? { status: stripeNow.status, dueBy: stripeNow.dueBy, submissionCount: stripeNow.submissionCount, hasEvidence: stripeNow.hasEvidence,
-        fields: Object.keys(stripeNow.evidence) } : null,
+        fields: Object.keys(stripeNow.evidence), submissionMethod: stripeNow.submissionMethod } : null,
       stripeErr, diff, lock,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {

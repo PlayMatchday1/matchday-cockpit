@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/lib/useAuth";
 import { useCrmAwaitingCount } from "@/lib/useCrmAwaitingCount";
 import { useManagerPayAttnCount } from "@/lib/useManagerPayAttnCount";
-import { useDisputesCount } from "@/lib/useDisputesCount";
+import { useDisputesBadge } from "@/lib/useDisputesCount";
 import { useBotQuestionsCount } from "@/lib/useBotQuestionsCount";
 import { usePartnerDashboardsCount } from "@/lib/usePartnerDashboardsCount";
 import { visibleSections, tabForPath, type RailItem } from "./sections";
@@ -30,7 +30,7 @@ export default function MatchOpsSectionSheet({ open, onClose, items: itemsProp, 
   const awaiting = useCrmAwaitingCount();
   const managerPayAttn = useManagerPayAttnCount();
   const partnerCount = usePartnerDashboardsCount();
-  const disputesCount = useDisputesCount();
+  const disputesCount = useDisputesBadge().count;
   const botQuestions = useBotQuestionsCount();
 
   // Phase 24 — only the CURRENT tab's items. The tab is derived from the route; there is no

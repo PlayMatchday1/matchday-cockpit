@@ -24,7 +24,7 @@ import type { Packet } from "@/lib/disputePacket";
 
 export type StripeDisputeNow = {
   id: string; status: string; dueBy: string | null; pastDue: boolean; submissionCount: number; hasEvidence: boolean;
-  evidence: StripeEvidenceNow; brand: string | null;
+  evidence: StripeEvidenceNow; brand: string | null; submissionMethod: string | null;
 };
 
 const FILE_KEYS = ["cancellation_policy", "customer_communication", "customer_signature", "duplicate_charge_documentation",
@@ -42,6 +42,8 @@ export function flatten(d: Stripe.Dispute): StripeDisputeNow {
     id: d.id, status: d.status, dueBy: d.evidence_details?.due_by ? new Date(d.evidence_details.due_by * 1000).toISOString() : null,
     pastDue: !!d.evidence_details?.past_due, submissionCount: d.evidence_details?.submission_count ?? 0,
     hasEvidence: !!d.evidence_details?.has_evidence, evidence: ev, brand: pmd?.card?.brand ?? null,
+    // Not in this SDK's types; read raw (docs.stripe.com/api/disputes/object).
+    submissionMethod: (d as unknown as { intended_submission_method?: string | null }).intended_submission_method ?? null,
   };
 }
 

@@ -168,8 +168,10 @@ export const mb = (bytes: number) => `${(bytes / 1_000_000).toFixed(bytes >= 1_0
  * May this dispute's packet still be staged? View only once submitted (Stripe no longer asks for a
  * response: under review, or closed) or once its due date has passed.
  */
-export function lockOf(d: { status: string; dueBy: string | null; pastDue: boolean; submissionCount: number }, now = new Date()):
+export function lockOf(d: { status: string; dueBy: string | null; pastDue: boolean; submissionCount: number; submissionMethod?: string | null }, now = new Date()):
   { locked: false } | { locked: true; why: string } {
+  if (d.status === "appeal_needs_response") return { locked: true, why: "The bank came back after our response and Stripe offers an appeal. Appeal evidence uses a different form: respond in Stripe." };
+  if (d.submissionMethod === "smart_disputes") return { locked: true, why: "Stripe is set to let Smart Disputes respond to this dispute, and its docs say that setting does not use a manual packet, so a draft staged here would not be sent. Change the response method in Stripe first." };
   const open = d.status === "needs_response" || d.status === "warning_needs_response";
   if (!open) return { locked: true, why: d.submissionCount > 0 || d.status.includes("under_review") ? "Submitted to the bank. View only." : "Closed. View only." };
   if (d.pastDue || (d.dueBy && new Date(d.dueBy).getTime() <= now.getTime())) return { locked: true, why: "The due date has passed. View only." };
@@ -177,6 +179,16 @@ export function lockOf(d: { status: string; dueBy: string | null; pastDue: boole
 }
 
 const FILL_ONLY_IF_EMPTY = new Set(["customer_name", "customer_email_address", "customer_purchase_ip"]);
+
+/** What Stripe's response setting means for a staged draft, in plain words (docs.stripe.com/disputes/set-up-smart-disputes,
+ *  /api/disputes/object; the two pages disagree on the prefer_* settings, so this says what both allow). */
+export function submissionNote(method: string | null | undefined): { tone: "warn" | "info"; text: string } | null {
+  if (!method || method === "manual") return null;
+  if (method === "smart_disputes") return { tone: "warn", text: "Smart Disputes is set to respond. Stripe sends its own packet at the deadline and does not use ours." };
+  if (method === "prefer_smart_disputes") return { tone: "warn", text: "Set to prefer Smart Disputes. Stripe's docs disagree on whether it combines our draft with its own packet or uses only its own. Either way, it may send at the deadline without anyone clicking Submit." };
+  if (method === "prefer_manual") return { tone: "warn", text: "Set to prefer a manual response (Stripe's default). Stripe's docs say it sends our evidence if we added any, so a staged draft may be sent at the deadline even if nobody clicks Submit." };
+  return { tone: "info", text: `Stripe response setting: ${method.replace(/_/g, " ")}.` };
+}
 
 /** What Stripe holds now, per evidence field: a text value, or a file id. */
 export type StripeEvidenceNow = Record<string, string | null>;

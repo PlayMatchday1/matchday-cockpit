@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const KINDS: RecordKind[] = ["signup", "cancel", "usage", "booking", "payments", "chats"];
+const KINDS: RecordKind[] = ["timeline", "signup", "cancel", "usage", "booking", "payments", "chats"];
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const auth = await authenticateAdmin(req);

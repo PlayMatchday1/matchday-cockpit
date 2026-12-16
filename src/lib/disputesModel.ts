@@ -12,8 +12,10 @@
 export type DisputeBucket = "needs_response" | "under_review" | "closed";
 
 export function bucketOf(status: string): DisputeBucket {
-  if (status === "needs_response" || status === "warning_needs_response") return "needs_response";
-  if (status === "under_review" || status === "warning_under_review") return "under_review";
+  // appeal_* are Stripe's statuses when the bank rejects our response and the dispute can be appealed
+  // (docs.stripe.com/disputes/arbitration). They are open again, never "lost".
+  if (status === "needs_response" || status === "warning_needs_response" || status === "appeal_needs_response") return "needs_response";
+  if (status === "under_review" || status === "warning_under_review" || status === "appeal_under_review") return "under_review";
   return "closed"; // won, lost, warning_closed, prevented
 }
 
@@ -48,7 +50,26 @@ export type DisputeRow = {
   chargeMatchId: number | null;
   /** Card brand of the disputed charge (Mastercard has a 19-page evidence limit). */
   cardBrand: string | null;
+  /** Stripe's intended_submission_method (manual, prefer_manual, prefer_smart_disputes, smart_disputes), raw. */
+  submissionMethod: string | null;
+  submissionCount: number;
+  /** Open again after we responded: the bank came back (pre-arbitration or an appeal window). */
+  cameBack: boolean;
 };
+
+/** Due in 3 Central days or less (or past due), still needing a response. */
+export const URGENT_DAYS = 3;
+export const isUrgent = (r: { bucket: DisputeBucket; dueBy: string | null }, now = new Date()) =>
+  r.bucket === "needs_response" && !!r.dueBy && daysUntil(r.dueBy, now) <= URGENT_DAYS;
+
+/** "Cardholder says they cancelled on", from the bank's claim. Kept by us: Stripe deletes bank documents later. */
+export type CancelClaim = { date: string; channel: string; note: string | null; setBy: string | null; setAt: string | null };
+export const CLAIM_CHANNELS: Record<string, string> = {
+  app: "In the app", email: "By email", phone: "By phone", chat: "By text or chat", website: "On the website",
+  bank: "Through their bank", unspecified: "Channel not stated", other: "Other",
+};
+/** A cancel request we hold from the player, on any channel. */
+export type CancelRequest = { at: string; channel: "app" | "whatsapp" | "sms" | "chat"; what: string };
 
 export const REASON_LABEL: Record<string, string> = {
   subscription_canceled: "Canceled subscription",
@@ -72,6 +93,7 @@ export const STATUS_LABEL: Record<string, string> = {
   needs_response: "Needs response", warning_needs_response: "Inquiry · needs response",
   under_review: "Under review", warning_under_review: "Inquiry · under review",
   won: "Won", lost: "Lost", warning_closed: "Inquiry closed", prevented: "Prevented",
+  appeal_needs_response: "Came back · needs response", appeal_under_review: "Came back · under review",
 };
 
 // ── Central time ──────────────────────────────────────────────────────────────────────────────
@@ -129,6 +151,14 @@ export type DisputeEvidence = {
   customerEmail?: string | null;
   subscriptionId?: string | null;
   invoiceId?: string | null;
+  /** Refunds on the disputed charge with their dates (fin_txn), null = not read. */
+  refunds?: { at: string; cents: number }[] | null;
+  credits?: CreditWrite[] | null;
+  claim?: CancelClaim | null;
+  /** Every cancel request we hold from them: in-app cancels and chat messages that mention cancelling. */
+  cancelRequests?: CancelRequest[] | null;
+  /** Bookings (spots held) on matches that started after the claimed cancel date; null = no claim or not read. */
+  afterClaim?: { matches: PeriodMatch[]; bookedAfter: number } | null;
 };
 
 // ── Match-fee disputes ────────────────────────────────────────────────────────────────────────
@@ -142,6 +172,8 @@ export type FeeBooking = {
 };
 export type CreditWrite = { at: string; cents: number | null; outcome: string };
 export type MatchFeeEvidence = {
+  refunds?: { at: string; cents: number }[] | null;
+  claim?: CancelClaim | null;
   /** How the booking was found: the charge's payment intent on the roster, or the charge's matchId. */
   via: "payment_intent" | "charge_metadata" | null;
   bookings: FeeBooking[] | null; // null = could not be read
@@ -233,6 +265,34 @@ export const CANCELLATION_POLICY =
 /** Older app: signed up on 1.89 or earlier, so the terms row holds no charge text. */
 export const isOlderAppTerms = (t: TermsAcceptance) => !t.chargeText;
 
+/** Already refunded or credited in full? Returns the sentence that leads the packet, else null. */
+export function alreadyRefunded(row: DisputeRow, refunds: { at: string; cents: number }[] | null | undefined, credits: CreditWrite[] | null | undefined): string | null {
+  const total = (refunds ?? []).reduce((s, r) => s + r.cents, 0);
+  if (total >= row.amountCents && total > 0) {
+    const last = (refunds ?? []).map((r) => r.at).sort().reverse()[0];
+    return `This charge was refunded in full (${money(total)}${last ? `, on ${centralDate(last)}` : ""}).`;
+  }
+  const charged = row.chargedAt ? new Date(row.chargedAt).getTime() : null;
+  const credited = (credits ?? []).filter((c) => c.outcome === "landed" && c.cents != null && charged != null && new Date(c.at).getTime() >= charged);
+  const cTotal = credited.reduce((s, c) => s + (c.cents ?? 0), 0);
+  if (charged != null && cTotal >= row.amountCents && cTotal > 0) {
+    return `The player was given ${money(cTotal)} in MatchDay credit after this charge (${credited.map((c) => centralDate(c.at)).join(", ")}), covering it in full.`;
+  }
+  return null;
+}
+
+/** Fight or accept, and what each costs. The $15 countered fee is Ryan's figure (2026-12-16); Stripe's docs
+ *  say the countered fee is returned if we win (docs.stripe.com/disputes/how-disputes-work). */
+export const COUNTERED_FEE_CENTS = 1500;
+export type Advice = { action: "fight" | "accept" | "consider"; label: string; cost: string };
+export function adviceOf(row: DisputeRow, v: Verdict): Advice {
+  const cost = `Fighting and losing costs ${money(row.amountCents)} plus the ${money(COUNTERED_FEE_CENTS)} countered fee (${money(row.amountCents + COUNTERED_FEE_CENTS)}); the fee comes back if we win. Accepting costs ${money(row.amountCents)}.`;
+  if (v.tone === "error") return { action: "accept", label: "Accept", cost };
+  if (v.tone === "weak") return { action: "accept", label: "Suggest accepting", cost };
+  if (v.tone === "strong") return { action: "fight", label: "Fight", cost };
+  return { action: "consider", label: "Decide in Stripe", cost };
+}
+
 export type CheckItem = { key: string; found: boolean; partial?: boolean; title: string; detail: string };
 
 /**
@@ -265,6 +325,16 @@ export function chargedInError(ev: DisputeEvidence, chargedAt: string | null): s
     return `They cancelled on ${centralDate(ev.membership.canceledAt!)}, ${days} days before this renewal charge, so under the 25-day rule it should not have been taken.`;
   }
   return null;
+}
+
+/** A chat message asking to cancel, 25 or more days before a renewal charge: we were told in time. */
+function chatCancelInTime(row: DisputeRow, ev: DisputeEvidence): string | null {
+  if (!row.chargedAt || ev.billingReason !== "subscription_cycle") return null;
+  const charge = new Date(row.chargedAt).getTime();
+  const hit = (ev.cancelRequests ?? []).find((r) => r.channel !== "app" && charge - new Date(r.at).getTime() >= CHARGED_IN_ERROR_NOTICE_DAYS * 86_400_000);
+  if (!hit) return null;
+  const days = Math.floor((charge - new Date(hit.at).getTime()) / 86_400_000);
+  return `They asked to cancel ${hit.channel === "whatsapp" ? "on WhatsApp" : "by text"} on ${centralDate(hit.at)}, ${days} days before this renewal charge (${hit.what}).`;
 }
 
 export function checklist(ev: DisputeEvidence): CheckItem[] {
@@ -327,14 +397,28 @@ export function checklist(ev: DisputeEvidence): CheckItem[] {
 export type Verdict = { tone: "strong" | "weak" | "error" | "none"; label: string; title: string; body: string };
 
 export function verdictOf(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null = null): Verdict {
+  const refunded = alreadyRefunded(row, ev?.refunds ?? mf?.refunds, ev?.credits ?? mf?.credits);
+  if (refunded) return { tone: "strong", label: "Strong · already refunded", title: "Strong · already refunded", body: `${refunded} The packet leads with it.` };
   if (!row.member) return { tone: "none", label: "Not matched", title: "Not matched to a member", body: "No member was found for this charge. Respond from Stripe." };
   if (!row.isMembershipCharge && mf) return matchFeeVerdict(row, mf);
   if (!row.isMembershipCharge || !ev) {
     return { tone: "none", label: "Not a membership charge", title: "Not a membership charge",
       body: "This charge is not a membership invoice, so the membership checklist does not apply. Respond from Stripe." };
   }
-  const err = chargedInError(ev, row.chargedAt);
+  const err = chargedInError(ev, row.chargedAt) ?? chatCancelInTime(row, ev);
   if (err) return { tone: "error", label: "Weak · charged in error", title: "Weak · charged in error: consider accepting", body: `${err} Our own records say this charge should not have happened.` };
+  // A claimed cancel date answered by play: they checked in at a match after the date they say they cancelled,
+  // and we hold no cancel request from them on or before that date.
+  if (ev.claim && ev.afterClaim && ev.cancelRequests) {
+    const played = ev.afterClaim.matches.filter((m) => m.checkedIn);
+    const [y, mo, d] = ev.claim.date.split("-").map(Number);
+    const claimEnd = Date.UTC(y, mo - 1, d + 1, 6);
+    const earlier = ev.cancelRequests.filter((r) => new Date(r.at).getTime() < claimEnd);
+    if (played.length && !earlier.length) {
+      return { tone: "strong", label: "Strong", title: "Strong case: fight it",
+        body: `They say they cancelled on ${ymdLabel(ev.claim.date)}, we hold no cancel request from them by then, and they checked in at ${played.length} ${played.length === 1 ? "match" : "matches"} after it.` };
+    }
+  }
   const terms = !!ev.terms;
   const cancelOutcome = !!ev.cancel;
   const used = (ev.periodMatches?.length ?? 0) > 0;
@@ -362,6 +446,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     const body = lines.filter(Boolean) as string[];
     if (body.length) out[field] = body.join("\n");
   };
+  const refunded = alreadyRefunded(row, ev?.refunds ?? mf?.refunds, ev?.credits ?? mf?.credits);
   const name = ev?.customerName ?? mf?.customerName ?? row.member?.name ?? null;
   const email = ev?.customerEmail ?? mf?.customerEmail ?? null;
   put("customer_name", [name]);
@@ -380,7 +465,12 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     ]);
     const c = ev.cancel;
     const m = ev.membership;
+    const claimLines = row.reason === "subscription_canceled" ? claimRebuttal(row, ev) : [];
     put("cancellation_rebuttal", [
+      refunded,
+      ...claimLines,
+      claimLines.length ? "Our cancellation policy and the cancel we hold, for background:" : null,
+      claimLines.length ? CANCELLATION_POLICY : null,
       c && `The member cancelled in the app on ${centralDateTime(c.confirmedAt)}${c.cancelReason ? ` (reason given: "${c.cancelReason}")` : ""}. Before confirming, the app showed: ${c.outcome === "NO_MORE_CHARGES" ? "no more charges" : `one last charge${c.lastChargeBeforeTaxCents != null ? ` of ${money(c.lastChargeBeforeTaxCents)} plus tax` : ""}${c.lastChargeDate ? ` on ${ymdLabel(c.lastChargeDate)}` : ""}`}${c.endsAt ? `, membership ends ${ymdLabel(c.endsAt)}` : ""}. The member confirmed it${c.appVersion ? ` (app version ${c.appVersion})` : ""}.`,
       c && c.ipAddress && `Cancel IP address: ${c.ipAddress}`,
       c && c.userAgent && `Cancel device (user agent): ${c.userAgent}`,
@@ -409,11 +499,46 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     put("access_activity_log", bs.map((x) => `${matchLine(x)} · booked ${x.bookedAt ? centralDateTime(x.bookedAt) : "(time unknown)"} · ${x.paidStatus ?? "?"}${x.totalCents != null ? ` ${money(x.totalCents)}` : ""} · ${attendance(x)}${x.team != null ? ` · team ${x.team}${x.playerNumber != null ? `, spot ${x.playerNumber}` : ""}` : ""}`));
     const left = bs.filter((x) => x.isCancelled);
     put("refund_refusal_explanation", [
+      refunded,
       mf.refundsOnCharge !== null && (mf.refundsOnCharge > 0 ? `${money(mf.refundsOnCharge)} of this charge has been refunded.` : "No refund has been made on this charge."),
       bs.length > 0 && left.length === 0 && "The player did not leave the match before it started.",
       ...left.map((x) => `The player left the match on ${x.canceledAt ? centralDateTime(x.canceledAt) : "(time unknown)"}.`),
     ]);
     put("uncategorized_text", [chatLine(mf.chats)]);
+  }
+  if (refunded && !out.cancellation_rebuttal && !out.refund_refusal_explanation) out.uncategorized_text = [refunded, out.uncategorized_text].filter(Boolean).join("\n");
+  return out;
+}
+
+const CH_LABEL: Record<CancelRequest["channel"], string> = { app: "in the app", whatsapp: "on WhatsApp", sms: "by text", chat: "in chat" };
+
+/**
+ * subscription_canceled with a claimed cancel date: answer the date first. Every cancel request we hold, on any
+ * channel, with dates (or plainly that there was none before the charge); then what they did after the date.
+ */
+export function claimRebuttal(row: DisputeRow, ev: DisputeEvidence): string[] {
+  const cl = ev.claim;
+  if (!cl) return [];
+  const out: string[] = [];
+  out.push(`The cardholder says they cancelled on ${ymdLabel(cl.date)} (${(CLAIM_CHANNELS[cl.channel] ?? cl.channel).toLowerCase()}).`);
+  const reqs = ev.cancelRequests;
+  const charged = row.chargedAt ? new Date(row.chargedAt).getTime() : null;
+  if (reqs === null || reqs === undefined) out.push("Our cancel requests could not be read.");
+  else {
+    const before = charged == null ? reqs : reqs.filter((r) => new Date(r.at).getTime() < charged);
+    if (!before.length) out.push(`We have no cancel request from them on any channel we keep (in-app cancel, WhatsApp, text) before this charge${row.chargedAt ? ` on ${centralDate(row.chargedAt)}` : ""}.`);
+    else out.push(`Cancel requests we hold from them: ${before.map((r) => `${centralDateTime(r.at)} ${CH_LABEL[r.channel]} (${r.what})`).join("; ")}.`);
+    const first = [...reqs].sort((a, b) => a.at.localeCompare(b.at))[0];
+    if (first && (!before.length || first.at !== before[0].at)) out.push(`Their first cancel request on any channel was ${centralDateTime(first.at)} ${CH_LABEL[first.channel]}.`);
+  }
+  out.push("We do not hold email from players, so an emailed request cannot be checked here.");
+  const a = ev.afterClaim;
+  if (a) {
+    const played = a.matches.filter((m) => m.checkedIn);
+    out.push(a.matches.length
+      ? `After ${ymdLabel(cl.date)} they held ${a.matches.length} ${a.matches.length === 1 ? "spot" : "spots"} in matches and checked in at ${played.length}: ${a.matches.map((m) => `${centralDateTime(m.startUtc)}${m.field ? ` at ${m.field}` : ""} (${m.checkedIn ? "checked in" : m.status === "NO_SHOW" ? "no-show" : "not checked in"})`).join("; ")}.`
+      : `They booked no matches that started after ${ymdLabel(cl.date)}.`);
+    if (a.bookedAfter > 0) out.push(`They made ${a.bookedAfter} ${a.bookedAfter === 1 ? "booking" : "bookings"} in the MatchDay app after ${ymdLabel(cl.date)}. (Bookings are the app activity we can see; MatchDay keeps no log of app opens.)`);
   }
   return out;
 }

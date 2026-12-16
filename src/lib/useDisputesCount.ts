@@ -12,6 +12,38 @@ import { useAuth } from "@/lib/useAuth";
 
 const POLL_MS = 60_000;
 
+/** The badge number: disputes due in 3 days or less (shown red) when there are any, else every dispute needing a
+ *  response (shown grey). Ryan, 2026-12-16. `urgent` says which one it is. */
+export function useDisputesBadge(): { count: number; urgent: boolean } {
+  const { appUser } = useAuth();
+  const enabled = !!appUser?.is_admin;
+  const [v, setV] = useState({ count: 0, urgent: false });
+  const refetch = useCallback(async (force = false) => {
+    if (!enabled) { setV({ count: 0, urgent: false }); return; }
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) return;
+      const json = await sharedFetch("disputes:count", async () => {
+        const res = await fetch("/api/admin/disputes/count", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+        if (!res.ok) throw new Error(String(res.status));
+        return (await res.json()) as { count?: number; urgent?: number };
+      }, force);
+      const urgent = typeof json.urgent === "number" && json.urgent > 0 ? json.urgent : 0;
+      if (typeof json.count === "number" && Number.isFinite(json.count)) setV(urgent ? { count: urgent, urgent: true } : { count: Math.max(0, json.count), urgent: false });
+    } catch { /* keep last value */ }
+  }, [enabled]);
+  useEffect(() => {
+    if (!enabled) { setV({ count: 0, urgent: false }); return; }
+    void refetch();
+    const timer = setInterval(() => void refetch(), POLL_MS);
+    const onVisible = () => { if (document.visibilityState === "visible") void refetch(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [enabled, refetch]);
+  return v;
+}
+
 export function useDisputesCount(): number {
   const { appUser } = useAuth();
   const enabled = !!appUser?.is_admin;

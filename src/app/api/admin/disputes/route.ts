@@ -4,7 +4,7 @@
 import { authenticateAdmin } from "@/lib/adminAuth";
 import { listDisputes, DisputesReadError } from "@/lib/disputesServer";
 import { StripeConfigError } from "@/lib/stripePayments";
-import type { DisputeRow } from "@/lib/disputesModel";
+import { isUrgent, type DisputeRow } from "@/lib/disputesModel";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +33,7 @@ export async function GET(req: Request) {
       cards: {
         needsResponse: needs.length,
         nextDueBy: needs.find((r) => r.dueBy)?.dueBy ?? null,
+        urgent: needs.filter((r) => isUrgent(r)).length,
         underReview: review.length,
         won90: { count: won.length, cents: sum(won) },
         lost90: { count: lost.length, cents: sum(lost) },

@@ -21,17 +21,19 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
 } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
-export type RecordKind = "signup" | "cancel" | "usage" | "booking" | "payments" | "chats";
+export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "booking" | "payments" | "chats";
 export const RECORD_TITLE: Record<RecordKind, string> = {
+  timeline: "Timeline",
   signup: "Signup agreement", cancel: "Cancel confirmation", usage: "Usage in the charged period",
   booking: "Booking, check-in and roster", payments: "Payment history", chats: "Support messages",
 };
 /** Which Stripe file field each record goes in. */
 export const RECORD_FIELD: Record<RecordKind, FileField> = {
+  timeline: "customer_signature", // moved to the front of the first file field by buildPacket
   signup: "customer_signature", cancel: "cancellation_policy", usage: "service_documentation",
   booking: "service_documentation", payments: "receipt", chats: "customer_communication",
 };
@@ -146,6 +148,13 @@ async function readMessages(userId: number, w: { from: string; to: string }): Pr
 export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null, x: Extras): RecordDoc[] {
   const who = `${ev?.customerName ?? mf?.customerName ?? row.member?.name ?? "Player"}${row.member ? ` · MatchDay player ${row.member.userId}` : ""}`;
   const docs: RecordDoc[] = [];
+  const tl = timeline(row, ev, mf, x);
+  if (tl.length >= 2) {
+    docs.push({ kind: "timeline", title: RECORD_TITLE.timeline, subtitle: who, blocks: [
+      { t: "table", head: ["Date (Central)", "What happened"], widths: [0.3, 0.7], rows: tl.map((e) => [e.when, e.what]) },
+      { t: "note", text: "Each line comes from a MatchDay or Stripe record; the cardholder's claimed date is what their bank's claim states." },
+    ] });
+  }
   if (ev && row.isMembershipCharge) {
     const sub = `${who}${ev.membership ? ` · membership ${ev.membership.id}` : ""}`;
     const t = ev.terms;
@@ -238,6 +247,40 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
     docs.push({ kind: "chats", title: RECORD_TITLE.chats, subtitle: who, blocks });
   }
   return docs;
+}
+
+type TL = { at: string; when: string; what: string };
+/** Midday Central on a calendar date, so a date-only event sorts inside its day. */
+const ymdNoon = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d, 18)).toISOString(); };
+
+function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null, x: Extras): { when: string; what: string }[] {
+  const out: TL[] = [];
+  const at = (iso: string, what: string) => out.push({ at: iso, when: centralDateTime(iso).replace(" Central", ""), what });
+  const day = (ymd: string, what: string) => out.push({ at: ymdNoon(ymd), when: ymdLabel(ymd), what });
+  if (ev) {
+    if (ev.terms) at(ev.terms.acceptedAt, ev.terms.chargeText ? `Agreed to the membership terms in the app; charge text shown: "${ev.terms.chargeText}"` : "Agreed to the membership in the app (this app version saved no charge text)");
+    else if (ev.membership?.joinedAt) at(ev.membership.joinedAt, "Joined the membership (no signup terms record: joined before signups were recorded)");
+    const inv = x.payments.invoices ?? [];
+    for (const i of inv) if (i.status === "paid") at(i.paidIso ?? i.createdIso, `Charged ${money(i.amountCents)} (${i.reason === "subscription_create" ? "first charge" : "monthly renewal"})${i.disputed ? ", the disputed charge" : ""}`);
+    if (!inv.some((i) => i.disputed) && row.chargedAt) at(row.chargedAt, `Charged ${money(row.amountCents)}, the disputed charge`);
+    const claimDay = ev.claim?.date ?? null;
+    if (ev.claim) day(ev.claim.date, `Cardholder says they cancelled (${(CLAIM_CHANNELS[ev.claim.channel] ?? ev.claim.channel).toLowerCase()})`);
+    const first = (ev.cancelRequests ?? [])[0];
+    if (first) at(first.at, `First cancel request we hold: ${first.channel === "app" ? "in the app" : first.channel === "whatsapp" ? "on WhatsApp" : "by text"} (${first.what})`);
+    else if (ev.cancelRequests) out.push({ at: "9999", when: "None", what: "No cancel request from them on any channel we keep (in-app, WhatsApp, text)" });
+    if (claimDay) for (const m of ev.afterClaim?.matches ?? []) if (m.checkedIn) at(m.startUtc, `Played a match after the claimed cancel date${m.field ? `: ${m.field}` : ""} (checked in)`);
+  }
+  if (mf) {
+    for (const b of mf.bookings ?? []) {
+      if (b.bookedAt) at(b.bookedAt, `Booked a spot${b.field ? ` at ${b.field}` : ""}${b.totalCents != null ? ` for ${money(b.totalCents)}` : ""}`);
+      if (b.startUtc) at(b.startUtc, b.matchCancelled ? "The match was cancelled" : b.userStatus === "ON_TIME" || b.userStatus === "LATE" ? "Played the match (checked in)" : b.userStatus === "NO_SHOW" || b.isAbsent ? "Match played; marked no-show" : b.isCancelled ? "Match played; they had left it" : "Match played; no attendance mark");
+    }
+    if (row.chargedAt) at(row.chargedAt, `Charged ${money(row.amountCents)}, the disputed charge`);
+    if (mf.claim) day(mf.claim.date, `Cardholder says they cancelled (${(CLAIM_CHANNELS[mf.claim.channel] ?? mf.claim.channel).toLowerCase()})`);
+  }
+  for (const r of ev?.refunds ?? mf?.refunds ?? []) at(r.at, `Refunded ${money(r.cents)} on this charge`);
+  at(row.createdAt, "The dispute was opened");
+  return out.sort((a, b) => a.at.localeCompare(b.at)).map(({ when, what }) => ({ when, what }));
 }
 
 // ── Layout and drawing ────────────────────────────────────────────────────────────────────────
