@@ -1,4 +1,4 @@
-// Disputes page, the packet: the pure part (Ryan, 2026-12-16). No I/O and no imports, so the browser, the
+// Disputes page, the packet: the pure part (Ryan, 2026-12-16). No I/O (only the pure disputesModel), so the browser, the
 // routes and a bare node check all load it.
 //
 // STRIPE'S LIMITS (read 2026-12-16; quoted in docs/matchday-api-facts.md "Dispute evidence packet"):
@@ -14,6 +14,7 @@
 // response until someone clicks Submit in Stripe.
 
 /** The Stripe file fields staff can pick, in the order the packet uses. Plain names first. */
+import { TERMS_RECORDED_FROM, type DisputeEvidence } from "@/lib/disputesModel";
 export const FILE_FIELDS = [
   { key: "customer_signature", label: "Agreement at signup", hint: "What they agreed to when they joined or booked" },
   { key: "cancellation_policy", label: "Cancel screen and policy", hint: "What the app showed when they cancelled" },
@@ -273,4 +274,51 @@ export function winAnsi(s: string): string {
 /** "Dec 19, 5:59 PM": a Stripe deadline (true UTC) in Central time, for the staged line. */
 export function deadlineLabel(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+}
+
+
+// ── Which app screens a dispute gets (Ryan, 2026-12-16). One function for the packet and the page checklist. ──
+export type ScreenNoteRow = { kind: ScreenKind; found: boolean; text: string };
+export type ScreenPick = { screen: AppScreen; field: "customer_signature" | "cancellation_policy"; title: string; caption: string };
+/**
+ * - A pre-1.90 signup (no terms version recorded: a terms row without one, or no row from before rows began) gets
+ *   NO app screens until what those builds showed is confirmed.
+ * - The signup sheet: by the signup terms version and app version.
+ * - Membership Terms pages: only for terms versions after 2026-11; the 2026-11 page (25-day text) is never attached.
+ * - The cancel sheet: by the app version on the cancel record.
+ */
+export function screenPlan(ev: DisputeEvidence | null, isMembershipCharge: boolean, screens: AppScreen[], enabled: boolean): { notes: ScreenNoteRow[]; picks: ScreenPick[] } {
+  const notes: ScreenNoteRow[] = [], picks: ScreenPick[] = [];
+  if (!ev || !isMembershipCharge) return { notes, picks };
+  const off = "The app screen library is not set up yet (migration 0284).";
+  const tv = ev.terms?.termsVersion ?? null;
+  const pre190 = !tv && (!!ev.terms || !ev.membership?.joinedAt || ev.membership.joinedAt < TERMS_RECORDED_FROM);
+  if (pre190) {
+    notes.push({ kind: "terms", found: false, text: "Signed up before 1.90: no app screens are attached until what those builds showed is confirmed." });
+    return { notes, picks };
+  }
+  if (ev.terms) {
+    const m = screenFor(screens, "signup", ev.terms.termsVersion, ev.terms.appVersion);
+    if (m.screen) {
+      notes.push({ kind: "signup", found: true, text: `Signup screen for terms version ${m.screen.termsVersion} is on file.` });
+      picks.push({ screen: m.screen, field: "customer_signature", title: "Signup charge sheet (app screen)", caption: screenCaption("signup", ev.terms.appVersion, m.screen) });
+    } else notes.push({ kind: "signup", found: false, text: enabled ? m.why : off });
+  }
+  const version = tv && tv !== "2026-11" ? tv : null;
+  const pages = version ? termsScreensFor(screens, version, ev.terms?.appVersion ?? null, false) : [];
+  for (const s of pages) picks.push({ screen: s, field: "cancellation_policy", title: "Membership Terms (app screen)", caption: termsScreenCaption(s, ev.terms?.appVersion ?? null, false) });
+  notes.push(pages.length
+    ? { kind: "terms", found: true, text: `Membership Terms pages for terms version ${version} are on file.` }
+    : { kind: "terms", found: false, text: !enabled ? off
+      : version ? `No Membership Terms pages are on file for terms version ${version}. Add them under App screens.`
+      : tv === "2026-11" ? "Terms 2026-11: the Terms page (25-day text) is not attached; the sign-up sheet line leads the policy."
+      : "No terms version for this membership, so no Membership Terms page can be matched." });
+  if (ev.cancel) {
+    const m = cancelScreenFor(screens, ev.cancel.appVersion, tv);
+    if (m.screen) {
+      notes.push({ kind: "cancel", found: true, text: `Cancel screen for terms version ${m.screen.termsVersion} is on file.` });
+      picks.push({ screen: m.screen, field: "cancellation_policy", title: "Cancel sheet (app screen)", caption: screenCaption("cancel", ev.cancel.appVersion, m.screen) });
+    } else notes.push({ kind: "cancel", found: false, text: enabled ? m.why : off });
+  }
+  return { notes, picks };
 }
