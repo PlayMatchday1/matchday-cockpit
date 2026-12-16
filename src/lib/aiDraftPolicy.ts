@@ -68,7 +68,8 @@ export function waitingOnLookup(msgs: readonly DraftMsg[]): boolean {
 export const MEMBERSHIP_REFUND_REASON_PREFIX = "Membership refund:";
 export const membershipRefundPath = (playerId: number) => `/clubhouse/membership-refund/${playerId}`;
 
-// An earlier outbound that told this player the 25-day policy or the cancel cutoff. The words Ryan
+// An earlier outbound that told this player the cancel policy or the cutoff. "25-day" stays in the pattern
+// because older replies used it (the policy is "cancel by the 5th" since 2026-11-29). The words Ryan
 // and the drafts use: "25-day", "cancel before the 5th", "on or after the 5th", "cancel by the 5th".
 const POLICY_EXPLAINED_RX = /\b25[- ]?day\b|\bcancel\w*\b[^.!?\n]{0,40}\bby (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? 5\b|\bcancel\w*\b[^.!?\n]{0,40}\b(?:by|before|on or after|after) the 5th\b|\b(?:on or )?(?:before|after) the 5th\b[^.!?\n]{0,40}\b(?:charge|charged|bill|billed|cancel\w*)\b/i;
 
@@ -90,7 +91,7 @@ export type RefundFacts = {
   matchesSinceCharge: number | null;
   /** A landed refund under MEMBERSHIP_REFUND_REASON_PREFIX on this account. null = couldn't be read. */
   priorRefund: boolean | null;
-  /** An earlier outbound stated the 25-day policy. */
+  /** An earlier outbound stated the cancel policy (the 5th rule, or the older 25-day wording). */
   policyExplained: boolean;
 };
 
@@ -112,7 +113,7 @@ export function membershipRefundEligibility(f: RefundFacts): RefundEligibility {
   if (f.matchesSinceCharge == null) return no("Matches since the charge couldn't be read.");
   if (f.matchesSinceCharge > 0) return no("Played a match since the charge.");
   if (f.priorRefund !== false) return no(f.priorRefund ? "Already had a membership refund." : "Refund history couldn't be read.");
-  if (f.policyExplained) return no("We already explained the 25-day policy to them.");
+  if (f.policyExplained) return no("We already explained the cancel-by-the-5th rule to them.");
   return { eligible: true, amountCents: f.charge.amountCents };
 }
 

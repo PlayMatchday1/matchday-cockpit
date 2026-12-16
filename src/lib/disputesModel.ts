@@ -292,6 +292,99 @@ const lastInstant = (endIso: string) => new Date(new Date(endIso).getTime() - 10
 export const CANCELLATION_POLICY =
   "MatchDay memberships renew monthly. To stop the next charge, a member must cancel in the app at least 25 days before it.";
 
+/** Terms 2026-12 (iOS 1.91 (24) and later): the "cancel by the 5th" rule, Ryan's wording (2026-12-16). */
+export const FIFTH_RULE_POLICY = "Memberships renew monthly. To stop the next charge, cancel in the app by the 5th of the month before it.";
+
+/**
+ * Which cancel policy this member agreed to, by the terms version of their signup (Ryan, 2026-12-16):
+ * - a signup record on terms 2026-12 (or any version newer than 2026-11): the 5th rule, quoting their charge text
+ *   and the cancel line the signup sheet showed;
+ * - terms 2026-11 (1.90), a record with no terms version (1.88, 1.89), or no record from before records began
+ *   (pre-1.90): the 25-day wording, which those builds showed on the Terms screen;
+ * - no record from after records began: treated as 2026-12, the 5th rule. Never "25 days" for a 2026-12 member.
+ */
+export type MemberPolicy = {
+  rule: "25day" | "5th";
+  /** "record": quoted from their signup record. "terms_screen": the 25-day text those builds showed. "current": no record. */
+  source: "record" | "terms_screen" | "current";
+  /** The cancel line the signup sheet showed (2026-12 records only), rebuilt with the server's own rule. */
+  cancelLine: string | null;
+};
+export function policyOf(terms: TermsAcceptance | null, joinedAt: string | null | undefined): MemberPolicy {
+  const t = terms;
+  if (t && t.termsVersion && t.termsVersion !== "2026-11" && t.chargeText) {
+    return { rule: "5th", source: "record", cancelLine: signupCancelLine(t.acceptedAt, t.firstFullChargeAt) };
+  }
+  if (t) return { rule: "25day", source: "terms_screen", cancelLine: null };
+  if (!joinedAt || joinedAt < TERMS_RECORDED_FROM) return { rule: "25day", source: "terms_screen", cancelLine: null };
+  return { rule: "5th", source: "current", cancelLine: null };
+}
+
+/**
+ * The backend's signup cancel line ("Cancel by Dec 5 to skip the Jan 1 charge"), rebuilt the way the server
+ * builds it at signup (heroku-prod membership-signup-quote.ts signupCancelBy + cancelByTextFor, with
+ * membership-dates.ts membershipLastDay and dayAfter). The terms row stores the charge text but not this line.
+ */
+export function signupCancelLine(acceptedAt: string, firstFullChargeAt: string): string {
+  const wall = (iso: string) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" })
+      .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+    return { y: Number(p.year), m: Number(p.month), d: Number(p.day), h: Number(p.hour) };
+  };
+  const cal = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d));
+  const end = wall(firstFullChargeAt);
+  const lastDay = cal(end.y, end.m, end.h >= 12 ? end.d : end.d - 1);
+  const charge = new Date(lastDay.getTime() + 86_400_000);
+  const cy = charge.getUTCFullYear(), cm = charge.getUTCMonth() + 1;
+  const period = cal(cy, cm - 1, 1);
+  const today = wall(acceptedAt);
+  const inFirstMonthBy5th = today.y === period.getUTCFullYear() && today.m === period.getUTCMonth() + 1 && today.d <= 5;
+  const cancelBy = inFirstMonthBy5th ? cal(period.getUTCFullYear(), period.getUTCMonth() + 1, 5) : cal(cy, cm, 5);
+  const skipped = inFirstMonthBy5th ? charge : cal(cy, cm + 1, 1);
+  const short = (d: Date) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(d);
+  return `Cancel by ${short(cancelBy)} to skip the ${short(skipped)} charge`;
+}
+
+/** cancellation_policy_disclosure: what this member agreed to, in their terms version's words. */
+export function policyDisclosure(t: TermsAcceptance | null, joinedAt: string | null | undefined): string[] {
+  const p = policyOf(t, joinedAt);
+  const tags = t ? [t.termsVersion && `terms version ${t.termsVersion}`, t.appVersion && `app version ${t.appVersion}`].filter(Boolean) : [];
+  const at = t ? ` on ${centralDateTime(t.acceptedAt)}${tags.length ? ` (${tags.join(", ")})` : ""}` : "";
+  if (p.rule === "5th" && p.source === "record" && t) return [
+    FIFTH_RULE_POLICY,
+    `The member accepted the membership terms in the MatchDay app${at}. The signup screen showed, and they agreed to:`,
+    ...t.chargeText!.split("\n").map((l) => `"${l}"`),
+    `"${p.cancelLine}"`,
+  ];
+  if (p.rule === "5th") return [FIFTH_RULE_POLICY];
+  return [
+    `${CANCELLATION_POLICY} The app showed this on the Terms screen when they signed up.`,
+    t && !isOlderAppTerms(t) && `The member accepted the membership terms in the MatchDay app${at}. The charge text shown and agreed to: "${t.chargeText}".`,
+    t && isOlderAppTerms(t) && `The member agreed to the membership at signup in the MatchDay app on ${centralDateTime(t.acceptedAt)}${t.appVersion ? ` (app version ${t.appVersion})` : ""}. That app version did not save the charge text shown. Amounts agreed: ${money(t.firstChargeCents)} first charge, then ${money(t.monthlyChargeCents)} a month from ${centralDate(t.firstFullChargeAt)}, tax included.`,
+  ].filter((x): x is string => !!x);
+}
+
+/** The policy sentence that closes the rebuttal, in the member's own terms version. */
+export function policyLineFor(t: TermsAcceptance | null, joinedAt: string | null | undefined): string {
+  const p = policyOf(t, joinedAt);
+  if (p.rule === "25day") return POLICY_LINE_25;
+  return `Our policy: ${FIFTH_RULE_POLICY.charAt(0).toLowerCase()}${FIFTH_RULE_POLICY.slice(1)}${p.cancelLine ? ` At signup the app showed them: "${p.cancelLine}".` : ""}`;
+}
+
+/**
+ * Was this renewal charge taken after the member had cancelled in time, under the rule they agreed to?
+ * 25-day terms: at least 25 days before the charge. 5th rule: a cancel on the 1st to the 5th (Central) stops the
+ * next 1st's charge; from the 6th, one more charge on the next 1st, and none after it.
+ */
+export function cancelledInTime(cancelAt: string, chargeAt: string, rule: MemberPolicy["rule"]): boolean {
+  const c = new Date(cancelAt).getTime(), ch = new Date(chargeAt).getTime();
+  if (!(c < ch)) return false;
+  if (rule === "25day") return ch - c >= CHARGED_IN_ERROR_NOTICE_DAYS * 86_400_000;
+  const ym = (iso: string) => { const [y, m, d] = centralYmd(iso).split("-").map(Number); return { idx: y * 12 + (m - 1), d }; };
+  const cx = ym(cancelAt), hx = ym(chargeAt);
+  return hx.idx >= cx.idx + (cx.d <= 5 ? 1 : 2);
+}
+
 /** Older app: signed up on 1.89 or earlier, so the terms row holds no charge text. */
 export const isOlderAppTerms = (t: TermsAcceptance) => !t.chargeText;
 
@@ -349,19 +442,23 @@ export function chargedInError(ev: DisputeEvidence, chargedAt: string | null): s
     return null;
   }
   const canceled = ev.membership.canceledAt ? new Date(ev.membership.canceledAt).getTime() : null;
+  const rule = policyOf(ev.terms, ev.membership?.joinedAt).rule;
   if (canceled !== null && canceled < charge && ev.billingReason === "subscription_cycle"
-    && charge - canceled >= CHARGED_IN_ERROR_NOTICE_DAYS * 86_400_000) {
+    && cancelledInTime(ev.membership.canceledAt!, chargedAt, rule)) {
     const days = Math.floor((charge - canceled) / 86_400_000);
-    return `They cancelled on ${centralDate(ev.membership.canceledAt!)}, ${days} days before this renewal charge, so under the 25-day rule it should not have been taken.`;
+    return rule === "25day"
+      ? `They cancelled on ${centralDate(ev.membership.canceledAt!)}, ${days} days before this renewal charge, so under the 25-day rule on their signup terms it should not have been taken.`
+      : `They cancelled on ${centralDate(ev.membership.canceledAt!)}, by the 5th of the month before this renewal charge, so under the cancel-by-the-5th rule it should not have been taken.`;
   }
   return null;
 }
 
-/** A chat message asking to cancel, 25 or more days before a renewal charge: we were told in time. */
+/** A chat message asking to cancel in time for a renewal charge, under the member's own rule: we were told in time. */
 function chatCancelInTime(row: DisputeRow, ev: DisputeEvidence): string | null {
   if (!row.chargedAt || ev.billingReason !== "subscription_cycle") return null;
   const charge = new Date(row.chargedAt).getTime();
-  const hit = (ev.cancelRequests ?? []).find((r) => r.channel !== "app" && charge - new Date(r.at).getTime() >= CHARGED_IN_ERROR_NOTICE_DAYS * 86_400_000);
+  const rule = policyOf(ev.terms, ev.membership?.joinedAt).rule;
+  const hit = (ev.cancelRequests ?? []).find((r) => r.channel !== "app" && charge - new Date(r.at).getTime() > 0 && cancelledInTime(r.at, row.chargedAt!, rule));
   if (!hit) return null;
   const days = Math.floor((charge - new Date(hit.at).getTime()) / 86_400_000);
   return `They asked to cancel ${hit.channel === "whatsapp" ? "on WhatsApp" : "by text"} on ${centralDate(hit.at)}, ${days} days before this renewal charge (${hit.what}).`;
@@ -411,7 +508,7 @@ export function checklist(ev: DisputeEvidence): CheckItem[] {
   const policyAtSignup = !!t && !!t.termsVersion;
   items.push({ key: "policy", found: policyAtSignup || !!c, title: "Cancellation policy",
     detail: policyAtSignup || c
-      ? `Cancel at least 25 days before the next charge, shown ${[policyAtSignup && "at signup", c && "in the cancel sheet"].filter(Boolean).join(" and ")}`
+      ? `${policyOf(t, ev.membership?.joinedAt).rule === "5th" ? "Cancel by the 5th of the month before the next charge" : "Cancel at least 25 days before the next charge (their signup terms, 2026-11 or older)"}, shown ${[policyAtSignup && "at signup", c && "in the cancel sheet"].filter(Boolean).join(" and ")}`
       : "No record that the policy was shown to this member" });
 
   const chats = ev.chats;
@@ -487,9 +584,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     put("product_description", ["A monthly MatchDay membership, billed in the MatchDay app, for pickup soccer matches booked in the app."]);
     put("customer_purchase_ip", [t?.ipAddress]);
     put("cancellation_policy_disclosure", [
-      CANCELLATION_POLICY,
-      t && !isOlderAppTerms(t) && `The member accepted the membership terms in the MatchDay app on ${centralDateTime(t.acceptedAt)}${t.termsVersion ? ` (terms version ${t.termsVersion})` : ""}${t.appVersion ? `, app version ${t.appVersion}` : ""}. The charge text shown and agreed to: "${t.chargeText}".`,
-      t && isOlderAppTerms(t) && `The member agreed to the membership at signup in the MatchDay app on ${centralDateTime(t.acceptedAt)}${t.appVersion ? ` (app version ${t.appVersion})` : ""}. That app version did not save the charge text shown. Amounts agreed: ${money(t.firstChargeCents)} first charge, then ${money(t.monthlyChargeCents)} a month from ${centralDate(t.firstFullChargeAt)}, tax included.`,
+      ...policyDisclosure(t ?? null, ev.membership?.joinedAt),
       t && t.ipAddress && `Signup IP address: ${t.ipAddress}`,
       t && t.userAgent && `Signup device (user agent): ${t.userAgent}`,
     ]);
@@ -551,7 +646,8 @@ const CLAIM_HOW: Record<string, string> = {
   app: "in the MatchDay app", email: "by email", phone: "by phone", chat: "by text or chat", website: "on the website",
   bank: "through their bank", unspecified: "", other: "",
 };
-const POLICY_LINE = "Our policy: memberships renew monthly and must be cancelled in the app at least 25 days before the next charge.";
+/** The 25-day close, for members on terms 2026-11 or older (what those builds showed). */
+const POLICY_LINE_25 = "Our policy: memberships renew monthly and must be cancelled in the app at least 25 days before the next charge.";
 
 /**
  * The cancellation rebuttal, short and plain (Ryan, 2026-12-16). With a claimed cancel date it answers that date:
@@ -604,7 +700,7 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
     after = (ev.periodMatches ?? []).filter((x) => x.checkedIn);
   }
   if (after.length) bullets.push(`They kept playing after the disputed ${chargeShort ? `${chargeShort} ` : ""}charge: matches on ${fmtDays(after)}${placeOf(after)}.`);
-  const close = [after.length ? "The cardholder used the membership during the period they are disputing." : null, POLICY_LINE].filter(Boolean).join(" ");
+  const close = [after.length ? "The cardholder used the membership during the period they are disputing." : null, policyLineFor(ev.terms ?? null, ev.membership?.joinedAt)].filter(Boolean).join(" ");
   return [intro, ...bullets.map((b) => `- ${b}`), "", close].join("\n");
 }
 

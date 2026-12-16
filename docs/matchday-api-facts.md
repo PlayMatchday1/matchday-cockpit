@@ -10284,3 +10284,12 @@ on production was 400 "Invalid request (check your POST parameters)" (first stag
 nothing uploaded, dispute unchanged on read-back). `src/lib/disputeStage.ts` `uploadEvidenceFile` posts real multipart
 (`FormData` + `Blob`) to `https://files.stripe.com/v1/files` with the key in the Authorization header only. Any other
 `files.create` call in this repo has the same bug.
+
+### Dispute policy wording follows the member's terms version (Ryan, 2026-12-16)
+Backend heroku-prod `subscriptions.service.ts`: `CURRENT_MEMBERSHIP_TERMS_VERSION = '2026-11'` (the 25-day text,
+1.90), `MEMBERSHIP_TERMS_VERSION_5TH_RULE = '2026-12'` (iOS 1.91 (24) and later). `membership_terms_acceptances`
+stores `charge_text` but NOT the signup cancel line; the server builds that line at signup
+(`membership-signup-quote.ts` `signupCancelBy` + `cancelByTextFor`), and `disputesModel.signupCancelLine` rebuilds it
+the same way (the server's own examples, Nov 3 and Nov 29 joiners, reproduce). `policyOf`: 2026-12 record = 5th rule
+quoting charge_text and the cancel line; 2026-11, a null-version record or no record from before 2026-11-13 = 25-day,
+shown on the Terms screen; no record after that = 5th rule. Charged-in-error uses the same rule per member.
