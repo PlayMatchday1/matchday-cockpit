@@ -103,6 +103,8 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
   if (!detail) return null;
   const { row, evidence: ev, matchFee: mf } = detail;
   const sources: Source[] = [];
+  // What each item CONTAINS, for the plan hash: a record's content, an upload's or screen's id and size.
+  const contentOf = new Map<string, string>();
   const screenNotes: ScreenNote[] = [];
   const readErrors: Record<string, string> = {};
   const fetchOr = async (key: string, path: string): Promise<Buffer | null> => {
@@ -115,7 +117,9 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
     const docs = buildDocs(row, ev, mf, extras);
     const day = new Date().toISOString().slice(0, 10);
     for (const doc of docs) {
-      const ck = `${disputeId}:${day}:${planHash(doc)}`;
+      const docHash = planHash(doc);
+      contentOf.set(`record:${doc.kind}`, docHash);
+      const ck = `${disputeId}:${day}:${docHash}`;
       let hit = renderCache.get(ck);
       if (!hit || Date.now() - hit.at > RENDER_MS) { hit = { at: Date.now(), pngs: await renderDoc(doc) }; renderCache.set(ck, hit); }
       const zeroUsage = doc.kind === "usage" && ev?.periodMatches?.length === 0;
@@ -180,7 +184,10 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
   }
   if (level === LEVELS.length) level = LEVELS.length - 1;
   const totals = totalsOf(built!.files, text, row.cardBrand);
-  const hash = planHash({ text, files: built!.files.map((f) => [f.field, f.items, f.pages, f.bytes]) });
+  // The hash is over what the packet CONTAINS, never the built bytes: the PDF and image encoders do not give the
+  // same byte count twice (77,225 then 77,224 for one receipt, 2026-12-16), which made every staging a 409.
+  const content = sources.filter(included).map((x) => [x.key, x.field, contentOf.get(x.key) ?? (x.source === "record" ? "" : `${x.bytes.length}:${x.caption ?? ""}`)]);
+  const hash = planHash({ text, files: built!.files.map((f) => [f.field, f.items, f.pages]), content, level });
   return {
     detail, items: built!.items, itemErrors: { ...built!.errors, ...readErrors }, files: built!.files, text, totals, screenNotes,
     uploadsEnabled: up.enabled, screensEnabled: lib.enabled, uploads: up.uploads, hash, level,
@@ -197,7 +204,7 @@ export async function buildFiles(sources: Source[], included: (s: Source) => boo
   for (const field of FILE_FIELD_KEYS) {
     const mine = sources.filter((s) => s.field === field);
     if (!mine.length) continue;
-    const doc = await PDFDocument.create();
+    const doc = await PDFDocument.create({ updateMetadata: false });
     const font = await doc.embedFont(StandardFonts.Helvetica);
     const keys: string[] = [];
     for (const s of mine) {

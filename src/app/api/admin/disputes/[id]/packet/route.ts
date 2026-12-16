@@ -37,6 +37,16 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   try {
     const pk = await buildPacket(id, toggles);
     if (!pk) return Response.json({ error: "No such dispute in the last year." }, { status: 404 });
+    // ?file=<evidence field>: that field's PDF exactly as Stage in Stripe would upload it, with the plan hash, so
+    // what staff look at is what Stripe gets. Read only; logged as a download.
+    const fileField = new URL(req.url).searchParams.get("file");
+    if (fileField) {
+      const f = pk.files.find((x) => x.field === fileField);
+      if (!f) return Response.json({ error: "That field has no file in this packet." }, { status: 404 });
+      const logged = await logDisputeEvent("DOWNLOAD", id, auth.email);
+      return new Response(Buffer.from(f.pdf), { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${f.field}.pdf"`,
+        "X-Plan-Hash": pk.hash, "X-Pages": String(f.pages), "X-Logged": String(logged), "Cache-Control": "no-store" } });
+    }
     let stripeNow = null, diff = null, stripeErr: string | null = null;
     try { stripeNow = await readStripeDispute(id); diff = planDiff(stripeNow, pk); }
     catch (e) { stripeErr = e instanceof Error ? e.message.slice(0, 200) : "Stripe read failed"; }
