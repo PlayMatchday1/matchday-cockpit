@@ -21,7 +21,7 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
 } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
@@ -196,8 +196,8 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
         ["Checked in", String(checked)],
         ["Played", `${checked} (checked in at a match that went ahead)`],
       ] }];
-      if (pm.length) blocks.push({ t: "table", head: ["Date and time (Central)", "Field", "City", "Check-in"], widths: [0.34, 0.33, 0.15, 0.18],
-        rows: pm.map((m) => [centralDateTime(m.startUtc).replace(" Central", ""), m.field ?? NR, m.city ?? NR,
+      if (pm.length) blocks.push({ t: "table", head: ["Match start (local time)", "Field", "City", "Check-in"], widths: [0.34, 0.33, 0.15, 0.18],
+        rows: pm.map((m) => [matchTime(m.startUtc, m.city), m.field ?? NR, m.city ?? NR,
           m.status === "ON_TIME" ? "On time" : m.status === "LATE" ? "Late" : m.status === "NO_SHOW" ? "No-show" : "Not marked"]) });
       blocks.push({ t: "note", text: "Bookings that held a spot: left matches, cancelled matches and unfinished checkouts are not counted. Check-in is the attendance mark the city manager sets at the match; MatchDay records no check-in time." });
       docs.push({ kind: "usage", title: RECORD_TITLE.usage, subtitle: sub, blocks });
@@ -207,7 +207,7 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
     const blocks: Block[] = [];
     for (const b of mf.bookings) {
       blocks.push({ t: "rows", rows: [
-        ["Match", `${b.startUtc ? centralDateTime(b.startUtc) : NR} · match ${b.matchId}`],
+        ["Match", `${b.startUtc ? matchTime(b.startUtc, b.city) : NR} · match ${b.matchId}`],
         ["Field", `${b.field ?? NR}${b.city ? `, ${b.city}` : ""}`],
         ["Match went ahead", b.matchCancelled ? "No, the match was cancelled" : "Yes"],
         ["Booked", b.bookedAt ? centralDateTime(b.bookedAt) : NR],
@@ -268,7 +268,7 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
     const first = (ev.cancelRequests ?? [])[0];
     if (first) at(first.at, `First cancel request we hold: ${first.channel === "app" ? "in the app" : first.channel === "whatsapp" ? "on WhatsApp" : "by text"} (${first.what})`);
     else if (ev.cancelRequests) out.push({ at: "9999", when: "None", what: "No cancel request from them on any channel we keep (in-app, WhatsApp, text)" });
-    if (claimDay) for (const m of ev.afterClaim?.matches ?? []) if (m.checkedIn) at(m.startUtc, `Played a match after the claimed cancel date${m.field ? `: ${m.field}` : ""} (checked in)`);
+    if (claimDay) for (const m of ev.afterClaim?.matches ?? []) if (m.checkedIn) at(m.startUtc, `Played a match after the claimed cancel date${m.field ? `: ${m.field}` : ""}, starting ${matchTime(m.startUtc, m.city)} (checked in)`);
   }
   if (mf) {
     for (const b of mf.bookings ?? []) {
