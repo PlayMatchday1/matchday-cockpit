@@ -21,7 +21,7 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
 } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
@@ -190,18 +190,15 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
     if (ev.period && ev.periodMatches) {
       const pm = ev.periodMatches;
       const end = new Date(new Date(ev.period.end).getTime() - 1000).toISOString();
-      const checked = pm.filter((m) => m.checkedIn).length;
+      // Plain (Ryan, 2026-12-16): only the matches they played, no booked count, no unmarked rows.
+      const played = pm.filter((m) => m.checkedIn);
       const blocks: Block[] = [{ t: "rows", rows: [
         ["Charged period", `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(end)}`],
-        ["Matches booked", String(pm.length)],
-        ["Checked in", String(checked)],
-        ["Played", `${checked} (checked in at a match that went ahead)`],
       ] }];
-      if (pm.length) blocks.push({ t: "table", head: ["Match start (local time)", "Field", "City", "Check-in"], widths: [0.34, 0.33, 0.15, 0.18],
-        rows: pm.map((m) => [matchTime(m.startUtc, m.city), m.field ?? NR, m.city ?? NR,
-          m.status === "ON_TIME" ? "On time" : m.status === "LATE" ? "Late" : m.status === "NO_SHOW" ? "No-show" : "Not marked"]) });
-      blocks.push({ t: "note", text: "Bookings that held a spot: left matches, cancelled matches and unfinished checkouts are not counted. Check-in is the attendance mark the city manager sets at the match; MatchDay records no check-in time." });
-      docs.push({ kind: "usage", title: RECORD_TITLE.usage, subtitle: sub, blocks });
+      if (played.length) blocks.push({ t: "table", head: ["Date", "Field", "City"], widths: [0.3, 0.45, 0.25],
+        rows: played.map((m) => [matchDay(m.startUtc, m.city), m.field ?? NR, m.city ?? NR]) });
+      blocks.push({ t: "note", text: "Played means the city manager marked them present at the match." });
+      docs.push({ kind: "usage", title: `Matches played in the charged period: ${played.length}`, subtitle: sub, blocks });
     }
   }
   if (mf && mf.bookings && mf.bookings.length) {
@@ -260,7 +257,7 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
   const day = (ymd: string, what: string) => out.push({ at: ymdNoon(ymd), when: ymdLabel(ymd), what });
   if (ev) {
     if (ev.terms) at(ev.terms.acceptedAt, ev.terms.chargeText ? `Agreed to the membership terms in the app; charge text shown: "${ev.terms.chargeText}"` : "Agreed to the membership in the app (this app version saved no charge text)");
-    else if (ev.membership?.joinedAt) at(ev.membership.joinedAt, "Joined the membership (no signup terms record: joined before signups were recorded)");
+    else if (ev.membership?.joinedAt) at(ev.membership.joinedAt, "Joined the membership");
     const inv = x.payments.invoices ?? [];
     for (const i of inv) if (i.status === "paid") at(i.paidIso ?? i.createdIso, `Charged ${money(i.amountCents)} (${i.reason === "subscription_create" ? "first charge" : "monthly renewal"})${i.disputed ? ", the disputed charge" : ""}`);
     if (!inv.some((i) => i.disputed) && row.chargedAt) at(row.chargedAt, `Charged ${money(row.amountCents)}, the disputed charge`);

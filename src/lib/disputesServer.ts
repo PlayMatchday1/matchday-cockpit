@@ -255,6 +255,12 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
     } catch { /* period stays unknown and the checklist says so */ }
   }
 
+  // Membership invoices left open or uncollectible before this charge: "paid every monthly charge before this one".
+  const unpaidBefore = inv?.subscription_id ? await (async () => {
+    const { count, error } = await sb.from("stripe_member_unpaid_invoices").select("invoice_id", { count: "exact", head: true })
+      .eq("subscription_id", inv!.subscription_id!).in("status", ["open", "uncollectible"]).lt("created_at_utc", row.chargedAt ?? new Date().toISOString());
+    return error ? null : count ?? 0;
+  })() : null;
   const [periodMatches, priorPaidCharges, refundsOnCharge, chats] = await Promise.all([
     period ? readPeriodMatches(row.member.userId, period) : Promise.resolve(null),
     inv?.subscription_id ? (async () => {
@@ -288,7 +294,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
       customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null,
-      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim,
+      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore,
     },
     matchFee: null,
   };
@@ -456,7 +462,8 @@ async function readPeriodMatches(userId: number, period: { start: string; end: s
   if (!byMatch.size) return [];
   const { data: ms, error: e2 } = await sb.from("mdapi_matches")
     .select("api_id, start_date_utc, field_title, city_name, is_cancelled")
-    .in("api_id", [...byMatch.keys()]).gte("start_date_utc", period.start).lt("start_date_utc", period.end).eq("is_cancelled", false);
+    // Only matches that have started: a match later tonight is not use of the membership yet (Ryan, 2026-12-16).
+    .in("api_id", [...byMatch.keys()]).gte("start_date_utc", period.start).lt("start_date_utc", period.end).lte("start_date_utc", new Date().toISOString()).eq("is_cancelled", false);
   if (e2) return null;
   return (ms ?? [])
     .map((m) => {
