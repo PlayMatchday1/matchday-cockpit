@@ -110,6 +110,21 @@ export function matchTime(iso: string, city: string | null | undefined): string 
   return `${t} ${zoneOfCity(city) ? tzLabelOfCity(city) : "Central"}`;
 }
 
+/** First day of the charged period as a reader would name it. Stripe's period starts can sit a second before
+ *  midnight in another zone (papi Ade: 04:59:59 UTC, still Nov 30 in Central) while the charge lands the next
+ *  day; when the charge came within two days after the period start, the charge's day is the start. */
+export function periodStartDay(periodStart: string, chargedAt: string | null): string {
+  const ps = new Date(periodStart).getTime();
+  const ch = chargedAt ? new Date(chargedAt).getTime() : NaN;
+  return centralDate(Number.isFinite(ch) && ch >= ps && ch - ps < 2 * 86_400_000 ? chargedAt! : periodStart);
+}
+
+/** Calendar days between two instants, counted on Central dates (Nov 14 to Dec 1 = 17). */
+export function calendarDaysBetween(fromIso: string, toIso: string): number {
+  const ymd = (iso: string) => { const [m, d, y] = new Intl.DateTimeFormat("en-US", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso)).split("/").map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((ymd(toIso) - ymd(fromIso)) / 86_400_000);
+}
+
 export const centralDay = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "short", day: "numeric" }).format(new Date(iso));
 export const centralDate = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "short", day: "numeric", year: "numeric" }).format(new Date(iso));
 export const centralDateTime = (iso: string) =>
@@ -489,10 +504,10 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
       !claimLines.length && row.chargedAt && `The disputed charge of ${money(row.amountCents)} was made on ${centralDate(row.chargedAt)}${ev.billingReason === "subscription_cycle" ? " as a monthly renewal" : ev.billingReason === "subscription_create" ? " as the first membership charge" : ""}.`,
       ev.refundsOnCharge !== null && (ev.refundsOnCharge > 0 ? `${money(ev.refundsOnCharge)} of this charge has been refunded.` : "No refund has been made on this charge."),
     ]);
-    put("service_date", [ev.period && `${centralDate(ev.period.start)} to ${centralDate(lastInstant(ev.period.end))}`]);
+    put("service_date", [ev.period && `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
     const pm = ev.periodMatches;
     put("access_activity_log", [
-      pm && pm.length === 0 && ev.period && `No matches were booked between ${centralDate(ev.period.start)} and ${centralDate(lastInstant(ev.period.end))}.`,
+      pm && pm.length === 0 && ev.period && `No matches were booked between ${periodStartDay(ev.period.start, row.chargedAt)} and ${centralDate(lastInstant(ev.period.end))}.`,
       pm && pm.length > 0 && `Matches booked during the charged period:`,
       ...(pm ?? []).map((x) => `${matchTime(x.startUtc, x.city)} · ${x.field ?? "field"}${x.city ? `, ${x.city}` : ""} · ${x.checkedIn ? `checked in (${x.status === "LATE" ? "late" : "on time"})` : x.status === "NO_SHOW" ? "no-show" : "booked, not checked in"}`),
     ]);
@@ -543,7 +558,7 @@ export function claimRebuttal(row: DisputeRow, ev: DisputeEvidence): string[] {
   else {
     const byClaim = reqs.filter((r) => new Date(r.at).getTime() < claimEnd);
     const line = (r: CancelRequest) => {
-      const days = charged != null && new Date(r.at).getTime() < charged ? Math.floor((charged - new Date(r.at).getTime()) / 86_400_000) : null;
+      const days = charged != null && new Date(r.at).getTime() < charged ? calendarDaysBetween(r.at, row.chargedAt!) : null;
       return `${centralDateTime(r.at)} ${CH_LABEL[r.channel]} (${r.what})${days != null ? `, ${days} ${days === 1 ? "day" : "days"} before we charged ${chargeWhat} on ${chargeDay}` : ""}`;
     };
     if (!reqs.length) out.push(`We hold no cancel request from them on any channel we keep (in-app cancel, WhatsApp, text), before or after the charge${chargeDay ? ` on ${chargeDay}` : ""}.`);

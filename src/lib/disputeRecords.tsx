@@ -21,7 +21,7 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
 } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
@@ -191,7 +191,7 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
       const end = new Date(new Date(ev.period.end).getTime() - 1000).toISOString();
       const checked = pm.filter((m) => m.checkedIn).length;
       const blocks: Block[] = [{ t: "rows", rows: [
-        ["Charged period", `${centralDate(ev.period.start)} to ${centralDate(end)}`],
+        ["Charged period", `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(end)}`],
         ["Matches booked", String(pm.length)],
         ["Checked in", String(checked)],
         ["Played", `${checked} (checked in at a match that went ahead)`],
