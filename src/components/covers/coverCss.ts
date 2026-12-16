@@ -79,5 +79,17 @@ export const COVER_CSS = `
 .fc-frame{width:100%;border-radius:10px;background-size:cover;background-position:center;background-color:#e9efec;border:1px solid var(--line)}
 .fc-shape figcaption{font-size:12px;margin-top:4px;display:flex;flex-direction:column}
 .fc-shape figcaption span{color:var(--ink3)}
-@media (max-width:640px){.fc-default,.fc-prev{grid-template-columns:1fr}.fc-shapes{grid-template-columns:1fr}}
+/* row crop (Default cover only) */
+.fc-rc{padding:14px 0 16px;border-bottom:1px solid var(--line)}
+.fc-rc .fc-note{margin-bottom:10px}
+.fc-rc-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}
+.fc-rc-photo{position:relative;border-radius:12px;overflow:hidden;background:#e9efec;cursor:ns-resize;touch-action:none;user-select:none}
+.fc-rc-photo img{width:100%;height:auto;display:block;pointer-events:none}
+.fc-rc-win{position:absolute;border:2px solid #fff;border-radius:6px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);cursor:grab}
+.fc-rc-win:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.fc-rc-row{position:relative;width:100%;max-width:372px;aspect-ratio:372/72;overflow:hidden;background:#001a12}
+.fc-rc-row img{position:absolute;max-width:none;display:block}
+.fc-rc-grad{position:absolute;inset:0}
+.fc-rc-acts{display:flex;gap:8px;margin-top:12px}
+@media (max-width:640px){.fc-default,.fc-prev,.fc-rc-grid{grid-template-columns:1fr}.fc-shapes{grid-template-columns:1fr}}
 `;

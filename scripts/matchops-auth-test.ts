@@ -552,6 +552,8 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
   is("every /api/covers route, and every handler in it, goes through the covers gate", map, {
     "covers/covers/[coverId]/route.ts": "gated 4/4",
     "covers/fields/[fieldId]/default/route.ts": "gated 1/1",
+    // +1 (2026-12-16): the Default cover's row crop (coverFocusY), PUT only
+    "covers/fields/[fieldId]/focus/route.ts": "gated 1/1",
     "covers/fields/[fieldId]/route.ts": "gated 2/2",
     "covers/matches/[matchId]/route.ts": "gated 2/2",
     "covers/matches/route.ts": "gated 1/1",

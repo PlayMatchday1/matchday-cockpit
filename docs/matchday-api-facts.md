@@ -10284,3 +10284,20 @@ on production was 400 "Invalid request (check your POST parameters)" (first stag
 nothing uploaded, dispute unchanged on read-back). `src/lib/disputeStage.ts` `uploadEvidenceFile` posts real multipart
 (`FormData` + `Blob`) to `https://files.stripe.com/v1/files` with the key in the Authorization header only. Any other
 `files.create` call in this repo has the same bug.
+
+## Field cover focus point, coverFocusY (local 1.93 backend only, 2026-12-16)
+
+Source: `~/Code/backend-193` commits 260e71e6 (column and reads) and f47b9a9f (write), read only. NOT on production.
+
+- **Write:** `PUT /admin/fields/:id { coverFocusY }`, the existing field update (`update-field.dto.ts`): a number 0 to 1
+  or null (null = centered); left out = unchanged. A Prisma partial update (`fields.repository.ts` `update`), so a
+  one-key body changes one column. A number on a field with no Default cover: 400 `FIELD_COVER_FOCUS_NO_COVER`
+  (`fields.service.ts` update). Guard `CityManagerOrAdminAuthGuard`.
+- **Reads:** on every field of `GET /admin/fields` (`FieldForResponseDto.coverFocusY`). NOT on the covers list
+  `GET /admin/fields/:id/covers`. Matches carry `coverFocusY` beside `coverUrl`, null when the match shows an extra cover.
+- **What the app does with it:** frontend-193 `src/v193/home/bandCrop.ts` (8c8f445e): the photo scaled to the 372 x 72
+  THIS WEEK row's width, the window centred on coverFocusY and clamped so there is no gap. Ported unchanged to
+  `src/lib/coverRowCrop.ts`. On a square cover the window cannot go above 0.097 or below 0.903; values past those
+  show the same picture.
+- Local 3093 values read 2026-12-16: NEMP (field 1) 0.5, Crockett (2) 0.5, LBJ High School (3) 0.25; all three
+  Default covers 1080 x 1080 PNG.
