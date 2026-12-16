@@ -42,7 +42,8 @@ export const TEXT_FIELDS = [
   { key: "uncategorized_text", label: "Other information" },
 ] as const;
 export type TextField = (typeof TEXT_FIELDS)[number]["key"];
-export const textFieldLabel = (k: string) => TEXT_FIELDS.find((f) => f.key === k)?.label ?? k;
+const OTHER_TEXT: Record<string, string> = { billing_address: "Billing address", duplicate_charge_explanation: "Duplicate charge explanation", refund_policy_disclosure: "Refund policy disclosure" };
+export const textFieldLabel = (k: string) => TEXT_FIELDS.find((f) => f.key === k)?.label ?? OTHER_TEXT[k] ?? k.replace(/_/g, " ");
 
 export const STRIPE_LIMITS = {
   /** 4.5 MB, read as 4,500,000 bytes: the smaller reading of "4.5MB", so we never sit between the two. */
@@ -175,6 +176,8 @@ export function lockOf(d: { status: string; dueBy: string | null; pastDue: boole
   return { locked: false };
 }
 
+const FILL_ONLY_IF_EMPTY = new Set(["customer_name", "customer_email_address", "customer_purchase_ip"]);
+
 /** What Stripe holds now, per evidence field: a text value, or a file id. */
 export type StripeEvidenceNow = Record<string, string | null>;
 export type DiffRow = { field: string; label: string; kind: "text" | "file"; action: "add" | "replace" | "same"; nowChars?: number; newChars?: number; nowFile?: string | null; newPages?: number };
@@ -191,6 +194,9 @@ export function diffEvidence(now: StripeEvidenceNow, text: Record<string, string
     const next = text[f.key];
     if (!next) continue;
     const cur = now[f.key] ?? null;
+    // Stripe pre-fills these from the charge (the cardholder's name, the receipt email, the purchase IP). Its
+    // value is the better evidence, so ours fills the field only when Stripe holds nothing.
+    if (FILL_ONLY_IF_EMPTY.has(f.key) && cur) continue;
     rows.push({ field: f.key, label: f.label, kind: "text", action: cur === null || cur === "" ? "add" : cur === next ? "same" : "replace", nowChars: cur?.length ?? 0, newChars: next.length });
   }
   for (const f of files) {
