@@ -546,38 +546,42 @@ const CH_LABEL: Record<CancelRequest["channel"], string> = { app: "in the app", 
 export function claimRebuttal(row: DisputeRow, ev: DisputeEvidence): string[] {
   const cl = ev.claim;
   if (!cl) return [];
-  const out: string[] = [];
+  // Built into slots, then joined in date order (Ryan, 2026-12-16): the claim; that we hold no cancel by then
+  // (and the app records every cancel); renewals they paid after it; what they booked and played after it; their
+  // first cancel request; what they played after the charge and that request.
+  const slot: Record<"claim" | "noneBefore" | "renewal" | "booked" | "played" | "reqs" | "after", string[]> =
+    { claim: [], noneBefore: [], renewal: [], booked: [], played: [], reqs: [], after: [] };
   const [cy, cm, cd] = cl.date.split("-").map(Number);
   const claimEnd = Date.UTC(cy, cm - 1, cd + 1, 6); // end of the claimed day, Central
   const charged = row.chargedAt ? new Date(row.chargedAt).getTime() : null;
   const chargeDay = row.chargedAt ? centralDate(row.chargedAt) : null;
   const chargeWhat = `the ${money(row.amountCents)} ${ev.billingReason === "subscription_create" ? "first membership charge" : "monthly renewal"}`;
-  out.push(`The cardholder says they cancelled on ${ymdLabel(cl.date)} (${(CLAIM_CHANNELS[cl.channel] ?? cl.channel).toLowerCase()}).`);
+  slot.claim.push(`The cardholder says they cancelled on ${ymdLabel(cl.date)} (${(CLAIM_CHANNELS[cl.channel] ?? cl.channel).toLowerCase()}).`);
 
   // 1. Every cancel request we hold, on any channel, against the claimed date and the charge.
   const reqs = ev.cancelRequests;
-  if (reqs == null) out.push("Our cancel requests could not be read.");
+  if (reqs == null) slot.reqs.push("Our cancel requests could not be read.");
   else {
     const byClaim = reqs.filter((r) => new Date(r.at).getTime() < claimEnd);
     const line = (r: CancelRequest) => {
       const days = charged != null && new Date(r.at).getTime() < charged ? calendarDaysBetween(r.at, row.chargedAt!) : null;
       return `${centralDateTime(r.at)} ${CH_LABEL[r.channel]} (${r.what})${days != null ? `, ${days} ${days === 1 ? "day" : "days"} before we charged ${chargeWhat} on ${chargeDay}` : ""}`;
     };
-    if (!reqs.length) out.push(`We hold no cancel request from them on any channel we keep (in-app cancel, WhatsApp, text), before or after the charge${chargeDay ? ` on ${chargeDay}` : ""}.`);
-    else out.push(`${reqs.length === 1 ? "The only cancel request" : "The cancel requests"} we hold from them on any channel we keep (in-app cancel, WhatsApp, text): ${reqs.map(line).join("; ")}.`);
-    if (reqs.length && !byClaim.length) out.push(`We hold no cancel request from them on or before ${ymdLabel(cl.date)}.`);
+    if (!reqs.length) slot.noneBefore.push(`We hold no cancel request from them on any channel we keep (in-app cancel, WhatsApp, text), before or after the charge${chargeDay ? ` on ${chargeDay}` : ""}.`);
+    else slot.reqs.push(`${reqs.length === 1 ? "The only cancel request" : "The cancel requests"} we hold from them on any channel we keep (in-app cancel, WhatsApp, text): ${reqs.map(line).join("; ")}.`);
+    if (reqs.length && !byClaim.length) slot.noneBefore.push(`We hold no cancel request from them on or before ${ymdLabel(cl.date)}.`);
   }
   // Renewals after the claimed date that they paid and kept: only charges Stripe shows succeeded, undisputed and
   // not refunded (Ryan, 2026-12-16); anything else is left out rather than worded around.
   for (const c of ev.renewalsAfterClaim ?? []) {
     if (c.succeeded && !c.disputed && c.refundedCents === 0)
-      out.push(`On ${centralDate(c.at)}, after the date they say they cancelled, we charged the monthly renewal of ${money(c.cents)}. They paid it and did not dispute it.`);
+      slot.renewal.push(`On ${centralDate(c.at)}, after the date they say they cancelled, we charged the monthly renewal of ${money(c.cents)}. They paid it and did not dispute it.`);
   }
   const firstApp = (reqs ?? []).find((r) => r.channel === "app");
-  if (cl.channel === "app") out.push(firstApp
+  if (cl.channel === "app") slot.noneBefore.push(firstApp
     ? `Their bank claim says they cancelled in the MatchDay app. The app records every cancel; the first one from this member is ${centralDate(firstApp.at)}.`
     : "Their bank claim says they cancelled in the MatchDay app. The app records every cancel, and it holds none from this member.");
-  else if (cl.channel === "email") out.push("We do not hold email from players, so an emailed request cannot be checked here.");
+  else if (cl.channel === "email") slot.noneBefore.push("We do not hold email from players, so an emailed request cannot be checked here.");
 
   // 2. What they did after the claimed date: check-ins before the charge, then plainly after it.
   const a = ev.afterClaim;
@@ -590,10 +594,10 @@ export function claimRebuttal(row: DisputeRow, ev: DisputeEvidence): string[] {
     const firstReqMs = firstReq ? new Date(firstReq.at).getTime() : null;
     const afterBoth = charged != null && firstReqMs != null && firstReqMs < charged;
     const after = charged == null ? [] : played.filter((m) => new Date(m.startUtc).getTime() >= charged);
-    out.push(before.length
+    slot.played.push(before.length
       ? `After ${ymdLabel(cl.date)}, the date they say they cancelled, they kept playing: they checked in at ${before.length} ${before.length === 1 ? "match" : "matches"} before the charge: ${before.map(fmt).join("; ")}.`
       : `They checked in at no matches between ${ymdLabel(cl.date)} and the charge.`);
-    if (charged != null) out.push(after.length
+    if (charged != null) slot.after.push(after.length
       ? afterBoth
         ? `They kept using the membership after both the ${chargeDay} charge and their own ${centralDate(firstReq!.at)} cancel request: they checked in at ${after.length} ${after.length === 1 ? "match" : "matches"}: ${after.map(fmt).join("; ")}.`
         : `They kept using the membership after we charged ${chargeWhat} on ${chargeDay}: they checked in at ${after.length} ${after.length === 1 ? "match" : "matches"} after it: ${after.map(fmt).join("; ")}.`
@@ -608,10 +612,10 @@ export function claimRebuttal(row: DisputeRow, ev: DisputeEvidence): string[] {
       }
       const label = (k: string) => { const [mo, y] = k.split("/").map(Number); return new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(y, mo - 1, 15))); };
       const parts = [...months.entries()].sort(([a], [b]) => { const [am, ay] = a.split("/").map(Number), [bm, by] = b.split("/").map(Number); return ay - by || am - bm; }).map(([k, n]) => `${n} in ${label(k)}`);
-      out.push(`They booked ${a.matches.length} ${a.matches.length === 1 ? "match" : "matches"} that started after ${ymdLabel(cl.date)}: ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0]} (not counting matches they left, matches that were cancelled or checkouts they did not finish). Times are match start times; MatchDay records the attendance mark, not a check-in time.`);
+      slot.booked.push(`They booked ${a.matches.length} ${a.matches.length === 1 ? "match" : "matches"} that started after ${ymdLabel(cl.date)}: ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0]} (not counting matches they left, matches that were cancelled or checkouts they did not finish). Times are match start times; MatchDay records the attendance mark, not a check-in time.`);
     }
   }
-  return out;
+  return [...slot.claim, ...slot.noneBefore, ...slot.renewal, ...slot.booked, ...slot.played, ...slot.reqs, ...slot.after];
 }
 
 function chatLine(chats: ChatSummary[] | null): string | null {
