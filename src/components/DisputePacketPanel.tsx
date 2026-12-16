@@ -8,9 +8,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { authFetch, postJson, uploadSigned, openBlob } from "@/lib/disputesClient";
 import {
-  FILE_FIELDS, fileFieldLabel, textFieldLabel, checkUpload, mb, STRIPE_LIMITS, UPLOAD_ACCEPT,
+  FILE_FIELDS, fileFieldLabel, textFieldLabel, checkUpload, mb, STRIPE_LIMITS, UPLOAD_ACCEPT, deadlineLabel,
   type PacketItem, type DiffRow, type PacketTotals, type FileField,
 } from "@/lib/disputePacketModel";
+import { centralDay } from "@/lib/disputesModel";
 
 const C = { ink: "#0f2a22", muted: "#6b7d74", line: "#e3e9e5", dark: "#0f3d2e", green: "#1f7a4d", red: "#b42318", amber: "#9a6b00" };
 const STATE: Record<string, string> = { landed: "LANDED", failed: "FAILED", notapplied: "NOT APPLIED", unknown: "UNKNOWN" };
@@ -25,7 +26,10 @@ type Plan = {
   stripe: { status: string; dueBy: string | null; submissionCount: number; hasEvidence: boolean; fields: string[] } | null;
   stripeErr: string | null; diff: { rows: DiffRow[]; kept: string[] } | null;
   lock: { locked: false } | { locked: true; why: string };
+  verdict?: { label: string; tone: string; action: "fight" | "accept" | "consider"; advice: string };
+  staged?: { at: string; by: string | null; fields: string[]; replaced: string[] } | null; stagedErr?: string | null;
 };
+type WithdrawRes = { outcome: string; logged: boolean; error?: string; cleared: string[]; readback: Readback | null; files: Held[] };
 type Held = { field: string; fileId: string; filename: string | null; sizeBytes: number | null; type: string | null; error?: string };
 type Readback = { status: string; submissionCount: number; hasEvidence: boolean; evidence: Record<string, string | null> };
 type StageRes = { outcome: string; logged: boolean; error?: string; sent: string[]; fileCount: number; readback: Readback | null; files: Held[] };
@@ -41,6 +45,9 @@ export default function DisputePacketPanel({ disputeId }: { disputeId: string })
   const [pending, setPending] = useState<Pending[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [notFight, setNotFight] = useState(false);
+  const [withdrawing, setWithdrawing] = useState<"no" | "ask" | "busy">("no");
+  const [wd, setWd] = useState<WithdrawRes | null>(null);
   const [staging, setStaging] = useState(false);
   const [stage, setStage] = useState<StageRes | null>(null);
   const [held, setHeld] = useState<{ readback: Readback; files: Held[] } | null>(null);
@@ -59,9 +66,11 @@ export default function DisputePacketPanel({ disputeId }: { disputeId: string })
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setLoading(false); }
   }, [disputeId]);
-  useEffect(() => { setPlan(null); setToggles({}); setPending([]); setStage(null); setHeld(null); setConfirming(false); setMsg(null); void load({}); }, [disputeId, load]);
+  useEffect(() => { setPlan(null); setToggles({}); setPending([]); setStage(null); setHeld(null); setConfirming(false); setNotFight(false); setWithdrawing("no"); setWd(null); setMsg(null); void load({}); }, [disputeId, load]);
 
   const locked = !plan || plan.lock.locked;
+  const isStaged = !!plan?.staged && (plan.stripe?.fields.length ?? 0) > 0 && plan.stripe?.status !== undefined && plan.stripe.submissionCount === 0;
+  const notFightGate = !!plan?.verdict && plan.verdict.action !== "fight";
   const canUpload = !!plan && plan.uploadsEnabled && !plan.lock.locked;
 
   const addFiles = useCallback((files: File[]) => {
@@ -118,12 +127,22 @@ export default function DisputePacketPanel({ disputeId }: { disputeId: string })
     if (!plan) return;
     setStaging(true); setMsg(null);
     try {
-      const r = await postJson<StageRes>(`/api/admin/disputes/${encodeURIComponent(disputeId)}/stage`, { hash: plan.hash, toggles });
+      const r = await postJson<StageRes>(`/api/admin/disputes/${encodeURIComponent(disputeId)}/stage`, { hash: plan.hash, toggles, notFightConfirmed: notFight });
       setStage({ ...(r.j as StageRes), outcome: (r.j as StageRes).outcome ?? "failed" });
-      setConfirming(false);
+      setConfirming(false); setNotFight(false);
       if (r.j.readback) setHeld({ readback: r.j.readback, files: r.j.files ?? [] });
     } catch (e) { setStage({ outcome: "unknown", logged: false, error: `No answer from the server (${e instanceof Error ? e.message : "error"}). Read what Stripe holds before trying again.`, sent: [], fileCount: 0, readback: null, files: [] }); }
     finally { setStaging(false); await load(toggles); }
+  };
+  const runWithdraw = async () => {
+    setWithdrawing("busy"); setWd(null);
+    try {
+      const r = await postJson<WithdrawRes>(`/api/admin/disputes/${encodeURIComponent(disputeId)}/withdraw`, {});
+      const j = r.j as WithdrawRes;
+      setWd({ ...j, outcome: j.outcome ?? "failed", cleared: j.cleared ?? [] });
+      if (j.readback) setHeld({ readback: j.readback, files: j.files ?? [] });
+    } catch (e) { setWd({ outcome: "unknown", logged: false, error: `No answer from the server (${e instanceof Error ? e.message : "error"}). Read what Stripe holds before trying again.`, cleared: [], readback: null, files: [] }); }
+    finally { setWithdrawing("no"); setStage(null); await load(toggles); }
   };
   const readHeld = async () => {
     const r = await authFetch(`/api/admin/disputes/${encodeURIComponent(disputeId)}/stripe`);
@@ -275,15 +294,53 @@ export default function DisputePacketPanel({ disputeId }: { disputeId: string })
             : plan.stripe ? <>Stripe holds {plan.stripe.fields.length} evidence {plan.stripe.fields.length === 1 ? "field" : "fields"} now{plan.stripe.submissionCount ? `, submitted ${plan.stripe.submissionCount}×` : ", nothing submitted"}. <button className="underline" onClick={() => void readHeld()}>Read what Stripe holds</button></> : null}
         </div>
         {plan.lock.locked && <div className="mt-[6px] text-[12.5px] font-semibold" style={{ color: C.amber }}>{plan.lock.why}</div>}
-        {!plan.lock.locked && !confirming && (
+        {isStaged && plan.staged && plan.stripe?.dueBy && (
+          <div className="mt-[8px] rounded-[9px] px-[10px] py-[8px] text-[12.5px]" style={{ background: "#eef7f1", color: C.green }}>
+            <span className="font-semibold">Staged. Stripe will send this at the deadline ({deadlineLabel(plan.stripe.dueBy)}) if nobody submits it first.</span>
+            <span style={{ color: C.muted }}> Staged {centralDay(plan.staged.at)}{plan.staged.by ? ` by ${plan.staged.by.split(" ")[0]}` : ""}.</span>
+            {!plan.lock.locked && withdrawing === "no" && <> <button className="underline" style={{ color: C.ink }} onClick={() => { setWithdrawing("ask"); setWd(null); }}>Withdraw draft</button></>}
+          </div>
+        )}
+        {withdrawing !== "no" && plan.staged && (
+          <div className="mt-[8px] text-[12.5px]">
+            <div className="font-semibold">Withdraw clears these fields in Stripe, so nothing of ours goes out at the deadline:</div>
+            <ul className="mt-[4px] flex flex-col gap-[2px]">
+              {plan.staged.fields.filter((f) => plan.stripe?.fields.includes(f)).map((f) => (
+                <li key={f}>Clear · {FILE_KEYS.has(f) ? fileFieldLabel(f) : textFieldLabel(f)}{plan.staged!.replaced.includes(f) ? " (Stripe had filled this itself before; that text is cleared too and cannot be put back)" : ""}</li>
+              ))}
+            </ul>
+            <div className="mt-[4px]" style={{ color: C.muted }}>One write, no retries, read back after. Stripe&apos;s docs do not say what it sends at the deadline once the draft is cleared.</div>
+            <div className="mt-[8px] flex gap-[8px]">
+              <button disabled={withdrawing === "busy"} onClick={() => void runWithdraw()} className="flex-1 rounded-[9px] px-[12px] py-[8px] font-semibold text-white disabled:opacity-45" style={{ background: C.red }}>{withdrawing === "busy" ? "Withdrawing…" : "Withdraw draft now"}</button>
+              <button disabled={withdrawing === "busy"} onClick={() => setWithdrawing("no")} className="rounded-[9px] border bg-white px-[12px] py-[8px] font-semibold" style={{ borderColor: C.line }}>Cancel</button>
+            </div>
+          </div>
+        )}
+        {wd && (
+          <div className="mt-[8px] text-[12.5px]" style={{ color: wd.outcome === "landed" ? C.green : C.red }}>
+            <span className="font-semibold">{STATE[wd.outcome] ?? wd.outcome}</span>
+            {wd.outcome === "landed" ? `: Stripe now holds none of the ${wd.cleared.length} fields we had staged.` : wd.error ? `: ${wd.error}` : ""}
+            {wd.logged === false && wd.cleared.length > 0 && <div>The withdrawal was NOT recorded in the change log.</div>}
+          </div>
+        )}
+        {!plan.lock.locked && !confirming && withdrawing === "no" && (
+          notFightGate && !notFight ? (
+            <div className="mt-[8px] rounded-[9px] border px-[10px] py-[8px] text-[12.5px]" style={{ borderColor: "#f0d9a8", background: "#fdf8ec" }}>
+              <div className="font-semibold">Staging is for disputes we fight. This one is {plan.verdict!.label} ({plan.verdict!.advice}).</div>
+              <div style={{ color: C.muted }}>A staged packet is sent by Stripe at the deadline if nobody submits it first, so staging here means responding with it.</div>
+              <button disabled={over || staging || !plan.diff} onClick={() => { setNotFight(true); setConfirming(true); }} className="mt-[6px] rounded-[8px] border bg-white px-[10px] py-[5px] font-semibold disabled:opacity-45" style={{ borderColor: C.line }}>Stage anyway</button>
+            </div>
+          ) : (
           <button disabled={over || staging || !plan.diff} onClick={() => setConfirming(true)}
             className="mt-[8px] w-full rounded-[9px] px-[12px] py-[9px] text-[13.5px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45" style={{ background: C.dark }}>
-            Stage in Stripe
+            {isStaged ? "Stage again (replaces the draft)" : "Stage in Stripe"}
           </button>
+          )
         )}
         {confirming && plan.diff && (
           <div className="mt-[8px] text-[12.5px]">
-            <div className="font-semibold">This will save a draft on the dispute. It will not submit it.</div>
+            {notFight && <div className="mb-[4px] font-semibold" style={{ color: C.red }}>Second confirm: you are staging a dispute whose verdict is {plan.verdict?.label}. The change log records that.</div>}
+            <div className="font-semibold">This saves a draft on the dispute. Stripe will send it at the deadline{plan.stripe?.dueBy ? ` (${deadlineLabel(plan.stripe.dueBy)})` : ""} if nobody submits it first.</div>
             <ul className="mt-[4px] flex flex-col gap-[2px]">
               {plan.diff.rows.map((r) => (
                 <li key={r.field} style={{ color: r.action === "same" ? C.muted : C.ink }}>
@@ -296,18 +353,19 @@ export default function DisputePacketPanel({ disputeId }: { disputeId: string })
             <div className="mt-[4px]" style={{ color: C.muted }}>{changed.length} {changed.length === 1 ? "field" : "fields"} sent, {plan.files.length} {plan.files.length === 1 ? "file" : "files"} uploaded. One write, no retries.</div>
             <div className="mt-[8px] flex gap-[8px]">
               <button disabled={staging || !changed.length} onClick={() => void runStage()} className="flex-1 rounded-[9px] px-[12px] py-[8px] font-semibold text-white disabled:opacity-45" style={{ background: C.dark }}>{staging ? "Staging…" : "Stage draft now"}</button>
-              <button disabled={staging} onClick={() => setConfirming(false)} className="rounded-[9px] border bg-white px-[12px] py-[8px] font-semibold" style={{ borderColor: C.line }}>Cancel</button>
+              <button disabled={staging} onClick={() => { setConfirming(false); setNotFight(false); }} className="rounded-[9px] border bg-white px-[12px] py-[8px] font-semibold" style={{ borderColor: C.line }}>Cancel</button>
             </div>
           </div>
         )}
         {stage && (
           <div className="mt-[8px] text-[12.5px]" style={{ color: stage.outcome === "landed" ? C.green : C.red }}>
             <span className="font-semibold">{STATE[stage.outcome] ?? stage.outcome}</span>
-            {stage.outcome === "landed" ? `: Stripe holds the draft (${stage.sent.length} fields, ${stage.fileCount} files). Review it and click Submit in Stripe.` : stage.error ? `: ${stage.error}` : ""}
+            {stage.outcome === "landed" ? `: Stripe holds the draft (${stage.sent.length} fields, ${stage.fileCount} files). Stripe sends it at the deadline unless someone submits it first.` : stage.error ? `: ${stage.error}` : ""}
             {stage.logged === false && stage.sent.length > 0 && <div>The staging was NOT recorded in the change log.</div>}
           </div>
         )}
-        <div className="mt-[6px] text-[11.5px]" style={{ color: C.muted }}>A staged draft is not a response. Someone must click Submit in Stripe before the due date; Stripe&apos;s docs do not say a draft is sent on its own.</div>
+        <div className="mt-[6px] text-[11.5px]" style={{ color: C.muted }}>The Clubhouse never submits. With Stripe&apos;s default setting (prefer manual) a staged draft is sent at the deadline; submit it in Stripe sooner if it is ready.</div>
+        {plan.stagedErr && <div className="mt-[4px] text-[11.5px]" style={{ color: C.red }}>Could not read whether this dispute is staged: {plan.stagedErr}</div>}
         <div className="mt-[8px] flex gap-[8px]">
           <button disabled={downloading} onClick={() => void download()} className="flex-1 rounded-[9px] border bg-white px-[12px] py-[8px] text-[13px] font-semibold disabled:opacity-45" style={{ borderColor: C.line }}>{downloading ? "Building…" : "Download packet (PDF)"}</button>
         </div>

@@ -19,6 +19,7 @@ import Stripe from "stripe";
 import { randomUUID } from "node:crypto";
 import { getStripe } from "@/lib/stripePayments";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
+import { STAGE_SOURCE, WITHDRAW_SOURCE, type Staged } from "@/lib/disputeStaged";
 import { diffEvidence, textFieldLabel, fileFieldLabel, isFileField, lockOf, type StripeEvidenceNow, type DiffRow } from "@/lib/disputePacketModel";
 import type { Packet } from "@/lib/disputePacket";
 
@@ -90,7 +91,7 @@ export type StageResult = {
   files: HeldFile[];
 };
 
-export async function stageInStripe(pk: Packet, actor: { name: string; email: string }): Promise<StageResult> {
+export async function stageInStripe(pk: Packet, actor: { name: string; email: string }, verdict: { label: string; notFightConfirmed: boolean }): Promise<StageResult> {
   const id = pk.detail.row.id;
   if (running.has(id)) return { outcome: "failed", logged: false, error: "A staging for this dispute is already running. Wait for it.", sent: [], fileCount: 0, readback: null, files: [] };
   running.add(id);
@@ -103,15 +104,18 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
     for (const r of rows) if (r.kind === "text" && r.action !== "same") textSend[r.field] = pk.text[r.field];
     const fileFields = pk.files.map((f) => f.field);
     const sentFields = [...Object.keys(textSend), ...fileFields];
+    // Field NAMES only: which fields held something before we wrote. Withdraw clears what we sent, and says
+    // which of those had Stripe's own text first (that text cannot be put back).
+    const replaced = sentFields.filter((f) => !!now.evidence[f]);
     if (!sentFields.length) return { outcome: "failed", logged: false, error: "Nothing to change: Stripe already holds this packet.", sent: [], fileCount: 0, readback: now, files: [] };
 
     const stripe = getStripe();
     const uploaded: Record<string, string> = {};
     let last: StripeDisputeNow | null = null;
     const res = await recordWrite({
-      env: "production", source: "Disputes · stage in Stripe", actorName: actor.name, actorEmail: actor.email, saveId: randomUUID(),
+      env: "production", source: STAGE_SOURCE, actorName: actor.name, actorEmail: actor.email, saveId: randomUUID(),
       matchId: null, matchName: null, method: "POST", path: `stripe:disputes/${id}`,
-      body: { disputeId: id, submit: false, fields: sentFields, fileCount: fileFields.length },
+      body: { disputeId: id, submit: false, fields: sentFields, replaced, fileCount: fileFields.length, verdict: verdict.label, notFightConfirmed: verdict.notFightConfirmed },
       keys: [], label: (k) => k,
       changes: sentFields.map((f) => ({ key: f, field: isFileField(f) ? `File: ${fileFieldLabel(f)}` : textFieldLabel(f),
         before: now.evidence[f] ? (isFileField(f) ? "a file" : "text") : "empty", after: isFileField(f) ? "new file (draft)" : "new text (draft)" })),
@@ -141,6 +145,54 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
     const readback = last as StripeDisputeNow | null;
     const files = readback ? await readHeldFiles(readback.evidence) : [];
     return { outcome: res.outcome, logged: res.logged, error: err, sent: sentFields, fileCount: Object.keys(uploaded).length, readback, files };
+  } finally {
+    running.delete(id);
+  }
+}
+
+export type WithdrawResult = { outcome: StageResult["outcome"]; logged: boolean; error?: string; cleared: string[]; readback: StripeDisputeNow | null; files: HeldFile[] };
+
+/**
+ * "Withdraw draft": clear, in ONE disputes.update (submit false), every evidence field our latest staging sent.
+ * Stripe unsets a field given an empty string. Fields Stripe had filled itself before we replaced them are cleared
+ * too (we never stored their values: they carry the player's name, email, IP and address). Change-logged with the
+ * field names, then read back: LANDED only when every cleared field reads empty.
+ */
+export async function withdrawDraft(id: string, staged: Staged, actor: { name: string; email: string }): Promise<WithdrawResult> {
+  if (running.has(id)) return { outcome: "failed", logged: false, error: "A Stripe write for this dispute is already running. Wait for it.", cleared: [], readback: null, files: [] };
+  running.add(id);
+  try {
+    const now = await readStripeDispute(id, true);
+    const lock = lockOf({ ...now, submissionMethod: null });
+    if (lock.locked) return { outcome: "failed", logged: false, error: lock.why, cleared: [], readback: now, files: [] };
+    const cleared = staged.fields.filter((f) => !!now.evidence[f]);
+    if (!cleared.length) return { outcome: "failed", logged: false, error: "Stripe holds none of the fields we staged. Nothing to withdraw.", cleared: [], readback: now, files: [] };
+    const send: Record<string, string> = Object.fromEntries(cleared.map((f) => [f, ""]));
+    let last: StripeDisputeNow | null = null;
+    const res = await recordWrite({
+      env: "production", source: WITHDRAW_SOURCE, actorName: actor.name, actorEmail: actor.email, saveId: randomUUID(),
+      matchId: null, matchName: null, method: "POST", path: `stripe:disputes/${id}`,
+      body: { disputeId: id, submit: false, cleared, stagedAt: staged.at },
+      keys: [], label: (k) => k,
+      changes: cleared.map((f) => ({ key: f, field: isFileField(f) ? `File: ${fileFieldLabel(f)}` : textFieldLabel(f), before: isFileField(f) ? "a file" : "text", after: "empty" })),
+      applied: () => {
+        if (!last) return "unknown";
+        const ok = cleared.filter((f) => !last!.evidence[f]);
+        return ok.length === cleared.length ? true : ok.length === 0 ? false : "unknown";
+      },
+    }, {
+      readResource: async () => { last = null; last = await readStripeDispute(id, true); return { ...last.evidence }; },
+      write: async () => { try {
+        return await getStripe().disputes.update(id, { evidence: send as Stripe.DisputeUpdateParams.Evidence, submit: false }, { maxNetworkRetries: 0 });
+      } catch (e) {
+        const code = e instanceof Stripe.errors.StripeError ? e.statusCode ?? 0 : 0;
+        if (code >= 400 && code < 500) { const w = new Error(e instanceof Error ? e.message : String(e)); w.name = "WriteFailedError"; throw w; }
+        throw e;
+      } },
+      now: () => new Date().toISOString(),
+    }, supabaseLogStore());
+    const readback = last as StripeDisputeNow | null;
+    return { outcome: res.outcome, logged: res.logged, error: res.error ? `Stripe said: ${res.error.message.slice(0, 300)}` : undefined, cleared, readback, files: readback ? await readHeldFiles(readback.evidence) : [] };
   } finally {
     running.delete(id);
   }

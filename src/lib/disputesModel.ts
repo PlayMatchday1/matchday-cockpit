@@ -55,6 +55,8 @@ export type DisputeRow = {
   submissionCount: number;
   /** Open again after we responded: the bank came back (pre-arbitration or an appeal window). */
   cameBack: boolean;
+  /** When the Clubhouse staged the current draft (latest landed stage, not withdrawn), set by the list route. */
+  stagedAt?: string | null;
 };
 
 /** Due in 3 Central days or less (or past due), still needing a response. */

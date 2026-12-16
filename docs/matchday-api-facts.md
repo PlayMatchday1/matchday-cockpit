@@ -9684,9 +9684,15 @@ guard is `scripts/mdapi-gate-guard-test.ts`. What was learned on the way, each w
   appeal evidence goes in `evidence.appeal.card` (docs.stripe.com/disputes/arbitration). Whether a non-appeal
   pre-arbitration reopens the dispute as `needs_response`: not stated. The Clubhouse treats `appeal_*` as open and
   `needs_response` with `submission_count > 0` as "came back", and refuses to stage on `appeal_needs_response`.
-- **Email:** the Clubhouse has no transactional email provider (2026-12-16). The 3-day alert sends through Resend's HTTP
-  API only when `RESEND_API_KEY` and `DISPUTE_ALERT_FROM` are set; until then `dispute_alerts` records
-  `not_sent_no_provider`.
+- **Email:** the Clubhouse sends through SendGrid, the account the backend uses for staff alerts (backend
+  `apps/api/src/config/sendgrid.config.ts`: `SENDGRID_API_KEY`, `SENDGRID_EMAIL_FROM`, `SENDGRID_NAME_FROM`, default name
+  `Matchday`). Ryan, 2026-12-16: same sender, no-reply@playmatchday.com. Without `SENDGRID_API_KEY` in Vercel,
+  `dispute_alerts` records `not_sent_no_provider`.
+- **Staged evidence goes out at the deadline** on `prefer_manual` per Stripe's set-up page (every open dispute read
+  `prefer_manual` on 2026-12-16). Ryan's rule (2026-12-16): fine for disputes we fight, so staging is for verdict Fight;
+  anything else needs a second confirm, logged as `notFightConfirmed`. "Withdraw draft" clears the fields our latest
+  staging sent by passing empty strings (submit false); whether Stripe then still sends anything at the deadline is
+  UNKNOWN.
 - **Chat cancel requests are found by words** (`cancel`, `unsubscribe`, `stop/end my membership/subscription`) in the
   player's own WhatsApp and SMS messages (`src/lib/disputesServer.ts` `readCancelMessages`). A match is a mention, not a
   confirmed cancel; the page quotes the message so staff can judge it. `crm_threads.channel` holds only `sms` and

@@ -233,3 +233,8 @@ export function winAnsi(s: string): string {
   return s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...")
     .replace(/\r/g, "").replace(/[^\n\x20-\x7e\xa0-\xff]/g, "?");
 }
+
+/** "Dec 19, 5:59 PM": a Stripe deadline (true UTC) in Central time, for the staged line. */
+export function deadlineLabel(iso: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+}

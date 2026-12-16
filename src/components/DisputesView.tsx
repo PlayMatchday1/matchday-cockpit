@@ -192,6 +192,7 @@ export default function DisputesView() {
                   <tr key={r.id} onClick={() => setSelected(r.id)} className="cursor-pointer border-t" style={{ borderColor: C.line, background: on ? "#eef8f1" : undefined, boxShadow: on ? "inset 3px 0 0 #35c77f" : undefined }}>
                     <td className="px-[16px] py-[10px]"><div className="font-semibold" style={{ color: d.color }}>{d.main}</div><div className="text-[12px]" style={{ color: C.muted }}>{d.sub}</div>
                       {r.cameBack && <div className="mt-[2px]"><Pill tone="error">Came back</Pill></div>}
+                      {r.stagedAt && <div className="mt-[2px]"><Pill tone="strong">Staged</Pill></div>}
                       {r.bucket !== "closed" && (r.submissionMethod === "smart_disputes" || r.submissionMethod === "prefer_smart_disputes") && <div className="mt-[2px]"><Pill tone="muted">Stripe auto-submits</Pill></div>}
                     </td>
                     <td className="px-[12px] py-[10px]">
@@ -308,7 +309,7 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
         </div>}
         {(() => { const n = r.bucket !== "closed" ? submissionNote(r.submissionMethod) : null; return n ? <div className="mt-[8px] text-[12px]" style={{ color: n.tone === "warn" ? C.amber : C.muted }}>{n.text}</div> : null; })()}
         {detail?.alert && r.bucket === "needs_response" && <div className="mt-[6px] text-[11.5px]" style={{ color: C.muted }}>
-          3-day email: {detail.alert.rows[0] ? (detail.alert.rows[0].outcome === "sent" ? `sent ${centralDay(detail.alert.rows[0].at)}` : detail.alert.rows[0].outcome === "not_sent_no_provider" ? "due but NOT sent (no email provider is set up)" : "failed") : detail.alert.provider ? "not sent yet" : "off (no email provider is set up)"}
+          3-day email: {detail.alert.rows[0] ? (detail.alert.rows[0].outcome === "sent" ? `sent ${centralDay(detail.alert.rows[0].at)}` : detail.alert.rows[0].outcome === "not_sent_no_provider" ? "due but NOT sent (SENDGRID_API_KEY is not set)" : "failed") : detail.alert.provider ? "not sent yet" : "off until SENDGRID_API_KEY is set"}
         </div>}
         {ev?.backendNote && <div className="mt-[8px] text-[12px]" style={{ color: C.amber }}>{ev.backendNote}</div>}
         {hasPacket && <ClaimBox disputeId={r.id} claim={ev?.claim ?? mf?.claim ?? null} onSaved={onReload} />}

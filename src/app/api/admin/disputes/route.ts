@@ -5,6 +5,7 @@ import { authenticateAdmin } from "@/lib/adminAuth";
 import { listDisputes, DisputesReadError } from "@/lib/disputesServer";
 import { StripeConfigError } from "@/lib/stripePayments";
 import { isUrgent, type DisputeRow } from "@/lib/disputesModel";
+import { stagedState } from "@/lib/disputeStaged";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,6 +19,10 @@ export async function GET(req: Request) {
   const fresh = new URL(req.url).searchParams.get("fresh") === "1";
   try {
     const { rows, readAt } = await listDisputes({ fresh });
+    // The Staged tag: our latest landed write on an open dispute is a staging. A failed read shows no tags.
+    const open = rows.filter((r) => r.bucket === "needs_response");
+    const staged = await stagedState(open.map((r) => r.id)).catch(() => new Map());
+    for (const r of open) { const st = staged.get(r.id); if (st) r.stagedAt = st.at; }
     const since90 = Date.now() - 90 * DAY;
     const byDue = (a: DisputeRow, b: DisputeRow) => (a.dueBy ?? "9").localeCompare(b.dueBy ?? "9") || b.createdAt.localeCompare(a.createdAt);
     const needs = rows.filter((r) => r.bucket === "needs_response").sort(byDue);

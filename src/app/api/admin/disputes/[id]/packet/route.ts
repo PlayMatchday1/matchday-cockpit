@@ -12,6 +12,8 @@ import { packetPdf } from "@/lib/disputePacket";
 import { readStripeDispute, planDiff } from "@/lib/disputeStage";
 import { logDisputeEvent } from "@/lib/disputesServer";
 import { lockOf } from "@/lib/disputePacketModel";
+import { verdictOf, adviceOf } from "@/lib/disputesModel";
+import { stagedState } from "@/lib/disputeStaged";
 import { StripeConfigError } from "@/lib/stripePayments";
 
 export const runtime = "nodejs";
@@ -39,6 +41,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     try { stripeNow = await readStripeDispute(id); diff = planDiff(stripeNow, pk); }
     catch (e) { stripeErr = e instanceof Error ? e.message.slice(0, 200) : "Stripe read failed"; }
     const lock = stripeNow ? lockOf(stripeNow) : { locked: true as const, why: "Stripe could not be read, so staging is off." };
+    const v = verdictOf(pk.detail.row, pk.detail.evidence, pk.detail.matchFee);
+    const advice = adviceOf(pk.detail.row, v);
+    let staged = null, stagedErr: string | null = null;
+    try { staged = (await stagedState([id])).get(id) ?? null; } catch (e) { stagedErr = e instanceof Error ? e.message : "change_log read failed"; }
     return Response.json({
       hash: pk.hash, items: pk.items, itemErrors: pk.itemErrors,
       files: pk.files.map(({ field, items, pages, bytes }) => ({ field, items, pages, bytes })),
@@ -48,6 +54,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       stripe: stripeNow ? { status: stripeNow.status, dueBy: stripeNow.dueBy, submissionCount: stripeNow.submissionCount, hasEvidence: stripeNow.hasEvidence,
         fields: Object.keys(stripeNow.evidence), submissionMethod: stripeNow.submissionMethod } : null,
       stripeErr, diff, lock,
+      verdict: { label: v.label, tone: v.tone, action: advice.action, advice: advice.label }, staged, stagedErr,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (e instanceof StripeConfigError) return Response.json({ error: "Stripe is not configured on this server." }, { status: 503 });
