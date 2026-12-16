@@ -185,6 +185,8 @@ export type DisputeEvidence = {
   cancelRequests?: CancelRequest[] | null;
   /** Bookings (spots held) on matches that started after the claimed cancel date; null = no claim or not read. */
   afterClaim?: { matches: PeriodMatch[]; bookedAfter: number } | null;
+  /** Membership charges (no matchId) after the claimed date and before the disputed charge, read from Stripe. */
+  renewalsAfterClaim?: { at: string; cents: number; succeeded: boolean; disputed: boolean; refundedCents: number }[] | null;
 };
 
 // ── Match-fee disputes ────────────────────────────────────────────────────────────────────────
@@ -565,7 +567,17 @@ export function claimRebuttal(row: DisputeRow, ev: DisputeEvidence): string[] {
     else out.push(`${reqs.length === 1 ? "The only cancel request" : "The cancel requests"} we hold from them on any channel we keep (in-app cancel, WhatsApp, text): ${reqs.map(line).join("; ")}.`);
     if (reqs.length && !byClaim.length) out.push(`We hold no cancel request from them on or before ${ymdLabel(cl.date)}.`);
   }
-  out.push("We do not hold email from players, so an emailed request cannot be checked here.");
+  // Renewals after the claimed date that they paid and kept: only charges Stripe shows succeeded, undisputed and
+  // not refunded (Ryan, 2026-12-16); anything else is left out rather than worded around.
+  for (const c of ev.renewalsAfterClaim ?? []) {
+    if (c.succeeded && !c.disputed && c.refundedCents === 0)
+      out.push(`On ${centralDate(c.at)}, after the date they say they cancelled, we charged the monthly renewal of ${money(c.cents)}. They paid it and did not dispute it.`);
+  }
+  const firstApp = (reqs ?? []).find((r) => r.channel === "app");
+  if (cl.channel === "app") out.push(firstApp
+    ? `Their bank claim says they cancelled in the MatchDay app. The app records every cancel; the first one from this member is ${centralDate(firstApp.at)}.`
+    : "Their bank claim says they cancelled in the MatchDay app. The app records every cancel, and it holds none from this member.");
+  else if (cl.channel === "email") out.push("We do not hold email from players, so an emailed request cannot be checked here.");
 
   // 2. What they did after the claimed date: check-ins before the charge, then plainly after it.
   const a = ev.afterClaim;
@@ -573,14 +585,31 @@ export function claimRebuttal(row: DisputeRow, ev: DisputeEvidence): string[] {
     const played = a.matches.filter((m) => m.checkedIn);
     const fmt = (m: PeriodMatch) => `${matchTime(m.startUtc, m.city)}, ${m.field ?? "field"}${m.city ? `, ${m.city}` : ""} (checked in ${m.status === "LATE" ? "late" : "on time"})`;
     const before = charged == null ? played : played.filter((m) => new Date(m.startUtc).getTime() < charged);
+    // "After" = after the charge AND after their own first cancel request, when that came before the charge.
+    const firstReq = (reqs ?? [])[0];
+    const firstReqMs = firstReq ? new Date(firstReq.at).getTime() : null;
+    const afterBoth = charged != null && firstReqMs != null && firstReqMs < charged;
     const after = charged == null ? [] : played.filter((m) => new Date(m.startUtc).getTime() >= charged);
     out.push(before.length
       ? `After ${ymdLabel(cl.date)}, the date they say they cancelled, they kept playing: they checked in at ${before.length} ${before.length === 1 ? "match" : "matches"} before the charge: ${before.map(fmt).join("; ")}.`
       : `They checked in at no matches between ${ymdLabel(cl.date)} and the charge.`);
     if (charged != null) out.push(after.length
-      ? `They kept using the membership after we charged ${chargeWhat} on ${chargeDay}: they checked in at ${after.length} ${after.length === 1 ? "match" : "matches"} after it: ${after.map(fmt).join("; ")}.`
+      ? afterBoth
+        ? `They kept using the membership after both the ${chargeDay} charge and their own ${centralDate(firstReq!.at)} cancel request: they checked in at ${after.length} ${after.length === 1 ? "match" : "matches"}: ${after.map(fmt).join("; ")}.`
+        : `They kept using the membership after we charged ${chargeWhat} on ${chargeDay}: they checked in at ${after.length} ${after.length === 1 ? "match" : "matches"} after it: ${after.map(fmt).join("; ")}.`
       : `They checked in at no matches after the charge on ${chargeDay}.`);
-    out.push(`In all they held a spot in ${a.matches.length} ${a.matches.length === 1 ? "match" : "matches"} that started after ${ymdLabel(cl.date)} (not counting matches they left or checkouts they did not finish). Times are match start times; MatchDay records the attendance mark, not a check-in time.`);
+    if (a.matches.length) {
+      // Months in the match city's own time; one count per match, however many spots they held on it.
+      const months = new Map<string, number>();
+      for (const m of a.matches) {
+        const zone = zoneOfCity(m.city) ?? TZ;
+        const k = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit" }).format(new Date(m.startUtc));
+        months.set(k, (months.get(k) ?? 0) + 1);
+      }
+      const label = (k: string) => { const [mo, y] = k.split("/").map(Number); return new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(y, mo - 1, 15))); };
+      const parts = [...months.entries()].sort(([a], [b]) => { const [am, ay] = a.split("/").map(Number), [bm, by] = b.split("/").map(Number); return ay - by || am - bm; }).map(([k, n]) => `${n} in ${label(k)}`);
+      out.push(`They booked ${a.matches.length} ${a.matches.length === 1 ? "match" : "matches"} that started after ${ymdLabel(cl.date)}: ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0]} (not counting matches they left, matches that were cancelled or checkouts they did not finish). Times are match start times; MatchDay records the attendance mark, not a check-in time.`);
+    }
   }
   return out;
 }

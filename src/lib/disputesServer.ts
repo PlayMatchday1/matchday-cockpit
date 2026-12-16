@@ -281,13 +281,14 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
     ...msgs,
   ].sort((a, b) => a.at.localeCompare(b.at));
   const afterClaim = claim ? await readAfterClaim(row.member.userId, claim.date) : null;
+  const renewalsAfterClaim = claim ? await readRenewalsAfter(row, claim.date) : null;
   return {
     row,
     evidence: {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
       customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null,
-      refunds, credits, claim, cancelRequests, afterClaim,
+      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim,
     },
     matchFee: null,
   };
@@ -332,6 +333,23 @@ async function readCancelMessages(userId: number): Promise<CancelRequest[] | nul
     const body = String(m.body ?? "").replace(/\s+/g, " ").trim();
     return { at: m.sent_at as string, channel: (c === "whatsapp" ? "whatsapp" : c === "sms" ? "sms" : "chat") as CancelRequest["channel"], what: `wrote "${body.length > 140 ? body.slice(0, 137) + "..." : body}"` };
   });
+}
+
+/** Membership charges (no metadata.matchId) after the claimed day and before the disputed charge: ONE Stripe read,
+ *  charges.list by customer and creation window. Null when it could not be read. */
+async function readRenewalsAfter(row: DisputeRow, ymd: string): Promise<{ at: string; cents: number; succeeded: boolean; disputed: boolean; refundedCents: number }[] | null> {
+  if (!row.customerId || !row.chargedAt) return null;
+  const [y, m, d] = ymd.split("-").map(Number);
+  const gt = Math.floor(Date.UTC(y, m - 1, d + 1, 6) / 1000); // end of the claimed day, Central
+  const lt = Math.floor(new Date(row.chargedAt).getTime() / 1000);
+  if (gt >= lt) return [];
+  try {
+    const list = await getStripe().charges.list({ customer: row.customerId, created: { gt, lt }, limit: 50 }, { maxNetworkRetries: 0 });
+    return list.data.filter((c) => !c.metadata?.matchId && c.id !== row.chargeId).map((c) => ({
+      at: new Date(c.created * 1000).toISOString(), cents: c.amount, succeeded: c.status === "succeeded" && c.paid,
+      disputed: !!c.disputed, refundedCents: c.amount_refunded ?? 0,
+    })).sort((a, b) => a.at.localeCompare(b.at));
+  } catch { return null; }
 }
 
 /** Spots held on matches that started after the claimed date (Central midnight), and bookings made after it. */
@@ -429,7 +447,12 @@ async function readPeriodMatches(userId: number, period: { start: string; end: s
     .eq("user_id", userId).eq("is_cancelled", false).is("deleted_at", null).neq("paid_status", "WAITING").limit(2000);
   if (error) return null;
   const byMatch = new Map<number, { user_status: string | null; is_absent: boolean | null }>();
-  for (const r of mp ?? []) byMatch.set(Number(r.match_api_id), { user_status: (r.user_status as string | null) ?? null, is_absent: (r.is_absent as boolean | null) ?? null });
+  // A player can hold two rows on one match (a second spot); keep the check-in if any row has it.
+  const rank = (st: string | null) => (st === "ON_TIME" || st === "LATE" ? 2 : st === "NO_SHOW" ? 1 : 0);
+  for (const r of mp ?? []) {
+    const k = Number(r.match_api_id), cur = byMatch.get(k), st = (r.user_status as string | null) ?? null;
+    if (!cur || rank(st) > rank(cur.user_status)) byMatch.set(k, { user_status: st, is_absent: (r.is_absent as boolean | null) ?? null });
+  }
   if (!byMatch.size) return [];
   const { data: ms, error: e2 } = await sb.from("mdapi_matches")
     .select("api_id, start_date_utc, field_title, city_name, is_cancelled")
