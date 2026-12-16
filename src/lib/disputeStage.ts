@@ -69,7 +69,7 @@ export async function readHeldFiles(ev: StripeEvidenceNow): Promise<HeldFile[]> 
       const f = await getStripe().files.retrieve(id, {}, { maxNetworkRetries: 0 });
       out.push({ field, fileId: id, filename: f.filename ?? null, sizeBytes: f.size ?? null, type: f.type ?? null });
     } catch (e) {
-      out.push({ field, fileId: id, filename: null, sizeBytes: null, type: null, error: e instanceof Error ? e.message.slice(0, 120) : "unreadable" });
+      out.push({ field, fileId: id, filename: null, sizeBytes: null, type: null, error: e instanceof Error ? noKey(e.message).slice(0, 120) : "unreadable" });
     }
   }
   return out;
@@ -96,6 +96,8 @@ export type StageResult = {
 // Measured 2026-12-16 with a capturing httpClient; the first real staging of papi Ade failed on it, nothing
 // uploaded. So the upload is posted here as real multipart. Fixed host, one try, no retries; the key goes only in
 // the Authorization header and never into an error.
+/** Stripe's errors can name the API key (masked, e.g. rk_live_...abcd). No key text goes in our errors or logs. */
+const noKey = (m: string) => m.replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9._]*/g, "[API key]");
 const FILES_URL = "https://files.stripe.com/v1/files";
 async function uploadEvidenceFile(pdf: Uint8Array, name: string): Promise<string> {
   const key = process.env.STRIPE_SECRET_KEY?.trim();
@@ -106,7 +108,7 @@ async function uploadEvidenceFile(pdf: Uint8Array, name: string): Promise<string
   const r = await fetch(FILES_URL, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Stripe-Version": Stripe.API_VERSION }, body: form, cache: "no-store" });
   const j = (await r.json().catch(() => null)) as { id?: unknown; error?: { message?: unknown } } | null;
   if (r.ok && typeof j?.id === "string" && j.id.startsWith("file_")) return j.id;
-  const msg = `File upload (${name}): ${r.status} ${typeof j?.error?.message === "string" ? j.error.message.slice(0, 200) : "no message"}`;
+  const msg = `File upload (${name}): ${r.status} ${typeof j?.error?.message === "string" ? noKey(j.error.message).slice(0, 300) : "no message"}`;
   const e = new Error(msg);
   // A 4xx is a definite refusal (FAILED); anything else stays NO ANSWER.
   if (r.status >= 400 && r.status < 500) e.name = "WriteFailedError";
@@ -157,12 +159,12 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
       } catch (e) {
         // A 4xx from Stripe is a definite refusal: FAILED. Anything else (network, 5xx) stays NO ANSWER.
         const code = e instanceof Stripe.errors.StripeError ? e.statusCode ?? 0 : 0;
-        if (code >= 400 && code < 500) { const w = new Error(e instanceof Error ? e.message : String(e)); w.name = "WriteFailedError"; throw w; }
+        if (code >= 400 && code < 500) { const w = new Error(noKey(e instanceof Error ? e.message : String(e))); w.name = "WriteFailedError"; throw w; }
         throw e;
       } },
       now: () => new Date().toISOString(),
     }, supabaseLogStore());
-    const err = res.error ? `Stripe said: ${res.error.message.slice(0, 300)}` : undefined;
+    const err = res.error ? `Stripe said: ${noKey(res.error.message).slice(0, 300)}` : undefined;
     const readback = last as StripeDisputeNow | null;
     const files = readback ? await readHeldFiles(readback.evidence) : [];
     return { outcome: res.outcome, logged: res.logged, error: err, sent: sentFields, fileCount: Object.keys(uploaded).length, readback, files };
@@ -207,13 +209,13 @@ export async function withdrawDraft(id: string, staged: Staged, actor: { name: s
         return await getStripe().disputes.update(id, { evidence: send as Stripe.DisputeUpdateParams.Evidence, submit: false }, { maxNetworkRetries: 0 });
       } catch (e) {
         const code = e instanceof Stripe.errors.StripeError ? e.statusCode ?? 0 : 0;
-        if (code >= 400 && code < 500) { const w = new Error(e instanceof Error ? e.message : String(e)); w.name = "WriteFailedError"; throw w; }
+        if (code >= 400 && code < 500) { const w = new Error(noKey(e instanceof Error ? e.message : String(e))); w.name = "WriteFailedError"; throw w; }
         throw e;
       } },
       now: () => new Date().toISOString(),
     }, supabaseLogStore());
     const readback = last as StripeDisputeNow | null;
-    return { outcome: res.outcome, logged: res.logged, error: res.error ? `Stripe said: ${res.error.message.slice(0, 300)}` : undefined, cleared, readback, files: readback ? await readHeldFiles(readback.evidence) : [] };
+    return { outcome: res.outcome, logged: res.logged, error: res.error ? `Stripe said: ${noKey(res.error.message).slice(0, 300)}` : undefined, cleared, readback, files: readback ? await readHeldFiles(readback.evidence) : [] };
   } finally {
     running.delete(id);
   }
