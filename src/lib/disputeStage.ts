@@ -91,6 +91,28 @@ export type StageResult = {
   files: HeldFile[];
 };
 
+// stripe-node 22.1.0 does not multipart-encode files.create: it labels the body multipart/form-data but sends
+// it form-encoded (file[data][0]=37&...), and Stripe answers "Invalid request (check your POST parameters)".
+// Measured 2026-12-16 with a capturing httpClient; the first real staging of papi Ade failed on it, nothing
+// uploaded. So the upload is posted here as real multipart. Fixed host, one try, no retries; the key goes only in
+// the Authorization header and never into an error.
+const FILES_URL = "https://files.stripe.com/v1/files";
+async function uploadEvidenceFile(pdf: Uint8Array, name: string): Promise<string> {
+  const key = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!key) throw new Error("STRIPE_SECRET_KEY is not set");
+  const form = new FormData();
+  form.append("purpose", "dispute_evidence");
+  form.append("file", new Blob([Buffer.from(pdf)], { type: "application/pdf" }), name);
+  const r = await fetch(FILES_URL, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Stripe-Version": Stripe.API_VERSION }, body: form, cache: "no-store" });
+  const j = (await r.json().catch(() => null)) as { id?: unknown; error?: { message?: unknown } } | null;
+  if (r.ok && typeof j?.id === "string" && j.id.startsWith("file_")) return j.id;
+  const msg = `File upload (${name}): ${r.status} ${typeof j?.error?.message === "string" ? j.error.message.slice(0, 200) : "no message"}`;
+  const e = new Error(msg);
+  // A 4xx is a definite refusal (FAILED); anything else stays NO ANSWER.
+  if (r.status >= 400 && r.status < 500) e.name = "WriteFailedError";
+  throw e;
+}
+
 export async function stageInStripe(pk: Packet, actor: { name: string; email: string }, verdict: { label: string; notFightConfirmed: boolean }): Promise<StageResult> {
   const id = pk.detail.row.id;
   if (running.has(id)) return { outcome: "failed", logged: false, error: "A staging for this dispute is already running. Wait for it.", sent: [], fileCount: 0, readback: null, files: [] };
@@ -129,8 +151,7 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
       readResource: async () => { last = null; last = await readStripeDispute(id, true); return { ...last.evidence }; },
       write: async () => { try {
         for (const f of pk.files) {
-          const file = await stripe.files.create({ purpose: "dispute_evidence", file: { data: Buffer.from(f.pdf), name: `${f.field}.pdf`, type: "application/pdf" } }, { maxNetworkRetries: 0 });
-          uploaded[f.field] = file.id;
+          uploaded[f.field] = await uploadEvidenceFile(f.pdf, `${f.field}.pdf`);
         }
         return await stripe.disputes.update(id, { evidence: { ...textSend, ...uploaded } as Stripe.DisputeUpdateParams.Evidence, submit: false }, { maxNetworkRetries: 0 });
       } catch (e) {

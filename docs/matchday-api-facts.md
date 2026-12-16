@@ -10275,3 +10275,12 @@ no longer rendered.
 
 **THE CRON'S OFF SWITCH.** It skips a match whose rung for the current window is 0
 (`fake_spot_left_Nh > 0` in each window's query): 0 means "leave this match alone", not "0 spots".
+
+### Stripe file uploads: stripe-node 22.1.0 cannot do them (measured 2026-12-16)
+`stripe.files.create({ purpose, file: { data, name, type } })` on stripe 22.1.0 sends `Content-Type: multipart/form-data`
+but a form-encoded body (`file[data][0]=37&file[data][1]=80&...`): nothing in 22.1.0 attaches
+`multipartRequestDataProcessor` to the Files resource. Captured with a custom `httpClient` and a fake key. Stripe's answer
+on production was 400 "Invalid request (check your POST parameters)" (first staging of du_1UibFZD8rM0p4Ya4kSej8Hb2,
+nothing uploaded, dispute unchanged on read-back). `src/lib/disputeStage.ts` `uploadEvidenceFile` posts real multipart
+(`FormData` + `Blob`) to `https://files.stripe.com/v1/files` with the key in the Authorization header only. Any other
+`files.create` call in this repo has the same bug.
