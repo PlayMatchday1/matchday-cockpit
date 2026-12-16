@@ -9630,6 +9630,38 @@ guard is `scripts/mdapi-gate-guard-test.ts`. What was learned on the way, each w
   `endpoint` `stripe:disputes/{id}`, `outcome` `landed`, body `{disputeId, action}` only (no IP, no evidence).
   `method` is free text in 0113; only `outcome` is CHECKed.
 
+## Dispute evidence packet and Stage in Stripe (2026-12-16)
+
+- **Stripe's evidence limits, read 2026-12-16** (quoted; the source is the page named):
+  - "Only PDF, JPEG, or PNG file types are accepted" (docs.stripe.com/disputes/best-practices).
+  - "The combined file size can't be more than 4.5MB" (same page). /disputes/responding says "Keep the combined file
+    size within 4.5 MB." No per-file limit is stated. The page uses 4,500,000 bytes, the smaller reading.
+  - "The combined page count must be less than 50 pages. Some acquirers might have lower page limits." (best-practices).
+    "For Mastercard disputes, keep the combined evidence length within 19 pages." (/disputes/responding). Over the
+    limit, the API answers 400 `dispute_evidence_page_limit_exceeded`, "whether `submit` is `true` or `false`".
+  - "you can only submit one piece of evidence per type" (best-practices); "If you have multiple files for one type,
+    combine them into a single multipage file." (/disputes/responding). So each file field is ONE PDF here.
+  - "The combined character count for all text-based evidence field submissions is limited to 150,000." (/disputes/api).
+  - `submit`: "If `false`, evidence is staged on the dispute. Staged evidence is visible in the API and Dashboard, and can
+    be submitted to the bank by making another request with this attribute set to `true` (the default)."
+    (/api/disputes/update). The default is TRUE: a call that omits it submits.
+  - **Whether staged evidence is sent by itself at the due date: UNKNOWN.** The docs say only "If no response is sent by
+    the deadline, you automatically lose the dispute" (/disputes/responding). The page tells staff a draft is not a
+    response. Whether the account has Smart Disputes auto-respond on: UNKNOWN (not read).
+- **Cancel confirmations carry no terms version.** Production backend `heroku-prod/master` `4a932750`,
+  `membership-evidence.service.ts`: `cancelConfirmations` return `appVersion` but no `termsVersion`. The app screen
+  library matches a cancel sheet through the same membership's signup terms row (`termsAcceptances.termsVersion`) plus the
+  cancel row's `appVersion`; a membership with no terms row gets no cancel screen.
+- **There is no check-in time.** `mdapi_match_players` has no check-in column and `raw` has no check-in key (columns and
+  raw keys read 2026-12-16, service role); `user_status` ON_TIME / LATE / NO_SHOW is the city manager's mark. Records say
+  so instead of showing a time.
+- **Roster money is cents.** `mdapi_match_players.amount` / `total_amount` and `mdapi_matches.registration_price` (900 =
+  $9.00), read 2026-12-16.
+- **Stage in Stripe** (`src/lib/disputeStage.ts`): files.create (purpose `dispute_evidence`) one per file field, then ONE
+  disputes.update with `submit: false`, every call `maxNetworkRetries: 0`, through `recordWrite` (`source` "Disputes ·
+  stage in Stripe", body `{disputeId, submit, fields, fileCount}`; never the evidence). LANDED only when the dispute read
+  back holds every sent field. Unproven on production until the first staging is read back.
+
 ## Free first match OFF refuses every new-player code, and the player finder rebuild timed out (2026-11-19)
 
 **First-match codes on a match with the switch off.** Production backend `heroku-prod/master` b231b436,

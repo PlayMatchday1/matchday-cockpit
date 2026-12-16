@@ -2,35 +2,33 @@
 
 // Disputes: Match Ops › Daily Ops › Disputes (Ryan, 2026-11-18; Figma "Disputes · open dispute selected").
 // Stripe chargebacks on the US account, matched to members, with the evidence we hold for the SELECTED
-// dispute only. Read only: nothing here writes to Stripe. "Copy evidence" puts a plain-text packet on the
-// clipboard and records the copy in the change log; "Open in Stripe" is where staff submit.
+// dispute only. "Copy evidence" puts a plain-text packet on the clipboard and records the copy in the change
+// log. The Packet panel (DisputePacketPanel, 2026-12-16) adds files and STAGES a draft in Stripe (submit false);
+// "Open in Stripe" is where staff submit. Nothing in the Clubhouse submits evidence to the bank.
 //
 // THE EVIDENCE COLUMN IS FILLED ONLY FOR DISPUTES OPENED IN THIS VISIT. The design shows a verdict on
 // every row, but a verdict needs the backend evidence read, and that read is made for the selected dispute
 // alone (no fan-out per row). Rows not yet opened say "Open to check", not a guess.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { supabase } from "@/lib/supabase";
 import {
-  checklist, verdictOf, evidenceText, reasonLabel, money, centralDay, daysUntil, STATUS_LABEL,
-  type DisputeRow, type DisputeEvidence, type DisputeBucket, type Verdict,
+  checklist, matchFeeChecklist, verdictOf, evidenceText, reasonLabel, money, centralDay, daysUntil, STATUS_LABEL,
+  type DisputeRow, type DisputeEvidence, type DisputeBucket, type Verdict, type MatchFeeEvidence, type CheckItem,
 } from "@/lib/disputesModel";
+import { authFetch } from "@/lib/disputesClient";
+import DisputeAppScreens from "@/components/DisputeAppScreens";
+import DisputePacketPanel from "@/components/DisputePacketPanel";
 
 type ListResp = {
   readAt: string;
   tabs: Record<DisputeBucket, DisputeRow[]>;
   cards: { needsResponse: number; nextDueBy: string | null; underReview: number; won90: { count: number; cents: number }; lost90: { count: number; cents: number } };
 };
-type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; logged: boolean };
+type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; matchFee: MatchFeeEvidence | null; screenNotes?: { kind: "signup" | "cancel"; found: boolean; text: string }[]; logged: boolean };
 
 const C = { ink: "#0f2a22", muted: "#6b7d74", line: "#e3e9e5", dark: "#0f3d2e", green: "#1f7a4d", red: "#b42318", amber: "#9a6b00" };
 const STRIPE = "https://dashboard.stripe.com";
 
-async function authFetch(path: string, init?: RequestInit): Promise<Response> {
-  const { data } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-  return fetch(path, { ...init, headers: { ...(init?.headers ?? {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, cache: "no-store" });
-}
 
 const TABS: { key: DisputeBucket; label: string }[] = [
   { key: "needs_response", label: "Needs response" },
@@ -109,8 +107,8 @@ export default function DisputesView() {
   const selRow = detail?.row ?? (selected && list ? [...list.tabs.needs_response, ...list.tabs.under_review, ...list.tabs.closed].find((r) => r.id === selected) : undefined);
 
   const copy = async () => {
-    if (!detail?.evidence) return;
-    const text = evidenceText(detail.row, detail.evidence);
+    if (!detail?.evidence && !detail?.matchFee) return;
+    const text = evidenceText(detail.row, detail.evidence, detail.matchFee);
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -133,6 +131,8 @@ export default function DisputesView() {
             {list ? `Read ${new Date(list.readAt).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" })} · refresh` : "Refresh"}
           </button>
         </div>
+
+        <DisputeAppScreens />
 
         {listErr && <div className="mb-[14px] rounded-[10px] border px-[14px] py-[10px] text-[13px]" style={{ borderColor: "#f3c1bc", background: "#fdf1f0", color: C.red }}>Could not read disputes from Stripe: {listErr}</div>}
 
@@ -181,7 +181,7 @@ export default function DisputesView() {
                 const on = r.id === selected;
                 const d = dueText(r);
                 const seen = details[r.id];
-                const v = seen ? verdictOf(seen.row, seen.evidence) : null;
+                const v = seen ? verdictOf(seen.row, seen.evidence, seen.matchFee) : null;
                 return (
                   <tr key={r.id} onClick={() => setSelected(r.id)} className="cursor-pointer border-t" style={{ borderColor: C.line, background: on ? "#eef8f1" : undefined, boxShadow: on ? "inset 3px 0 0 #35c77f" : undefined }}>
                     <td className="px-[16px] py-[10px]"><div className="font-semibold" style={{ color: d.color }}>{d.main}</div><div className="text-[12px]" style={{ color: C.muted }}>{d.sub}</div></td>
@@ -201,7 +201,7 @@ export default function DisputesView() {
         </div>
       </div>
 
-      <aside className="w-full rounded-[14px] border bg-white lg:sticky lg:top-[16px] lg:w-[400px] lg:flex-none" style={{ borderColor: C.line }}>
+      <aside className="w-full rounded-[14px] border bg-white lg:sticky lg:top-[16px] lg:w-[460px] lg:flex-none" style={{ borderColor: C.line }}>
         {!selRow ? (
           <div className="p-[20px] text-[13.5px]" style={{ color: C.muted }}>{list ? "Pick a dispute." : "…"}</div>
         ) : (
@@ -216,9 +216,15 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState }: {
   row: DisputeRow; detail: Detail | undefined; loading: boolean; err: string | null; onCopy: () => void; copyState: string | null;
 }) {
   const ev = detail?.evidence ?? null;
+  const mf = detail?.matchFee ?? null;
   const r = detail?.row ?? row;
-  const verdict = detail ? verdictOf(r, ev) : null;
-  const items = useMemo(() => (ev ? checklist(ev) : []), [ev]);
+  const verdict = detail ? verdictOf(r, ev, mf) : null;
+  const notes = detail?.screenNotes;
+  const items = useMemo((): CheckItem[] => [
+    ...(ev ? checklist(ev) : mf ? matchFeeChecklist(mf) : []),
+    ...(notes ?? []).map((n) => ({ key: `screen-${n.kind}`, found: n.found, title: n.kind === "signup" ? "App screen at signup" : "App screen at cancel", detail: n.text })),
+  ], [ev, mf, notes]);
+  const hasPacket = !!(ev || mf);
   const found = items.filter((i) => i.found).length;
   const due = r.dueBy && r.bucket === "needs_response" ? `Due ${centralDay(r.dueBy)}` : STATUS_LABEL[r.status] ?? r.status;
   const vStyle = verdict?.tone === "strong" ? { background: "#e3f4ea", color: C.green }
@@ -246,20 +252,20 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState }: {
         {ev?.backendNote && <div className="mt-[8px] text-[12px]" style={{ color: C.amber }}>{ev.backendNote}</div>}
       </div>
 
-      {ev && (
+      {hasPacket && (
         <div className="border-b p-[20px]" style={{ borderColor: C.line }}>
-          <div className="mb-[10px] text-[10.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: C.muted }}>Evidence <span className="ml-[10px] normal-case tracking-normal">{found} of {items.length} found</span></div>
+          <div className="mb-[10px] text-[10.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: C.muted }}>{mf ? "Match fee evidence" : "Evidence"} <span className="ml-[10px] normal-case tracking-normal">{found} of {items.length} found</span></div>
           <div className="flex flex-col gap-[8px]">
             {items.map((i) => (
               <div key={i.key} className="flex gap-[10px] rounded-[10px] px-[12px] py-[10px]" style={i.found ? { background: "#f3f6f4" } : { border: `1px solid ${C.line}` }}>
-                <span className="w-[12px] flex-none font-bold" style={{ color: i.found ? (i.partial ? C.amber : C.green) : C.muted }}>{i.found ? "✓" : "—"}</span>
+                <span className="w-[12px] flex-none font-bold" style={{ color: i.found ? (i.partial ? C.amber : C.green) : C.muted }}>{i.found ? "✓" : "○"}</span>
                 <div className="min-w-0">
                   <div className="text-[13.5px] font-semibold">{i.title}</div>
                   <div className="break-words text-[12.5px]" style={{ color: C.muted }}>{i.detail}</div>
-                  {i.key === "terms" && ev.terms && (ev.terms.ipAddress || ev.terms.userAgent) && (
+                  {i.key === "terms" && ev?.terms && (ev.terms.ipAddress || ev.terms.userAgent) && (
                     <div className="mt-[2px] break-all text-[11.5px]" style={{ color: C.muted }}>{[ev.terms.ipAddress && `IP ${ev.terms.ipAddress}`, ev.terms.userAgent].filter(Boolean).join(" · ")}</div>
                   )}
-                  {i.key === "cancel" && ev.cancel && (ev.cancel.ipAddress || ev.cancel.userAgent) && (
+                  {i.key === "cancel" && ev?.cancel && (ev.cancel.ipAddress || ev.cancel.userAgent) && (
                     <div className="mt-[2px] break-all text-[11.5px]" style={{ color: C.muted }}>{[ev.cancel.ipAddress && `IP ${ev.cancel.ipAddress}`, ev.cancel.userAgent].filter(Boolean).join(" · ")}</div>
                   )}
                 </div>
@@ -269,14 +275,16 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState }: {
         </div>
       )}
 
+      {hasPacket && <DisputePacketPanel disputeId={r.id} />}
+
       <div className="p-[20px]">
         <div className="mb-[6px] text-[10.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: C.muted }}>Respond</div>
         <div className="mb-[12px] text-[12.5px]" style={{ color: C.muted }}>
-          {ev ? "Builds the packet with each piece in its Stripe evidence field. You review it in Stripe and submit there."
-            : "No membership evidence to copy for this dispute. Respond from Stripe."}
+          {hasPacket ? "Copy evidence puts the text fields on the clipboard. Stage in Stripe (above) fills Stripe for you. Either way you submit in Stripe."
+            : "No evidence to copy for this dispute. Respond from Stripe."}
         </div>
         <div className="flex gap-[10px]">
-          <button onClick={onCopy} disabled={!ev} title={ev ? undefined : "Copy evidence needs a matched membership charge"}
+          <button onClick={onCopy} disabled={!hasPacket} title={hasPacket ? undefined : "Copy evidence needs a matched member and charge"}
             className="flex-1 rounded-[9px] border bg-white px-[12px] py-[9px] text-[13.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-45" style={{ borderColor: C.line }}>
             Copy evidence
           </button>

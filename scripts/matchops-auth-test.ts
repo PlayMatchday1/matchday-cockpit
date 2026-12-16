@@ -332,6 +332,15 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
     "admin/disputes/count/route.ts",
     "admin/disputes/[id]/route.ts",
     "admin/disputes/[id]/copy/route.ts",
+    // +6 admin/disputes (2026-12-16) — the evidence packet: the plan and PDF download, one generated record page,
+    // the staff files on a dispute, the Stage in Stripe draft write (submit false), the Stripe read-back, and the
+    // app screen library. Admins only, like the rest of the page.
+    "admin/disputes/[id]/packet/route.ts",
+    "admin/disputes/[id]/record/route.ts",
+    "admin/disputes/[id]/files/route.ts",
+    "admin/disputes/[id]/stage/route.ts",
+    "admin/disputes/[id]/stripe/route.ts",
+    "admin/disputes/screens/route.ts",
     "admin/users/all-tabs-preset/route.ts", "admin/users/auth-status/route.ts", "admin/users/city-manager-preset/route.ts", "admin/users/city-manager/route.ts", "admin/users/delete/route.ts",
     "admin/users/match-permissions/route.ts", "admin/users/permissions/route.ts",
     "admin/users/resend-invite/route.ts",

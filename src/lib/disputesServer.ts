@@ -21,7 +21,7 @@ import { makeServerClient } from "@/lib/supabaseServer";
 import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
 import {
   bucketOf, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
-  type CancelConfirmation, type PeriodMatch, type ChatSummary,
+  type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite,
 } from "@/lib/disputesModel";
 
 const CACHE_MS = 3 * 60_000;
@@ -84,6 +84,8 @@ async function readAll(): Promise<Listed> {
       chargedAt: ch ? new Date(ch.created * 1000).toISOString() : null,
       pi: idOf(d.payment_intent),
       customer: ch ? idOf(ch.customer as string | Stripe.Customer | Stripe.DeletedCustomer | null) : null,
+      matchId: ch && /^\d+$/.test(String(ch.metadata?.matchId ?? "")) ? Number(ch.metadata.matchId) : null,
+      brand: ch?.payment_method_details?.card?.brand ?? null,
     };
   });
 
@@ -111,7 +113,7 @@ async function readAll(): Promise<Listed> {
   }
   const users = await readUsers([...userIds]);
 
-  const rows: DisputeRow[] = base.map(({ d, chargeId, chargedAt, pi, customer }) => {
+  const rows: DisputeRow[] = base.map(({ d, chargeId, chargedAt, pi, customer, matchId, brand }) => {
     const inv = pi ? invByPi.get(pi) : undefined;
     let member: DisputeMember | null = null;
     if (inv?.md_user_id != null) {
@@ -129,6 +131,7 @@ async function readAll(): Promise<Listed> {
       pastDue: !!d.evidence_details?.past_due, hasEvidence: !!d.evidence_details?.has_evidence,
       chargeId, chargedAt, paymentIntentId: pi, customerId: customer, member,
       isMembershipCharge: !!inv,
+      chargeMatchId: matchId, cardBrand: brand,
     };
   });
   return { rows, readAt: new Date().toISOString() };
@@ -154,10 +157,11 @@ type BackendEvidence = {
   cancelConfirmations: (CancelConfirmation & { userSubscriptionId: number })[];
 };
 
-const detailCache = new Map<string, { at: number; value: { row: DisputeRow; evidence: DisputeEvidence | null } }>();
-const detailFlight = new Map<string, Promise<{ row: DisputeRow; evidence: DisputeEvidence | null }>>();
+export type DisputeDetail = { row: DisputeRow; evidence: DisputeEvidence | null; matchFee: MatchFeeEvidence | null };
+const detailCache = new Map<string, { at: number; value: DisputeDetail }>();
+const detailFlight = new Map<string, Promise<DisputeDetail>>();
 
-export async function disputeDetail(id: string): Promise<{ row: DisputeRow; evidence: DisputeEvidence | null } | null> {
+export async function disputeDetail(id: string): Promise<DisputeDetail | null> {
   const { rows } = await listDisputes();
   const listed = rows.find((r) => r.id === id);
   if (!listed) return null;
@@ -176,7 +180,7 @@ export async function disputeDetail(id: string): Promise<{ row: DisputeRow; evid
   return p;
 }
 
-async function readDetail(row: DisputeRow): Promise<{ row: DisputeRow; evidence: DisputeEvidence | null }> {
+async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   const sb = makeServerClient();
   // The disputed charge's invoice row: subscription, billing reason, invoice id (for the period).
   type InvRow = { invoice_id: string; subscription_id: string | null; md_membership_id: number | null; billing_reason: string | null; paid_at_utc: string | null };
@@ -208,8 +212,8 @@ async function readDetail(row: DisputeRow): Promise<{ row: DisputeRow; evidence:
     const u = users.get(backend.user.id);
     row.member = { userId: backend.user.id, name: u?.name ?? null, city: u?.city ?? null, membershipId: null, via: "backend" };
   }
-  if (!row.member) return { row, evidence: null };
-  if (!row.isMembershipCharge) return { row, evidence: null };
+  if (!row.member) return { row, evidence: null, matchFee: null };
+  if (!row.isMembershipCharge) return { row, evidence: null, matchFee: await readMatchFee(row) };
 
   const membershipId = inv?.md_membership_id ?? row.member.membershipId
     ?? backend?.memberships.find((m) => inv?.subscription_id && m.stripeSubscriptionId === inv.subscription_id)?.userSubscriptionId ?? null;
@@ -248,22 +252,93 @@ async function readDetail(row: DisputeRow): Promise<{ row: DisputeRow; evidence:
       const { data, error } = await sb.from("fin_txn").select("gross_cents").eq("kind", "refund").eq("charge_id", row.chargeId!);
       return error ? null : (data ?? []).reduce((s, r) => s + Math.abs(Number(r.gross_cents) || 0), 0);
     })() : Promise.resolve(null),
-    (async (): Promise<ChatSummary[] | null> => {
-      const { data, error } = await sb.from("crm_threads").select("channel, created_at, last_message_at").eq("player_id", row.member!.userId);
-      return error ? null : (data ?? []).map((t) => ({ channel: (t.channel as string | null) ?? null, createdAt: t.created_at as string, lastMessageAt: (t.last_message_at as string | null) ?? null }));
-    })(),
+    readChats(row.member.userId),
   ]);
 
-  const names = await sb.from("mdapi_users").select("first_name, last_name").eq("id", row.member.userId).limit(1);
-  const n = names.data?.[0];
+  const who = await nameAndEmail(row.member.userId);
   return {
     row,
     evidence: {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
-      customerName: n ? [n.first_name, n.last_name].filter(Boolean).join(" ") || null : null,
+      customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null,
     },
+    matchFee: null,
   };
+}
+
+async function nameAndEmail(userId: number): Promise<{ name: string | null; email: string | null }> {
+  const { data } = await makeServerClient().from("mdapi_users").select("first_name, last_name, email").eq("id", userId).limit(1);
+  const n = data?.[0];
+  return { name: n ? [n.first_name, n.last_name].filter(Boolean).join(" ") || null : null, email: (n?.email as string | null) ?? null };
+}
+
+async function readChats(userId: number): Promise<ChatSummary[] | null> {
+  const { data, error } = await makeServerClient().from("crm_threads").select("channel, created_at, last_message_at").eq("player_id", userId);
+  return error ? null : (data ?? []).map((t) => ({ channel: (t.channel as string | null) ?? null, createdAt: t.created_at as string, lastMessageAt: (t.last_message_at as string | null) ?? null }));
+}
+
+/**
+ * A match fee: the roster rows the disputed charge paid for. First by the charge's payment intent on the
+ * roster mirror (mdapi_match_players.payment_intent_id), else the player's row on the charge's metadata
+ * matchId. WAITING rows are kept here (unlike the usage count) only when nothing settled exists, because a
+ * disputed charge did settle; they are labelled with their status, never relabelled.
+ */
+async function readMatchFee(row: DisputeRow): Promise<MatchFeeEvidence> {
+  const sb = makeServerClient();
+  const userId = row.member!.userId;
+  const cols = "api_id, match_api_id, user_id, paid_status, user_type, user_status, is_absent, team, player_number, amount, total_amount, credit_amount, is_cancelled, canceled_at, created_at, promocode_id, deleted_at";
+  let via: MatchFeeEvidence["via"] = null;
+  let mp: Record<string, unknown>[] | null = [];
+  if (row.paymentIntentId) {
+    const { data, error } = await sb.from("mdapi_match_players").select(cols).eq("payment_intent_id", row.paymentIntentId).eq("user_id", userId).is("deleted_at", null).limit(20);
+    if (error) mp = null; else if (data?.length) { mp = data; via = "payment_intent"; }
+  }
+  if (mp && !mp.length && row.chargeMatchId) {
+    const { data, error } = await sb.from("mdapi_match_players").select(cols).eq("match_api_id", row.chargeMatchId).eq("user_id", userId).is("deleted_at", null).limit(20);
+    if (error) mp = null; else if (data?.length) { mp = data; via = "charge_metadata"; }
+  }
+  let bookings: FeeBooking[] | null = null;
+  if (mp) {
+    const settled = mp.filter((r) => r.paid_status !== "WAITING");
+    const use = settled.length ? settled : mp;
+    const ids = [...new Set(use.map((r) => Number(r.match_api_id)))];
+    const matches = new Map<number, Record<string, unknown>>();
+    if (ids.length) {
+      const { data } = await sb.from("mdapi_matches").select("api_id, start_date_utc, field_title, city_name, is_cancelled, registration_price").in("api_id", ids);
+      for (const m of data ?? []) matches.set(Number(m.api_id), m);
+    }
+    const num = (v: unknown) => (v == null ? null : Number(v));
+    bookings = use.map((r) => {
+      const m = matches.get(Number(r.match_api_id));
+      return {
+        rowId: Number(r.api_id), matchId: Number(r.match_api_id), startUtc: (m?.start_date_utc as string | null) ?? null,
+        field: (m?.field_title as string | null) ?? null, city: (m?.city_name as string | null) ?? null, matchCancelled: m?.is_cancelled === true,
+        bookedAt: (r.created_at as string | null) ?? null, paidStatus: (r.paid_status as string | null) ?? null, userType: (r.user_type as string | null) ?? null,
+        amountCents: num(r.amount), totalCents: num(r.total_amount), creditCents: num(r.credit_amount), matchPriceCents: num(m?.registration_price),
+        userStatus: (r.user_status as string | null) ?? null, isAbsent: (r.is_absent as boolean | null) ?? null,
+        team: num(r.team), playerNumber: num(r.player_number), isCancelled: r.is_cancelled === true,
+        canceledAt: (r.canceled_at as string | null) ?? null, promocodeId: num(r.promocode_id),
+      };
+    }).sort((a, b) => (a.startUtc ?? "").localeCompare(b.startUtc ?? ""));
+  }
+  const [refundsOnCharge, credits, chats, who] = await Promise.all([
+    row.chargeId ? (async () => {
+      const { data, error } = await sb.from("fin_txn").select("gross_cents").eq("kind", "refund").eq("charge_id", row.chargeId!);
+      return error ? null : (data ?? []).reduce((s, r) => s + Math.abs(Number(r.gross_cents) || 0), 0);
+    })() : Promise.resolve(null),
+    (async (): Promise<CreditWrite[] | null> => {
+      // Clubhouse credit writes: PUT /admin/players/{id}/profile carrying creditAmount (docs/matchday-api-facts.md).
+      const { data, error } = await sb.from("change_log").select("created_at, request_body, outcome, endpoint")
+        .like("endpoint", `%/players/${userId}/profile%`).order("created_at", { ascending: false }).limit(50);
+      if (error) return null;
+      return (data ?? []).filter((r) => r.request_body && typeof r.request_body === "object" && "creditAmount" in (r.request_body as object))
+        .map((r) => ({ at: r.created_at as string, cents: Number((r.request_body as { creditAmount?: unknown }).creditAmount) || null, outcome: r.outcome as string }));
+    })(),
+    readChats(userId),
+    nameAndEmail(userId),
+  ]);
+  return { via, bookings, refundsOnCharge, credits, chats, customerName: who.name, customerEmail: who.email };
 }
 
 /** Bookings that held a spot (not cancelled, not an unsettled WAITING checkout) in the charged period. */
@@ -291,11 +366,11 @@ async function readPeriodMatches(userId: number, period: { start: string; end: s
 }
 
 /** A change_log row for a view or a copy: who and which dispute. Never the evidence, never an IP. */
-export async function logDisputeEvent(kind: "VIEW" | "COPY", disputeId: string, email: string): Promise<boolean> {
+export async function logDisputeEvent(kind: "VIEW" | "COPY" | "DOWNLOAD", disputeId: string, email: string): Promise<boolean> {
   const { error } = await makeServerClient().from("change_log").insert({
     save_id: crypto.randomUUID(), actor_name: email, actor_email: email, source: "Disputes", env: "production",
     match_id: null, match_name: null, method: kind, endpoint: `stripe:disputes/${disputeId}`,
-    request_body: { disputeId, action: kind === "VIEW" ? "viewed dispute" : "copied evidence" }, outcome: "landed",
+    request_body: { disputeId, action: kind === "VIEW" ? "viewed dispute" : kind === "COPY" ? "copied evidence" : "downloaded packet" }, outcome: "landed",
     server_said: null, changes: [],
   });
   return !error;
