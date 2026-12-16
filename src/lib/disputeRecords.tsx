@@ -151,8 +151,9 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
   const tl = timeline(row, ev, mf, x);
   if (tl.length >= 2) {
     docs.push({ kind: "timeline", title: RECORD_TITLE.timeline, subtitle: who, blocks: [
+      // The note goes first: after the table it was pushed onto a page of its own (papi Ade, 2026-12-16).
+      { t: "note", text: "Each line comes from a MatchDay or Stripe record; the cardholder's claimed date is what their bank's claim states. All times are Central." },
       { t: "table", head: ["Date (Central)", "What happened"], widths: [0.3, 0.7], rows: tl.map((e) => [e.when, e.what]) },
-      { t: "note", text: "Each line comes from a MatchDay or Stripe record; the cardholder's claimed date is what their bank's claim states." },
     ] });
   }
   if (ev && row.isMembershipCharge) {
@@ -268,7 +269,7 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
     const first = (ev.cancelRequests ?? [])[0];
     if (first) at(first.at, `First cancel request we hold: ${first.channel === "app" ? "in the app" : first.channel === "whatsapp" ? "on WhatsApp" : "by text"} (${first.what})`);
     else if (ev.cancelRequests) out.push({ at: "9999", when: "None", what: "No cancel request from them on any channel we keep (in-app, WhatsApp, text)" });
-    if (claimDay) for (const m of ev.afterClaim?.matches ?? []) if (m.checkedIn) at(m.startUtc, `Played a match after the claimed cancel date${m.field ? `: ${m.field}` : ""}, starting ${matchTime(m.startUtc, m.city)} (checked in)`);
+    if (claimDay) for (const m of ev.afterClaim?.matches ?? []) if (m.checkedIn) at(m.startUtc, `Played a match after the claimed cancel date${m.field ? `: ${m.field}` : ""}${m.city ? `, ${m.city}` : ""} (checked in)`);
   }
   if (mf) {
     for (const b of mf.bookings ?? []) {
