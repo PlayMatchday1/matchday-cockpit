@@ -53,7 +53,7 @@ export default function DisputeAppScreens() {
     <div className="mb-[16px] rounded-[12px] border bg-white" style={{ borderColor: C.line }}>
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-[10px] px-[16px] py-[11px] text-left">
         <span className="text-[14px] font-semibold" style={{ color: C.dark }}>App screens</span>
-        <span className="text-[12.5px]" style={{ color: C.muted }}>The signup and cancel sheets for each terms version, added to every matching dispute</span>
+        <span className="text-[12.5px]" style={{ color: C.muted }}>The signup sheet, the Membership Terms pages and the cancel sheet for each terms version, added to every matching dispute</span>
         <span className="ml-auto text-[12px]" style={{ color: C.muted }}>{open ? "Hide" : "Show"}</span>
       </button>
       {open && (
@@ -68,7 +68,7 @@ export default function DisputeAppScreens() {
                   {data.screens.length === 0 && <tr><td colSpan={5} className="py-[6px]" style={{ color: C.muted }}>No screens yet. Without one, a dispute's checklist says the screen is missing.</td></tr>}
                   {data.screens.map((s) => (
                     <tr key={s.id} className="border-t" style={{ borderColor: C.line }}>
-                      <td className="py-[6px]">{s.kind === "signup" ? "Signup charge sheet" : "Cancel sheet"}</td>
+                      <td className="py-[6px]">{s.kind === "signup" ? "Signup charge sheet" : s.kind === "terms" ? `Membership Terms (${s.fileName})` : "Cancel sheet"}</td>
                       <td>{s.termsVersion}</td>
                       <td>{rangeLabel(s)}</td>
                       <td style={{ color: C.muted }}>{new Date(s.uploadedAt).toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric" })} · {s.uploadedBy}</td>
@@ -83,7 +83,7 @@ export default function DisputeAppScreens() {
               <div className="flex flex-wrap items-end gap-[8px]">
                 <label className="flex flex-col text-[11.5px]" style={{ color: C.muted }}>Screen
                   <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as ScreenKind })} className="rounded-[7px] border px-[6px] py-[5px] text-[13px]" style={{ borderColor: C.line, color: C.ink }}>
-                    <option value="signup">Signup charge sheet</option><option value="cancel">Cancel sheet</option>
+                    <option value="signup">Signup charge sheet</option><option value="cancel">Cancel sheet</option><option value="terms">Membership Terms page</option>
                   </select></label>
                 <label className="flex flex-col text-[11.5px]" style={{ color: C.muted }}>Terms version
                   <input value={form.termsVersion} onChange={(e) => setForm({ ...form, termsVersion: e.target.value })} placeholder="as the app records it" className="w-[150px] rounded-[7px] border px-[7px] py-[5px] text-[13px]" style={{ borderColor: C.line, color: C.ink }} /></label>
@@ -95,7 +95,7 @@ export default function DisputeAppScreens() {
                   <input type="file" accept="image/png,image/jpeg" onChange={(e) => setForm({ ...form, file: e.target.files?.[0] ?? null })} className="text-[12.5px]" /></label>
                 <button onClick={() => void add()} disabled={busy || !form.file} className="rounded-[9px] px-[14px] py-[7px] text-[13px] font-semibold text-white disabled:opacity-45" style={{ background: C.dark }}>{busy ? "Saving…" : "Add screen"}</button>
               </div>
-              <div className="mt-[6px] text-[12px]" style={{ color: C.muted }}>The cancel sheet is matched through the same membership&apos;s signup terms version, and through the app version on the cancel record.</div>
+              <div className="mt-[6px] text-[12px]" style={{ color: C.muted }}>Signup sheet and Terms pages: by the signup terms version (signups before 1.90 get the 2026-11 Terms pages). Cancel sheet: by the app version on the cancel record. Terms pages show in file name order, so name them 1-, 2-, 3-.</div>
             </>
           )}
           {msg && <div className="mt-[8px] text-[12.5px]" style={{ color: msg.startsWith("Saved.") ? C.green : C.red }}>{msg}</div>}

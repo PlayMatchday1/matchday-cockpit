@@ -286,7 +286,7 @@ export function matchFeeVerdict(row: DisputeRow, mf: MatchFeeEvidence): Verdict 
 const CHARGED_IN_ERROR_NOTICE_DAYS = 25;
 /** membership_terms_acceptances exists from the backend release of 2026-11-13 12:48 Central
  *  (docs/disputes/investigation.md, Sources). A member who joined before it cannot have a row. */
-const TERMS_RECORDED_FROM = "2026-11-13T18:48:00.000Z";
+export const TERMS_RECORDED_FROM = "2026-11-13T18:48:00.000Z";
 /** Stripe period ends are exclusive (the next period's first second); the last day served is one second earlier. */
 const lastInstant = (endIso: string) => new Date(new Date(endIso).getTime() - 1000).toISOString();
 export const CANCELLATION_POLICY =

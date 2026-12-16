@@ -82,11 +82,11 @@ export function isUploadPathFor(path: string, disputeId: string): boolean {
   return new RegExp(`^uploads/${disputeId.replace(/[^A-Za-z0-9_]/g, "")}/${UUID}/[A-Za-z0-9._-]{1,110}$`).test(path);
 }
 export function isScreenPathFor(path: string, kind: string): boolean {
-  return new RegExp(`^screens/(signup|cancel)/${UUID}/[A-Za-z0-9._-]{1,110}$`).test(path) && path.startsWith(`screens/${kind}/`);
+  return new RegExp(`^screens/(signup|cancel|terms)/${UUID}/[A-Za-z0-9._-]{1,110}$`).test(path) && path.startsWith(`screens/${kind}/`);
 }
 
 // ── App screen library ─────────────────────────────────────────────────────────────────────────
-export type ScreenKind = "signup" | "cancel";
+export type ScreenKind = "signup" | "cancel" | "terms";
 export type AppScreen = {
   id: string; kind: ScreenKind; termsVersion: string; appMin: string | null; appMax: string | null;
   fileName: string; contentType: string; sizeBytes: number; uploadedAt: string; uploadedBy: string;
@@ -112,15 +112,51 @@ export function screenFor(screens: AppScreen[], kind: ScreenKind, termsVersion: 
   { screen: AppScreen } | { screen: null; why: string } {
   if (!termsVersion) return { screen: null, why: kind === "signup" ? "The signup record has no terms version, so no app screen can be matched to it." : "There is no signup terms version for this membership, so no cancel screen can be matched." };
   const sameVersion = screens.filter((s) => s.kind === kind && s.termsVersion === termsVersion);
-  const inRange = sameVersion.filter((s) => {
-    if (!s.appMin && !s.appMax) return true;
-    if (!appVersion || !APP_VERSION_RE.test(appVersion)) return false;
-    return (!s.appMin || compareVersions(appVersion, s.appMin) >= 0) && (!s.appMax || compareVersions(appVersion, s.appMax) <= 0);
-  }).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  const inRange = sameVersion.filter((s) => inAppRange(s, appVersion)).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
   if (inRange[0]) return { screen: inRange[0] };
-  const what = kind === "signup" ? "signup charge sheet" : "cancel sheet";
+  const what = kind === "signup" ? "signup charge sheet" : kind === "terms" ? "Membership Terms" : "cancel sheet";
   if (!sameVersion.length) return { screen: null, why: `No ${what} screen is on file for terms version ${termsVersion}. Add it under App screens.` };
   return { screen: null, why: `A ${what} screen is on file for terms version ${termsVersion}, but not for app ${appVersion ?? "(unknown version)"}. Add it under App screens.` };
+}
+
+/** A set bound must hold; an unknown app version cannot satisfy one. A max with fewer parts covers its patches:
+ *  max "1.90" takes 1.90.3 too. */
+export function inAppRange(s: { appMin: string | null; appMax: string | null }, appVersion: string | null): boolean {
+  if (!s.appMin && !s.appMax) return true;
+  if (!appVersion || !APP_VERSION_RE.test(appVersion)) return false;
+  const underMax = !s.appMax || compareVersions(appVersion, s.appMax) <= 0 || appVersion.startsWith(`${s.appMax}.`);
+  return (!s.appMin || compareVersions(appVersion, s.appMin) >= 0) && underMax;
+}
+
+/**
+ * The cancel sheet the member saw: by the app version on their cancel record (the sheet depends on the app they
+ * cancelled in, not the one they joined on). Newest upload wins. With no app version, the signup terms version.
+ */
+export function cancelScreenFor(screens: AppScreen[], cancelAppVersion: string | null, termsVersion: string | null):
+  { screen: AppScreen } | { screen: null; why: string } {
+  const ranged = screens.filter((s) => s.kind === "cancel" && (s.appMin || s.appMax) && inAppRange(s, cancelAppVersion))
+    .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  if (ranged[0]) return { screen: ranged[0] };
+  return screenFor(screens, "cancel", termsVersion, cancelAppVersion);
+}
+
+/**
+ * The Membership Terms pages for this member, in page order (by file name), newest upload per file name.
+ * pre190: signed up on a build before 1.90, which recorded no terms version but showed the same Terms text as
+ * 2026-11, so the 2026-11 pages are used whatever their app range says.
+ */
+export function termsScreensFor(screens: AppScreen[], termsVersion: string, appVersion: string | null, pre190: boolean): AppScreen[] {
+  const pick = screens.filter((s) => s.kind === "terms" && s.termsVersion === termsVersion && (pre190 || inAppRange(s, appVersion)))
+    .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  const seen = new Set<string>();
+  return pick.filter((s) => (seen.has(s.fileName) ? false : (seen.add(s.fileName), true))).sort((a, b) => a.fileName.localeCompare(b.fileName));
+}
+
+const SAMPLE = "Captured from the same app version on a test account: amounts and dates on this screen are sample data.";
+export function termsScreenCaption(s: AppScreen, appVersion: string | null, pre190: boolean): string {
+  return pre190
+    ? `Membership Terms page as shown in the MatchDay app (terms version ${s.termsVersion}, ${rangeLabel(s)}). This member signed up on an earlier build, before 1.90, which showed the same Terms text but did not record a terms version.`
+    : `Membership Terms page shown in the MatchDay app ${appVersion ? `v${appVersion}` : `(${rangeLabel(s)})`}, terms version ${s.termsVersion}, linked from the signup sheet.`;
 }
 
 export const rangeLabel = (s: { appMin: string | null; appMax: string | null }) =>
@@ -129,8 +165,8 @@ export const rangeLabel = (s: { appMin: string | null; appMax: string | null }) 
 export function screenCaption(kind: ScreenKind, appVersion: string | null, s: AppScreen): string {
   const v = appVersion ? `v${appVersion}` : `(${rangeLabel(s)})`;
   return kind === "signup"
-    ? `Screen shown in the MatchDay app ${v} at signup. The player's exact charge text is in the record below.`
-    : `Screen shown in the MatchDay app ${v} at cancel. What the player confirmed is in the record below.`;
+    ? `Screen shown in the MatchDay app ${v} at signup. ${SAMPLE} The player's exact charge text is in the record below.`
+    : `Screen shown in the MatchDay app ${v} at cancel. ${SAMPLE} What the player confirmed is in the record below.`;
 }
 
 // ── Packet items, totals, lock, diff ──────────────────────────────────────────────────────────

@@ -35,10 +35,10 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return json({ error: "A JSON body is required." }, 400);
   const sb = makeServerClient();
-  const kind = body.kind === "signup" || body.kind === "cancel" ? body.kind : null;
+  const kind = body.kind === "signup" || body.kind === "cancel" || body.kind === "terms" ? body.kind : null;
 
   if (body.action === "sign") {
-    if (!kind) return json({ error: "Pick signup or cancel." }, 400);
+    if (!kind) return json({ error: "Pick signup, cancel or terms." }, 400);
     const name = typeof body.fileName === "string" ? body.fileName : "";
     const c = checkUpload(name, Number(body.sizeBytes), typeof body.type === "string" ? body.type : "");
     if (!c.ok) return json({ error: c.error }, 400);
@@ -49,7 +49,7 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "commit") {
-    if (!kind) return json({ error: "Pick signup or cancel." }, 400);
+    if (!kind) return json({ error: "Pick signup, cancel or terms." }, 400);
     const path = typeof body.path === "string" ? body.path : "";
     if (!isScreenPathFor(path, kind)) return json({ error: "That upload path is not one this page made." }, 400);
     const tv = typeof body.termsVersion === "string" ? body.termsVersion.trim() : "";
@@ -66,12 +66,12 @@ export async function POST(req: Request) {
       kind, terms_version: tv, app_min: appMin, app_max: appMax, storage_path: path, file_name: name,
       content_type: path.endsWith(".png") ? "image/png" : "image/jpeg", size_bytes: size, uploaded_by: auth.appUserId,
     }).select("id").maybeSingle();
-    if (error) return json({ outcome: "failed", error: /dispute_app_screens/.test(error.message) ? "The library is not set up yet (migration 0284)." : error.message }, 500);
+    if (error) return json({ outcome: "failed", error: /kind_check/.test(error.message) ? "Membership Terms screens need migration 0286 first." : /dispute_app_screens/.test(error.message) ? "The library is not set up yet (migration 0284)." : error.message }, 500);
     const { data: back } = await sb.from("dispute_app_screens").select("id").eq("id", (ins as { id: string }).id).maybeSingle();
     const landed = !!back;
     const logged = landed ? await logFileEvent(sb, { email: auth.email, name: await actorName(sb, auth.appUserId, auth.email), source: SOURCE, method: "POST",
       endpoint: "clubhouse:dispute-app-screens", body: { kind, termsVersion: tv, appMin, appMax, action: "added screen" },
-      field: `${kind === "signup" ? "Signup" : "Cancel"} screen, terms ${tv}, ${rangeLabel({ appMin, appMax })}`, before: null, after: "added" }) : false;
+      field: `${kind === "signup" ? "Signup" : kind === "terms" ? "Membership Terms" : "Cancel"} screen, terms ${tv}, ${rangeLabel({ appMin, appMax })}`, before: null, after: "added" }) : false;
     return json({ outcome: landed ? "landed" : "unknown", logged }, landed ? 200 : 500);
   }
 
@@ -91,7 +91,7 @@ export async function POST(req: Request) {
     const landed = !!(b as { removed_at: string | null } | null)?.removed_at;
     const logged = landed ? await logFileEvent(sb, { email: auth.email, name: await actorName(sb, auth.appUserId, auth.email), source: SOURCE, method: "DELETE",
       endpoint: "clubhouse:dispute-app-screens", body: { kind: row.kind, termsVersion: row.terms_version, action: "removed screen" },
-      field: `${row.kind === "signup" ? "Signup" : "Cancel"} screen, terms ${row.terms_version}, ${rangeLabel({ appMin: row.app_min, appMax: row.app_max })}`, before: "on file", after: "removed" }) : false;
+      field: `${row.kind === "signup" ? "Signup" : row.kind === "terms" ? "Membership Terms" : "Cancel"} screen, terms ${row.terms_version}, ${rangeLabel({ appMin: row.app_min, appMax: row.app_max })}`, before: "on file", after: "removed" }) : false;
     return json({ outcome: landed ? "landed" : "unknown", logged }, landed ? 200 : 500);
   }
   return json({ error: 'action must be "sign", "commit", "remove" or "open".' }, 400);

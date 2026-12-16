@@ -26,7 +26,7 @@ type ListResp = {
   tabs: Record<DisputeBucket, DisputeRow[]>;
   cards: { needsResponse: number; nextDueBy: string | null; urgent?: number; underReview: number; won90: { count: number; cents: number }; lost90: { count: number; cents: number } };
 };
-type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; matchFee: MatchFeeEvidence | null; screenNotes?: { kind: "signup" | "cancel"; found: boolean; text: string }[];
+type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; matchFee: MatchFeeEvidence | null; screenNotes?: { kind: "signup" | "cancel" | "terms"; found: boolean; text: string }[];
   alert?: { provider: boolean; rows: { dueBy: string; outcome: string; at: string }[] } | null; logged: boolean };
 
 const C = { ink: "#0f2a22", muted: "#6b7d74", line: "#e3e9e5", dark: "#0f3d2e", green: "#1f7a4d", red: "#b42318", amber: "#9a6b00" };
