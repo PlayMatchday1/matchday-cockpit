@@ -128,9 +128,14 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
     }
   }
 
-  // App screens: exact terms_version only.
+  // App screens (Ryan, 2026-12-16). A pre-1.90 signup (no terms version recorded: a terms row without one, or no
+  // row from before rows began) gets NO app screens until what those builds showed is confirmed. Terms 2026-11 gets
+  // its sign-up sheet but never the 2026-11 Terms page (25-day text). Terms pages attach for versions after 2026-11.
   const lib = await readScreens().catch(() => ({ enabled: false, screens: [] as (AppScreen & { storagePath: string })[] }));
-  if (ev?.terms) {
+  const tv = ev?.terms?.termsVersion ?? null;
+  const pre190 = !!ev && row.isMembershipCharge && !tv && (!!ev.terms || !ev.membership?.joinedAt || ev.membership.joinedAt < TERMS_RECORDED_FROM);
+  if (pre190) screenNotes.push({ kind: "terms", found: false, text: "Signed up before 1.90: no app screens are attached until what those builds showed is confirmed." });
+  if (ev?.terms && !pre190) {
     const m = screenFor(lib.screens, "signup", ev.terms.termsVersion, ev.terms.appVersion);
     if (m.screen) {
       const s = lib.screens.find((x) => x.id === m.screen!.id)!;
@@ -140,24 +145,23 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
         caption: screenCaption("signup", ev.terms.appVersion, s), contentType: s.contentType, bytes });
     } else screenNotes.push({ kind: "signup", found: false, text: lib.enabled ? m.why : "The app screen library is not set up yet (migration 0284)." });
   }
-  // Membership Terms pages (Ryan, 2026-12-16): the member's terms version; a pre-1.90 signup (no terms version
-  // recorded: a terms row without one, or no row from before rows began) gets the 2026-11 pages.
-  if (ev && row.isMembershipCharge) {
-    const tv = ev.terms?.termsVersion ?? null;
-    const pre190 = !tv && (!!ev.terms || !ev.membership?.joinedAt || ev.membership.joinedAt < TERMS_RECORDED_FROM);
-    const version = tv ?? (pre190 ? "2026-11" : null);
-    const pages = version ? termsScreensFor(lib.screens, version, ev.terms?.appVersion ?? null, pre190) : [];
+  if (ev && row.isMembershipCharge && !pre190) {
+    const version = tv && tv !== "2026-11" ? tv : null;
+    const pages = version ? termsScreensFor(lib.screens, version, ev.terms?.appVersion ?? null, false) : [];
     for (const s0 of pages) {
       const s = lib.screens.find((x) => x.id === s0.id)!;
       const bytes = await fetchOr(`screen:${s.id}`, s.storagePath);
       if (bytes) sources.push({ key: `screen:${s.id}`, source: "screen", field: "cancellation_policy", title: "Membership Terms (app screen)",
-        caption: termsScreenCaption(s, ev.terms?.appVersion ?? null, pre190), contentType: s.contentType, bytes });
+        caption: termsScreenCaption(s, ev.terms?.appVersion ?? null, false), contentType: s.contentType, bytes });
     }
     screenNotes.push(pages.length
-      ? { kind: "terms", found: true, text: `Membership Terms pages for terms version ${version}${pre190 ? " (signed up before 1.90, same Terms text)" : ""} are on file.` }
-      : { kind: "terms", found: false, text: !lib.enabled ? "The app screen library is not set up yet (migration 0284)." : version ? `No Membership Terms pages are on file for terms version ${version}. Add them under App screens.` : "No terms version for this membership, so no Membership Terms page can be matched." });
+      ? { kind: "terms", found: true, text: `Membership Terms pages for terms version ${version} are on file.` }
+      : { kind: "terms", found: false, text: !lib.enabled ? "The app screen library is not set up yet (migration 0284)."
+        : version ? `No Membership Terms pages are on file for terms version ${version}. Add them under App screens.`
+        : tv === "2026-11" ? "Terms 2026-11: the Terms page (25-day text) is not attached; the sign-up sheet line leads the policy."
+        : "No terms version for this membership, so no Membership Terms page can be matched." });
   }
-  if (ev?.cancel) {
+  if (ev?.cancel && !pre190) {
     const m = cancelScreenFor(lib.screens, ev.cancel.appVersion, ev.terms?.termsVersion ?? null);
     if (m.screen) {
       const s = lib.screens.find((x) => x.id === m.screen!.id)!;

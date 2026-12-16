@@ -294,29 +294,34 @@ export const CANCELLATION_POLICY =
 
 /** Terms 2026-12 (iOS 1.91 (24) and later): the "cancel by the 5th" rule, Ryan's wording (2026-12-16). */
 export const FIFTH_RULE_POLICY = "Memberships renew monthly. To stop the next charge, cancel in the app by the 5th of the month before it.";
+/** The fixed cancel line on the iOS 1.90 sign-up sheet (terms 2026-11), captured 2026-12-16. */
+export const SIGNUP_LINE_2026_11 = "Cancel by the 5th to avoid next month's charge";
 
 /**
  * Which cancel policy this member agreed to, by the terms version of their signup (Ryan, 2026-12-16):
  * - a signup record on terms 2026-12 (or any version newer than 2026-11): the 5th rule, quoting their charge text
  *   and the cancel line the signup sheet showed;
- * - terms 2026-11 (1.90), a record with no terms version (1.88, 1.89), or no record from before records began
- *   (pre-1.90): the 25-day wording, which those builds showed on the Terms screen;
+ * - terms 2026-11 (1.90): led by the sign-up sheet's own line, "Cancel by the 5th to avoid next month's charge";
+ *   the 2026-11 Terms page (25-day text) is not used (Ryan, 2026-12-16);
+ * - a record with no terms version (1.88, 1.89), or no record from before records began (pre-1.90): the 25-day
+ *   wording, with no claim about what those builds showed until that is confirmed (Ryan, 2026-12-16);
  * - no record from after records began: treated as 2026-12, the 5th rule. Never "25 days" for a 2026-12 member.
  */
 export type MemberPolicy = {
   rule: "25day" | "5th";
-  /** "record": quoted from their signup record. "terms_screen": the 25-day text those builds showed. "current": no record. */
-  source: "record" | "terms_screen" | "current";
+  /** "record": quoted from their signup record. "older_build": before 1.90, 25-day wording. "current": no record. */
+  source: "record" | "older_build" | "current";
   /** The cancel line the signup sheet showed (2026-12 records only), rebuilt with the server's own rule. */
   cancelLine: string | null;
 };
 export function policyOf(terms: TermsAcceptance | null, joinedAt: string | null | undefined): MemberPolicy {
   const t = terms;
-  if (t && t.termsVersion && t.termsVersion !== "2026-11" && t.chargeText) {
+  if (t && t.termsVersion === "2026-11") return { rule: "5th", source: "record", cancelLine: SIGNUP_LINE_2026_11 };
+  if (t && t.termsVersion && t.chargeText) {
     return { rule: "5th", source: "record", cancelLine: signupCancelLine(t.acceptedAt, t.firstFullChargeAt) };
   }
-  if (t) return { rule: "25day", source: "terms_screen", cancelLine: null };
-  if (!joinedAt || joinedAt < TERMS_RECORDED_FROM) return { rule: "25day", source: "terms_screen", cancelLine: null };
+  if (t) return { rule: "25day", source: "older_build", cancelLine: null };
+  if (!joinedAt || joinedAt < TERMS_RECORDED_FROM) return { rule: "25day", source: "older_build", cancelLine: null };
   return { rule: "5th", source: "current", cancelLine: null };
 }
 
@@ -350,6 +355,11 @@ export function policyDisclosure(t: TermsAcceptance | null, joinedAt: string | n
   const p = policyOf(t, joinedAt);
   const tags = t ? [t.termsVersion && `terms version ${t.termsVersion}`, t.appVersion && `app version ${t.appVersion}`].filter(Boolean) : [];
   const at = t ? ` on ${centralDateTime(t.acceptedAt)}${tags.length ? ` (${tags.join(", ")})` : ""}` : "";
+  if (p.rule === "5th" && p.source === "record" && t && t.termsVersion === "2026-11") return [
+    `At signup the app showed them: "${p.cancelLine}".`,
+    FIFTH_RULE_POLICY,
+    t.chargeText && `The member accepted the membership in the MatchDay app${at}. The charge text shown and agreed to: "${t.chargeText.split("\n").join(" / ")}".`,
+  ].filter((x): x is string => !!x);
   if (p.rule === "5th" && p.source === "record" && t) return [
     FIFTH_RULE_POLICY,
     `The member accepted the membership terms in the MatchDay app${at}. The signup screen showed, and they agreed to:`,
@@ -358,8 +368,7 @@ export function policyDisclosure(t: TermsAcceptance | null, joinedAt: string | n
   ];
   if (p.rule === "5th") return [FIFTH_RULE_POLICY];
   return [
-    `${CANCELLATION_POLICY} The app showed this on the Terms screen when they signed up.`,
-    t && !isOlderAppTerms(t) && `The member accepted the membership terms in the MatchDay app${at}. The charge text shown and agreed to: "${t.chargeText}".`,
+    CANCELLATION_POLICY,
     t && isOlderAppTerms(t) && `The member agreed to the membership at signup in the MatchDay app on ${centralDateTime(t.acceptedAt)}${t.appVersion ? ` (app version ${t.appVersion})` : ""}. That app version did not save the charge text shown. Amounts agreed: ${money(t.firstChargeCents)} first charge, then ${money(t.monthlyChargeCents)} a month from ${centralDate(t.firstFullChargeAt)}, tax included.`,
   ].filter((x): x is string => !!x);
 }
@@ -508,7 +517,7 @@ export function checklist(ev: DisputeEvidence): CheckItem[] {
   const policyAtSignup = !!t && !!t.termsVersion;
   items.push({ key: "policy", found: policyAtSignup || !!c, title: "Cancellation policy",
     detail: policyAtSignup || c
-      ? `${policyOf(t, ev.membership?.joinedAt).rule === "5th" ? "Cancel by the 5th of the month before the next charge" : "Cancel at least 25 days before the next charge (their signup terms, 2026-11 or older)"}, shown ${[policyAtSignup && "at signup", c && "in the cancel sheet"].filter(Boolean).join(" and ")}`
+      ? `${policyOf(t, ev.membership?.joinedAt).rule === "5th" ? "Cancel by the 5th of the month before the next charge" : "Cancel at least 25 days before the next charge (signed up before 1.90)"}, shown ${[policyAtSignup && "at signup", c && "in the cancel sheet"].filter(Boolean).join(" and ")}`
       : "No record that the policy was shown to this member" });
 
   const chats = ev.chats;

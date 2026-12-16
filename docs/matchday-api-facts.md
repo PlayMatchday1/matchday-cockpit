@@ -10293,3 +10293,9 @@ stores `charge_text` but NOT the signup cancel line; the server builds that line
 the same way (the server's own examples, Nov 3 and Nov 29 joiners, reproduce). `policyOf`: 2026-12 record = 5th rule
 quoting charge_text and the cancel line; 2026-11, a null-version record or no record from before 2026-11-13 = 25-day,
 shown on the Terms screen; no record after that = 5th rule. Charged-in-error uses the same rule per member.
+**Revised the same day (Ryan):** terms 2026-11 (1.90) packets lead with the 1.90 sign-up sheet's fixed line, "Cancel by
+the 5th to avoid next month's charge" (captured 2026-12-16), and use the 5th rule; the 2026-11 Terms page (25-day
+text) stays in the App screens library but is never attached. Pre-1.90 signups keep the 25-day wording with NO claim
+about what those builds showed and get NO app screens, because the README of the captures ("same Terms text") and
+the backend DTO comment on `termsVersion` ("Null for apps that showed no terms (1.89 and older)") disagree. UNKNOWN
+until confirmed.
