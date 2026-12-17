@@ -298,6 +298,10 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
     const first = (ev.cancelRequests ?? [])[0];
     if (first) at(first.at, `First cancel request we hold: ${first.channel === "app" ? "in the app" : first.channel === "whatsapp" ? "on WhatsApp" : "by text"} (${first.what})`);
     else if (ev.cancelRequests) out.push({ at: "9999", when: "None", what: "No cancel request from them on any channel we keep (in-app, WhatsApp, text)" });
+    // Membership spots booked on or after the claimed day, before the charge (Ryan, 2026-12-17, yazan).
+    const ymdC = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date(iso));
+    if (claimDay) for (const b of ev.memberBookings ?? []) if (ymdC(b.bookedAt) >= claimDay && b.bookedAt < (row.chargedAt ?? "9999"))
+      at(b.bookedAt, `Booked a membership spot ${ymdC(b.bookedAt) === claimDay ? "on" : "after"} the claimed cancel date${b.field ? `: ${b.field}` : ""}, for the match ${matchTime(b.startUtc, b.city)}`);
     if (claimDay) for (const m of ev.afterClaim?.matches ?? []) if (m.checkedIn) at(m.startUtc, `Played a match after the claimed cancel date${m.field ? `: ${m.field}` : ""}${m.city ? `, ${m.city}` : ""} (checked in)`);
   }
   if (mf) {

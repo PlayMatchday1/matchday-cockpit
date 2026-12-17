@@ -1,4 +1,5 @@
 import "server-only";
+import { overrideState } from "@/lib/disputeOverride";
 // Disputes page: the reads. Read only: nothing here writes to Stripe, the backend or our tables
 // (the change-log row for a view or a copy is written by the routes, through logDisputeEvent).
 //
@@ -23,6 +24,7 @@ import {
   bucketOf, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
   type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite, type CancelClaim, type CancelRequest,
   type AccountTrace, type LinkedAccount, type MembershipHistory,
+  type RequestLogSummary, type MemberBooking,
 } from "@/lib/disputesModel";
 
 const CACHE_MS = 3 * 60_000;
@@ -182,6 +184,14 @@ const detailFlight = new Map<string, Promise<DisputeDetail>>();
 export function forgetDetail(id: string) { detailCache.delete(id); }
 
 export async function disputeDetail(id: string): Promise<DisputeDetail | null> {
+  const d = await disputeDetailCached(id);
+  if (!d) return null;
+  // A staff decision to fight is read fresh every time (another instance may have just saved it).
+  const override = (await overrideState([id])).get(id) ?? null;
+  return { ...d, row: { ...d.row, override } };
+}
+
+async function disputeDetailCached(id: string): Promise<DisputeDetail | null> {
   const { rows } = await listDisputes();
   const listed = rows.find((r) => r.id === id);
   if (!listed) return null;
@@ -330,13 +340,19 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   // A deleted account: who it was, when it went, and any other account the same person holds (card, email, phone).
   const account = row.member.deleted ? await readAccountTrace(row, row.member.userId, period) : null;
   const history = row.chargedAt ? await readHistory(row.member.userId, row.chargedAt) : null;
+  const requestLog = await readRequestLog(row.member.userId);
+  const memberBookings = membership?.joinedAt && row.chargedAt ? await readMemberBookings(row.member.userId, membership.joinedAt, row.chargedAt) : null;
+  const membershipStatus = membership ? await (async () => {
+    const { data, error } = await sb.from("mdapi_subscriptions").select("status").eq("membership_id", membership!.id).limit(1);
+    return error ? null : ((data?.[0]?.status as string | undefined) ?? null);
+  })() : null;
   return {
     row,
     evidence: {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
       customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null, invoice: invoiceInfo,
-      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore, account, history,
+      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore, account, history, requestLog, memberBookings, membershipStatus,
     },
     matchFee: null,
   };
@@ -642,6 +658,48 @@ async function readAccountTrace(row: DisputeRow, userId: number, period: { start
 }
 
 /** Every membership the player held before the charge, and the membership spots (FREE) they checked in at. */
+/** Membership requests in our request log (Ryan, 2026-12-17): what the app asked about the membership, and any cancel. */
+const MEMBERSHIP_ROUTES: Record<string, string> = {
+  "POST /subscriptions": "Started a membership",
+  "DELETE /subscriptions/:userSubscriptionId": "Cancelled the membership",
+  "PATCH /subscriptions/:userSubscriptionId/payment-methods": "Changed the membership card",
+};
+async function readRequestLog(userId: number): Promise<RequestLogSummary | null> {
+  const sb = makeServerClient();
+  const [all, first, last] = await Promise.all([
+    sb.from("app_request_log").select("ts, method, route, status").eq("env", "production").eq("user_id", userId).ilike("route", "%subscriptions%").order("ts").limit(500),
+    sb.from("app_request_log").select("ts").eq("env", "production").eq("user_id", userId).order("ts").limit(1),
+    sb.from("app_request_log").select("ts", { count: "exact" }).eq("env", "production").eq("user_id", userId).order("ts", { ascending: false }).limit(1),
+  ]);
+  if (all.error || first.error || last.error) return null;
+  const membership = (all.data ?? []).map((r) => ({ key: `${r.method} ${r.route}`, at: r.ts as string, status: Number(r.status) }))
+    .filter((r) => MEMBERSHIP_ROUTES[r.key]).map((r) => ({ at: r.at, what: MEMBERSHIP_ROUTES[r.key], ok: r.status < 400, status: r.status, key: r.key }));
+  return {
+    from: (first.data?.[0]?.ts as string | undefined) ?? null, to: (last.data?.[0]?.ts as string | undefined) ?? null, total: last.count ?? 0,
+    membership: membership.map(({ at, what, ok, status }) => ({ at, what, ok, status })),
+    cancels: membership.filter((m) => m.key.startsWith("DELETE /subscriptions")).length,
+  };
+}
+
+/** Membership spots held from joining to the charge: FREE rows not left, not deleted, on matches that went ahead. */
+async function readMemberBookings(userId: number, joinedAt: string, chargedAt: string): Promise<MemberBooking[] | null> {
+  const sb = makeServerClient();
+  const { data, error } = await sb.from("mdapi_match_players").select("match_api_id, created_at, user_status")
+    .eq("user_id", userId).eq("paid_status", "FREE").eq("is_cancelled", false).is("deleted_at", null).gte("created_at", joinedAt).limit(500);
+  if (error) return null;
+  const ids = [...new Set((data ?? []).map((r) => Number(r.match_api_id)))];
+  if (!ids.length) return [];
+  const { data: ms, error: e2 } = await sb.from("mdapi_matches").select("api_id, start_date_utc, field_title, city_name").in("api_id", ids)
+    .eq("is_cancelled", false).lt("start_date_utc", chargedAt);
+  if (e2) return null;
+  const byId = new Map((ms ?? []).map((m) => [Number(m.api_id), m]));
+  return (data ?? []).filter((r) => byId.has(Number(r.match_api_id))).map((r) => {
+    const m = byId.get(Number(r.match_api_id))!;
+    return { startUtc: m.start_date_utc as string, field: (m.field_title as string | null) ?? null, city: (m.city_name as string | null) ?? null,
+      bookedAt: r.created_at as string, userStatus: (r.user_status as string | null) ?? null };
+  }).sort((a, b) => a.startUtc.localeCompare(b.startUtc));
+}
+
 async function readHistory(userId: number, chargedAt: string): Promise<MembershipHistory | null> {
   const sb = makeServerClient();
   const [{ data: subs, error: e1 }, { data: mp, error: e2 }] = await Promise.all([

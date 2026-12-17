@@ -7,6 +7,7 @@ import { listDisputes, DisputesReadError } from "@/lib/disputesServer";
 import { StripeConfigError } from "@/lib/stripePayments";
 import { isUrgent, type DisputeRow } from "@/lib/disputesModel";
 import { stagedState } from "@/lib/disputeStaged";
+import { overrideState } from "@/lib/disputeOverride";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,6 +25,8 @@ export async function GET(req: Request) {
     const open = rows.filter((r) => r.bucket === "needs_response");
     const staged = await stagedState(open.map((r) => r.id)).catch(() => new Map());
     for (const r of open) { const st = staged.get(r.id); if (st) r.stagedAt = st.at; }
+    const overrides = await overrideState(open.map((r) => r.id)).catch(() => new Map());
+    for (const r of open) r.override = overrides.get(r.id) ?? null;
     const since90 = Date.now() - 90 * DAY;
     const byDue = (a: DisputeRow, b: DisputeRow) => (a.dueBy ?? "9").localeCompare(b.dueBy ?? "9") || b.createdAt.localeCompare(a.createdAt);
     const needs = rows.filter((r) => r.bucket === "needs_response").sort(byDue);

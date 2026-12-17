@@ -68,6 +68,49 @@ function ListWho({ r }: { r: DisputeRow }) {
   );
 }
 
+/** Fight whatever the checks say (Ryan, 2026-12-17): a staff decision with a one-line reason, kept in the change log. */
+function OverrideBox({ r, computedFight, onSaved }: { r: DisputeRow; computedFight: boolean; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const o = r.override;
+  if (!o && computedFight) return null;
+  const send = async (advice: "fight" | "clear") => {
+    setBusy(true); setMsg(null);
+    try {
+      const res = await authFetch(`/api/admin/disputes/${encodeURIComponent(r.id)}/override`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ advice, reason }) });
+      const j = await res.json().catch(() => null) as { outcome?: string; error?: string } | null;
+      if (res.ok && j?.outcome === "landed") { setOpen(false); setReason(""); onSaved(); }
+      else setMsg(j?.error ?? "Not saved.");
+    } catch { setMsg("Not saved: the request did not reach the server."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-[8px] text-[12.5px]">
+      {o ? (
+        <div className="rounded-[10px] px-[12px] py-[8px]" style={{ background: "#e3f4ea", color: C.green }}>
+          <span className="font-bold">Fight: staff decision</span> by {o.by}, {centralDay(o.at)}{o.reason ? `: ${o.reason}` : ""}.{" "}
+          <span style={{ color: C.muted }}>The checks above are unchanged.</span>{" "}
+          <button type="button" disabled={busy} onClick={() => send("clear")} className="underline disabled:opacity-50" style={{ color: C.muted }}>Undo</button>
+        </div>
+      ) : open ? (
+        <div className="flex flex-col gap-[6px] rounded-[10px] border px-[12px] py-[8px]" style={{ borderColor: C.line }}>
+          <label className="font-semibold" htmlFor={`why-${r.id}`}>Why fight it? (one line, goes in the change log)</label>
+          <input id={`why-${r.id}`} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} className="rounded-[8px] border px-[8px] py-[5px]" style={{ borderColor: C.line }} />
+          <div className="flex gap-[8px]">
+            <button type="button" disabled={busy || !reason.trim()} onClick={() => send("fight")} className="rounded-[8px] px-[10px] py-[5px] font-semibold text-white disabled:opacity-50" style={{ background: C.dark }}>Fight it</button>
+            <button type="button" disabled={busy} onClick={() => { setOpen(false); setMsg(null); }} className="rounded-[8px] border bg-white px-[10px] py-[5px]" style={{ borderColor: C.line }}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setOpen(true)} className="rounded-[8px] border bg-white px-[10px] py-[5px] font-semibold" style={{ borderColor: C.line }}>Fight anyway</button>
+      )}
+      {msg && <div className="mt-[4px]" style={{ color: C.red }}>{msg}</div>}
+    </div>
+  );
+}
+
 function CopyEmail({ email }: { email: string }) {
   const [done, setDone] = useState<null | boolean>(null);
   return (
@@ -356,6 +399,7 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
             <span className="font-bold" style={{ color: a.action === "fight" ? C.green : a.action === "accept" ? C.red : C.ink }}>{a.label}</span>
             <span style={{ color: C.muted }}>{a.action === "accept" ? " (accept in Stripe)" : ""} · {a.cost}</span>
           </div>); })()}
+        {verdict && r.bucket === "needs_response" && <OverrideBox r={r} computedFight={verdict.tone === "strong"} onSaved={onReload} />}
         {r.cameBack && <div className="mt-[8px] rounded-[10px] px-[12px] py-[8px] text-[12.5px]" style={{ background: "#fdf1f0", color: C.red }}>
           The bank came back after our response{r.submissionCount ? ` (we responded ${r.submissionCount}×)` : ""}. This is not lost: it needs a new response{r.dueBy ? ` by ${centralDay(r.dueBy)}` : ""}. Read the bank&apos;s new claim in Stripe and update the claimed date below.
         </div>}

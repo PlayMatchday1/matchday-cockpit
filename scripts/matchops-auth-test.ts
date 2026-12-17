@@ -338,6 +338,7 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
     "admin/disputes/[id]/packet/route.ts",
     "admin/disputes/[id]/record/route.ts",
     "admin/disputes/[id]/files/route.ts",
+    "admin/disputes/[id]/override/route.ts", // +1 (2026-12-17): Fight anyway, a staff decision in change_log. Admins only.
     "admin/disputes/[id]/stage/route.ts",
     "admin/disputes/[id]/stripe/route.ts",
     "admin/disputes/screens/route.ts",

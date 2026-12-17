@@ -134,6 +134,9 @@ export type DisputeRow = {
   cameBack: boolean;
   /** When the Clubhouse staged the current draft (latest landed stage, not withdrawn), set by the list route. */
   stagedAt?: string | null;
+  /** A staff decision that overrides the advice (Ryan, 2026-12-17, yazan): who, when and why. The computed verdict
+   *  is still shown beside it. Read fresh from change_log on every request. */
+  override?: VerdictOverride | null;
 };
 
 /** Due in 3 Central days or less (or past due), still needing a response. */
@@ -295,7 +298,20 @@ export type DisputeEvidence = {
   account?: AccountTrace | null;
   /** Their memberships before this charge: how many, since when, membership matches played (null = not read). */
   history?: MembershipHistory | null;
+  /**
+   * What their app asked our server about the membership, from our request log (app_request_log, kept 90 days,
+   * from 2026-11-06): every membership request, and whether any was a cancel. `from`/`to` are the first and last
+   * request of theirs we hold on any route. null = not read. (Ryan, 2026-12-17, yazan.)
+   */
+  requestLog?: RequestLogSummary | null;
+  /** Membership spots (FREE) they held on matches that went ahead, from joining to the charge; attendance as marked. */
+  memberBookings?: MemberBooking[] | null;
+  /** The membership's status in our copy now (mdapi_subscriptions), e.g. ACTIVE; null = not read. */
+  membershipStatus?: string | null;
 };
+export type RequestLogSummary = { from: string | null; to: string | null; total: number;
+  membership: { at: string; what: string; ok: boolean; status: number }[]; cancels: number };
+export type MemberBooking = { startUtc: string; field: string | null; city: string | null; bookedAt: string; userStatus: string | null };
 
 /** Membership spots (FREE) checked in before the disputed charge, over every membership the player has held. */
 export type MembershipHistory = { memberships: number; firstJoinedAt: string | null; matchesPlayed: number; lastPlayedAt: string | null;
@@ -543,8 +559,10 @@ export function alreadyRefunded(row: DisputeRow, refunds: { at: string; cents: n
  *  say the countered fee is returned if we win (docs.stripe.com/disputes/how-disputes-work). */
 export const COUNTERED_FEE_CENTS = 1500;
 export type Advice = { action: "fight" | "accept" | "consider"; label: string; cost: string };
+export type VerdictOverride = { advice: "fight"; by: string; at: string; reason: string | null };
 export function adviceOf(row: DisputeRow, v: Verdict): Advice {
   const cost = `Fighting and losing costs ${money(row.amountCents)} plus the ${money(COUNTERED_FEE_CENTS)} countered fee (${money(row.amountCents + COUNTERED_FEE_CENTS)}); the fee comes back if we win. Accepting costs ${money(row.amountCents)}.`;
+  if (row.override?.advice === "fight") return { action: "fight", label: "Fight (staff decision)", cost };
   if (v.tone === "error") return { action: "accept", label: "Accept", cost };
   if (v.tone === "weak") return { action: "accept", label: "Suggest accepting", cost };
   if (v.tone === "strong") return { action: "fight", label: "Fight", cost };
@@ -854,9 +872,13 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     const played = (ev.periodMatches ?? []).filter((x) => x.checkedIn);
     // None played: no "played: 0" list (Ryan, 2026-12-16); the bookings made after the charge, if any.
     const booked = played.length ? [] : bookedAfterCharge(ev, row.chargedAt);
-    put("access_activity_log", !ev.periodMatches ? []
+    const periodLines = !ev.periodMatches ? []
       : played.length ? [`Matches played in the charged period: ${played.length}`, ...played.map((x) => `${matchDay(x.startUtc, x.city)} · ${x.field ?? "field"}${x.city ? `, ${x.city}` : ""}`)]
-      : booked.length && row.chargedAt ? [bookingLine(booked, row.chargedAt)] : []);
+      : booked.length && row.chargedAt ? [bookingLine(booked, row.chargedAt)] : [];
+    // With a claimed cancel date: their membership requests (no cancel among them) and the membership matches they
+    // booked (Ryan, 2026-12-17, yazan).
+    const act = ev.claim ? activityLines(ev) : [];
+    { const log = [periodLines.join("\n"), act.join("\n")].filter(Boolean).join("\n\n"); if (log) out.access_activity_log = log; }
     const cancelChats = ev.cancelRequests == null ? null : ev.cancelRequests.filter((r) => r.channel !== "app" && (!row.chargedAt || r.at < row.chargedAt));
     out.uncategorized_text = [
       m?.joinedAt && `Member since ${centralDate(m.joinedAt)}.`,
@@ -888,6 +910,79 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
 }
 
 const CH_LABEL: Record<CancelRequest["channel"], string> = { app: "in the app", whatsapp: "on WhatsApp", sms: "by text", chat: "in chat" };
+
+/** "9:15 PM" in the match city's zone. */
+const clock = (iso: string, city: string | null | undefined) =>
+  new Intl.DateTimeFormat("en-US", { timeZone: zoneOfCity(city) ?? TZ, hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+/** "Nov 17, 18, 20, 21, 23 (2 matches) and 24, 2026": match days, counted, in the match city's day. */
+function countedDays(bs: { startUtc: string; city: string | null }[]): string {
+  const days: { d: string; n: number }[] = [];
+  for (const b of bs) { const d = matchDay(b.startUtc, b.city); const last = days[days.length - 1]; if (last && last.d === d) last.n++; else days.push({ d, n: 1 }); }
+  const parts = days.map(({ d, n }) => ({ md: d.replace(/, \d{4}$/, ""), y: d.slice(-4), n }));
+  const oneYear = parts.every((p) => p.y === parts[0].y);
+  const items = parts.map((p, i) => {
+    const sameMonth = i > 0 && p.md.split(" ")[0] === parts[i - 1].md.split(" ")[0];
+    const label = sameMonth ? p.md.split(" ")[1] : p.md;
+    return `${oneYear ? label : `${label}, ${p.y}`}${p.n > 1 ? ` (${p.n} matches)` : ""}`;
+  });
+  const joined = items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0] ?? "";
+  return oneYear && parts.length ? `${joined}, ${parts[0].y}` : joined;
+}
+/** "ATH Katy and Katy International Sports Complex, Houston": the fields, then the city when there is one. */
+function placesOf(bs: { field: string | null; city: string | null }[]): string {
+  const fields = [...new Set(bs.map((b) => b.field).filter((f): f is string => !!f))];
+  const cities = [...new Set(bs.map((b) => b.city).filter((c): c is string => !!c))];
+  const f = fields.length > 1 ? `${fields.slice(0, -1).join(", ")} and ${fields[fields.length - 1]}` : fields[0] ?? "";
+  return f ? `${f}${cities.length === 1 ? `, ${cities[0]}` : ""}` : "";
+}
+/**
+ * The membership bookings up to the end of the claimed cancel day, as one bullet (Ryan, 2026-12-17, yazan): how many,
+ * which days, and the last one when it was booked on the claimed day itself. Bookings, not plays: attendance is
+ * often not marked, so this never says "played".
+ */
+function bookingsBullet(ev: DisputeEvidence, claimEnd: number, claimShort: string): string | null {
+  const bs = (ev.memberBookings ?? []).filter((b) => new Date(b.startUtc).getTime() < claimEnd);
+  if (!bs.length) return null;
+  const first = bs[0], last = bs[bs.length - 1];
+  const span = matchDay(first.startUtc, first.city) === matchDay(last.startUtc, last.city) ? `on ${matchDay(first.startUtc, first.city)}`
+    : `from ${matchDay(first.startUtc, first.city).replace(/, \d{4}$/, "")} to ${matchDay(last.startUtc, last.city)}`;
+  const onClaimDay = matchDay(last.bookedAt, last.city) === matchDay(last.startUtc, last.city) && matchDay(last.startUtc, last.city).startsWith(claimShort);
+  const lastLine = onClaimDay
+    ? ` The last was the ${clock(last.startUtc, last.city)} match on ${claimShort}${last.field ? ` at ${last.field}` : ""}, which they booked at ${clock(last.bookedAt, last.city)} that day, the day they say they cancelled.`
+    : "";
+  return `They booked ${bs.length} ${bs.length === 1 ? "match" : "matches"} with the membership ${span}: ${countedDays(bs)}, at ${placesOf(bs)}.${lastLine}`;
+}
+/** "No cancel request, then or since: ..." when we hold none on any channel and our request log covers the claim. */
+function noCancelEverLine(ev: DisputeEvidence, claimEnd: number, claimShort: string, chatsAttached: boolean): string | null {
+  const log = ev.requestLog;
+  if (!log || log.cancels > 0 || !log.from || new Date(log.from).getTime() >= claimEnd) return null;
+  const span = `${centralDay(log.from)} to ${centralDate(log.to ?? log.from)}`;
+  const chats = chatsAttached && ev.chats && ev.chats.length === 0 ? ", and they sent us no support messages" : "";
+  const active = ev.membership && !ev.membership.canceledAt && (ev.membershipStatus ?? "").toUpperCase() === "ACTIVE" ? " Their membership is still active today." : "";
+  return `No cancel request on or before ${claimShort}, or since. Our server's log of their app requests (${span}) has no request to cancel the membership${chats}.${active}`;
+}
+/** access_activity_log: their membership requests from our request log, and the membership matches they booked. */
+function activityLines(ev: DisputeEvidence): string[] {
+  const out: string[] = [];
+  const log = ev.requestLog;
+  if (log && log.from) {
+    out.push(`Membership activity in our server's request log (their app requests, ${centralDay(log.from)} to ${centralDate(log.to ?? log.from)}; times Central):`);
+    const groups: { at: string; what: string; ok: boolean; n: number }[] = [];
+    for (const m of log.membership) {
+      const g = groups[groups.length - 1];
+      if (g && g.what === m.what && g.ok === m.ok && centralDateTime(g.at) === centralDateTime(m.at)) g.n++; else groups.push({ ...m, n: 1 });
+    }
+    for (const g of groups) out.push(`${centralDateTime(g.at).replace(" Central", "")} · ${g.what}${g.ok ? "" : " (failed)"}${g.n > 1 ? ` (${g.n} requests)` : ""}`);
+    if (!log.cancels) out.push("No request to cancel the membership.");
+  }
+  const bs = ev.memberBookings ?? [];
+  if (bs.length) {
+    if (out.length) out.push("");
+    out.push(`Matches booked with the membership before this charge: ${bs.length}`);
+    for (const b of bs) out.push(`${matchDay(b.startUtc, b.city)}, ${clock(b.startUtc, b.city)} · ${b.field ?? "field"}${b.city ? `, ${b.city}` : ""} · booked ${centralDateTime(b.bookedAt).replace(" Central", "").replace(/, \d{4},/, ",")}`);
+  }
+  return out;
+}
 
 /** "Dec 1, 2026" for a match start, in the match city's own day. */
 export function matchDay(iso: string, city: string | null | undefined): string {
@@ -979,7 +1074,8 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence, chatsAttache
     if (reqs) {
       const byClaim = reqs.filter((r) => new Date(r.at).getTime() < claimEnd);
       const first = reqs[0];
-      if (!byClaim.length) bullets.push(`No cancel request on or before ${claimShort}.${first ? ` Their first cancel request${chan(first.channel)} was ${centralDate(first.at)}.` : " They have sent no cancel request at all."}`);
+      const never = !first ? noCancelEverLine(ev, claimEnd, claimShort, chatsAttached) : null;
+      if (!byClaim.length) bullets.push(never ?? `No cancel request on or before ${claimShort}.${first ? ` Their first cancel request${chan(first.channel)} was ${centralDate(first.at)}.` : " They have sent no cancel request at all."}`);
       else {
         intro = `The cardholder says they cancelled${how ? ` ${how}` : ""} on ${ymdLabel(cl.date)}. Our records show:`;
         // Their cancel confirmation leads when it is the request (Ryan, 2026-12-16, dang): what the app told them.
@@ -989,8 +1085,12 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence, chatsAttache
         if (rt) bullets.push(rt);
       }
     }
+    // Membership bookings up to the claimed day, when no check-in shows play (Ryan, 2026-12-17, yazan).
+    if (!(ev.afterClaim?.matches ?? []).some((x) => x.checkedIn)) { const bk = bookingsBullet(ev, claimEnd, claimShort); if (bk) bullets.push(bk); }
     const su = signupLine(ev.terms ?? null);
     if (su) bullets.push(su);
+    // The retry line, when the cancel confirmation did not already bring it.
+    if (!bullets.some((b) => b.includes("automatic retry"))) { const rt = retryLine(ev, row.chargedAt, null); if (rt) bullets.push(rt); }
     for (const c of ev.renewalsAfterClaim ?? []) if (c.succeeded && !c.disputed && c.refundedCents === 0)
       bullets.push(`On ${centralDate(c.at)} they were charged the ${money(c.cents)} renewal. They paid it and did not dispute it.`);
     const played = (ev.afterClaim?.matches ?? []).filter((x) => x.checkedIn);
