@@ -42,6 +42,8 @@ export async function GET(req: Request) {
         underReview: review.length,
         won90: { count: won.length, cents: sum(won) },
         lost90: { count: lost.length, cents: sum(lost) },
+        // Lost disputes on deleted accounts over the whole list (one year): how often a deleted account costs us.
+        lostDeleted365: (() => { const xs = rows.filter((r) => r.status === "lost" && r.member?.deleted); return { count: xs.length, cents: sum(xs), lostAll: rows.filter((r) => r.status === "lost").length }; })(),
       },
     });
   } catch (e) {

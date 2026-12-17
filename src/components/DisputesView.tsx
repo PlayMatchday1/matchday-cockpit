@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  memberTitle, type AccountTrace,
   checklist, matchFeeChecklist, verdictOf, adviceOf, evidenceText, reasonLabel, money, centralDay, daysUntil, ymdLabel, STATUS_LABEL, CLAIM_CHANNELS,
   type DisputeRow, type DisputeEvidence, type DisputeBucket, type Verdict, type MatchFeeEvidence, type CheckItem,
 } from "@/lib/disputesModel";
@@ -197,7 +198,7 @@ export default function DisputesView() {
                     </td>
                     <td className="px-[12px] py-[10px]">
                       {r.member
-                        ? <><div className="font-semibold">{r.member.name ?? `Player ${r.member.userId}`}</div><div className="text-[12px]" style={{ color: C.muted }}>{r.member.city ?? ""}</div></>
+                        ? <><div className="font-semibold">{memberTitle(r.member)}</div><div className="text-[12px]" style={{ color: r.member.deleted ? C.amber : C.muted }}>{[r.member.deleted && "Deleted account", r.member.city].filter(Boolean).join(" · ")}</div></>
                         : <><div style={{ color: C.muted }}>Not matched to a member</div><a onClick={(e) => e.stopPropagation()} href={`${STRIPE}/disputes/${r.id}`} target="_blank" rel="noreferrer" className="text-[12px] underline" style={{ color: C.muted }}>Open in Stripe ↗</a></>}
                     </td>
                     <td className="px-[12px] py-[10px]"><div className="tabular-nums">{money(r.amountCents)}</div><div className="text-[12px]" style={{ color: C.muted }}>{r.chargedAt ? `charged ${centralDay(r.chargedAt)}` : ""}</div></td>
@@ -285,7 +286,7 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
     <div>
       <div className="border-b p-[20px]" style={{ borderColor: C.line }}>
         <div className="flex flex-wrap items-center gap-[10px]">
-          <h2 className="text-[20px] font-bold" style={{ color: C.dark }}>{r.member ? r.member.name ?? `Player ${r.member.userId}` : "Not matched to a member"}</h2>
+          <h2 className="text-[20px] font-bold" style={{ color: C.dark }}>{r.member ? memberTitle(r.member) : "Not matched to a member"}</h2>
           <Pill tone={r.bucket === "needs_response" ? "error" : "muted"}>{due}</Pill>
         </div>
         <div className="mt-[4px] text-[13px]" style={{ color: C.muted }}>
@@ -312,6 +313,7 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
           3-day email: {detail.alert.rows[0] ? (detail.alert.rows[0].outcome === "sent" ? `sent ${centralDay(detail.alert.rows[0].at)}` : detail.alert.rows[0].outcome === "not_sent_no_provider" ? "due but NOT sent (SENDGRID_API_KEY is not set)" : "failed") : detail.alert.provider ? "not sent yet" : "off until SENDGRID_API_KEY is set"}
         </div>}
         {ev?.backendNote && <div className="mt-[8px] text-[12px]" style={{ color: C.amber }}>{ev.backendNote}</div>}
+        {(ev?.account ?? mf?.account) && <AccountBox t={(ev?.account ?? mf?.account)!} userId={r.member?.userId ?? null} />}
         {hasPacket && <ClaimBox disputeId={r.id} claim={ev?.claim ?? mf?.claim ?? null} onSaved={onReload} />}
       </div>
 
@@ -355,6 +357,37 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
         </div>
         {copyState && <div className="mt-[8px] text-[12px]" style={{ color: copyState.startsWith("Copied.") ? C.green : C.red }}>{copyState}</div>}
       </div>
+    </div>
+  );
+}
+
+/** A deleted account: who it was, when it went, and any other account the same person holds (Ryan, 2026-12-16). */
+function AccountBox({ t, userId }: { t: AccountTrace; userId: number | null }) {
+  const d = t.deleted;
+  const line = (label: string, v: (string | null | undefined)[]) => {
+    const x = v.filter(Boolean);
+    return x.length ? <div><span style={{ color: C.muted }}>{label}: </span>{x.join(" · ")}</div> : null;
+  };
+  return (
+    <div className="mt-[10px] rounded-[10px] border px-[12px] py-[10px] text-[12.5px]" style={{ borderColor: C.line }}>
+      <div className="font-bold" style={{ color: C.amber }}>Deleted account{d?.deletedAt ? ` (deleted ${centralDay(d.deletedAt)}, ${new Date(d.deletedAt).getUTCFullYear()})` : " (deletion date not found)"}</div>
+      {userId != null && <div style={{ color: C.muted }}>MatchDay player {userId}</div>}
+      {line("On the Stripe customer", [d?.stripe?.name, d?.stripe?.email, d?.stripe?.phone])}
+      {line("Last known in MatchDay", [d?.last?.name, d?.last?.email, d?.last?.phone])}
+      {t.linked.length === 0
+        ? <div className="mt-[4px]" style={{ color: C.muted }}>No other account with the same card, email or phone.</div>
+        : t.linked.map((l) => (
+          <div key={l.userId} className="mt-[6px] rounded-[8px] px-[10px] py-[6px]" style={{ background: "#f3f6f4" }}>
+            <div className="font-semibold">{l.via.includes("card") ? "Same card" : `Same ${l.via.join(" and ")}`} used by player {l.userId}{l.name ? ` (${l.name})` : ""}{l.deleted ? ", also deleted" : ""}</div>
+            <div style={{ color: C.muted }}>
+              {[l.createdAt && `joined ${centralDay(l.createdAt)}, ${new Date(l.createdAt).getUTCFullYear()}`,
+                l.bookingsTotal != null && `${l.bookingsTotal} ${l.bookingsTotal === 1 ? "booking" : "bookings"}`,
+                l.lastBookedAt && `last booked ${centralDay(l.lastBookedAt)}`,
+                l.periodMatches && `${l.periodMatches.length} in the charged period${l.periodMatches.length ? ` (${l.periodMatches.filter((m) => m.checkedIn).length} checked in)` : ""}`,
+                `matched by ${l.via.join(", ")}`].filter(Boolean).join(" · ")}
+            </div>
+          </div>))}
+      <div className="mt-[4px] text-[11.5px]" style={{ color: C.muted }}>Card search: {t.cardSearch}.{d?.notes.length ? ` ${d.notes.join(" ")}` : ""}</div>
     </div>
   );
 }

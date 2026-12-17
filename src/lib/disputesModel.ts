@@ -26,7 +26,50 @@ export type DisputeMember = {
   name: string | null;
   city: string | null;
   membershipId: number | null;
-  via: "invoice" | "customer" | "backend";
+  via: "invoice" | "customer" | "backend" | "charges";
+  /** The MatchDay account was deleted (MatchDay renames it "Deleted Account", email del_…@playmatchday.com). */
+  deleted?: boolean;
+  /** The cardholder's name on the disputed charge (Stripe billing details), shown when the account was deleted. */
+  cardName?: string | null;
+};
+
+/** The member's name for the list and header: a deleted account shows the cardholder's name from the charge. */
+export function memberTitle(m: DisputeMember): string {
+  if (m.deleted) return m.cardName ?? "Deleted account";
+  return m.name ?? `Player ${m.userId}`;
+}
+
+/** A deleted MatchDay account behind a dispute: who it was and when it went (Ryan, 2026-12-16). */
+export type DeletedTrace = {
+  /** deleted_users.created_at, from GET /admin/players/deleted?id=; null when it could not be read. */
+  deletedAt: string | null;
+  /** What the account held when it was deleted (deleted_users). */
+  last: { name: string | null; email: string | null; phone: string | null } | null;
+  /** The Stripe customer on the charge: name, email and phone as Stripe holds them. */
+  stripe: { name: string | null; email: string | null; phone: string | null } | null;
+  /** Reads that failed, in words; empty when everything was read. */
+  notes: string[];
+};
+
+/** Another MatchDay account the same person holds: the same card, email or phone. */
+export type LinkedAccount = {
+  userId: number;
+  name: string | null;
+  createdAt: string | null;
+  deleted: boolean;
+  via: ("card" | "email" | "phone")[];
+  /** Matches held in the disputed charge's period on this account (same rule as the member's own). */
+  periodMatches: PeriodMatch[] | null;
+  bookingsTotal: number | null;
+  lastBookedAt: string | null;
+};
+
+/** Everything we found about the person behind a dispute beyond the matched account. */
+export type AccountTrace = {
+  deleted: DeletedTrace | null;
+  linked: LinkedAccount[];
+  /** How the card search went: "searched" (n other charges), or why it could not run. */
+  cardSearch: string;
 };
 
 /** One row of the list. NO IP, NO DEVICE, NO EMAIL: the list never carries them. */
@@ -208,7 +251,14 @@ export type DisputeEvidence = {
   renewalsAfterClaim?: { at: string; cents: number; succeeded: boolean; disputed: boolean; refundedCents: number }[] | null;
   /** Membership invoices left open or uncollectible before the disputed charge (null = not read). */
   unpaidBefore?: number | null;
+  /** A deleted account, other accounts the same person holds, and how the card search went. */
+  account?: AccountTrace | null;
+  /** Their memberships before this charge: how many, since when, membership matches played (null = not read). */
+  history?: MembershipHistory | null;
 };
+
+/** Membership spots (FREE) checked in before the disputed charge, over every membership the player has held. */
+export type MembershipHistory = { memberships: number; firstJoinedAt: string | null; matchesPlayed: number; lastPlayedAt: string | null };
 
 // ── Match-fee disputes ────────────────────────────────────────────────────────────────────────
 /** One roster row the disputed charge paid for (mdapi_match_players on the charge's payment intent). */
@@ -221,6 +271,7 @@ export type FeeBooking = {
 };
 export type CreditWrite = { at: string; cents: number | null; outcome: string };
 export type MatchFeeEvidence = {
+  account?: AccountTrace | null;
   refunds?: { at: string; cents: number }[] | null;
   claim?: CancelClaim | null;
   /** How the booking was found: the charge's payment intent on the roster, or the charge's matchId. */
