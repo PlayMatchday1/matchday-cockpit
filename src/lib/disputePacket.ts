@@ -111,6 +111,10 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
     try { return await download(path); } catch (e) { readErrors[key] = `${e instanceof Error ? e.message : "Could not read the file"}. It is left out.`; return null; }
   };
 
+  // "Not as described" whose bank form says they cancelled (Ryan, 2026-12-17, Omar / AHMAD): the use and the real
+  // cancel go together under service_documentation (timeline first), the signup screen stays the signature, and the
+  // cancel sheet screen and signup record start off.
+  const puClaim = row.reason === "product_unacceptable" && !!ev?.claim;
   // Generated records.
   if (row.member && (ev || mf)) {
     const extras = await readExtras(row, ev, mf, ev?.invoiceId ?? null);
@@ -125,8 +129,8 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
       const zeroUsage = doc.kind === "usage" && (ev?.periodMatches ?? []).filter((x) => x.checkedIn).length === 0;
       // Match history is on for "not as described", where it is the answer; elsewhere it waits to be switched on.
       const historyOff = doc.kind === "history" && row.reason !== "product_unacceptable";
-      sources.push({ key: `record:${doc.kind}`, source: "record", field: RECORD_FIELD[doc.kind as RecordKind], title: doc.title, pngs: hit.pngs,
-        defaultOn: !zeroUsage && !historyOff,
+      sources.push({ key: `record:${doc.kind}`, source: "record", field: puClaim && doc.kind === "cancel" ? "service_documentation" : RECORD_FIELD[doc.kind as RecordKind], title: doc.title, pngs: hit.pngs,
+        defaultOn: !zeroUsage && !historyOff && !(puClaim && doc.kind === "signup"),
         excludedWhy: zeroUsage ? "Off to start with: it shows no matches played in the charged period, which does not help. Include it if you want the bank to see it."
           : historyOff ? "Off to start with: it answers a 'not as described' claim. Include it if their history helps here." : undefined });
     }
@@ -137,6 +141,7 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
   const plan = screenPlan(ev, row.isMembershipCharge, lib.screens, lib.enabled);
   screenNotes.push(...plan.notes);
   for (const pk of plan.picks) {
+    if (puClaim && pk.field === "cancellation_policy") continue;
     const s = lib.screens.find((x) => x.id === pk.screen.id)!;
     const bytes = await fetchOr(`screen:${s.id}`, s.storagePath);
     if (bytes) sources.push({ key: `screen:${s.id}`, source: "screen", field: pk.field, title: pk.title, caption: pk.caption, contentType: s.contentType, bytes });
@@ -157,7 +162,7 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
   const pay = sources.find((x) => x.key === "record:payments");
   const rest = sources.filter((x) => x !== tl && !(refunded && x === pay));
   const firstField = [...rest, ...(refunded && pay ? [pay] : [])].map((x) => x.field).sort((a, b) => FILE_FIELD_KEYS.indexOf(a) - FILE_FIELD_KEYS.indexOf(b))[0] ?? "uncategorized_file";
-  if (tl) tl.field = firstField;
+  if (tl) tl.field = puClaim ? "service_documentation" : firstField;
   if (refunded && pay) pay.field = firstField;
   const rank = (s: Source) => (s === tl ? -2 : refunded && s === pay ? -1 : s.source === "screen" ? 0 : s.source === "record" ? 1 : 2);
   sources.sort((a, b) => FILE_FIELD_KEYS.indexOf(a.field) - FILE_FIELD_KEYS.indexOf(b.field) || rank(a) - rank(b));

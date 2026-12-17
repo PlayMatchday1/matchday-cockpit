@@ -330,10 +330,14 @@ export type CustomerHistory = {
   /** Every attempt on the customer after the disputed charge, declined ones included (newest 100). null = not read. */
   laterCharges?: LaterCharge[] | null;
   laterChargesTruncated?: boolean;
+  /** Other Stripe customers charged on the same card (fingerprint search); "not as described" only. */
+  otherAccounts?: OtherAccount[] | null;
   /** Stripe's own Visa Compelling Evidence 3.0 eligibility for this dispute, raw: status and required actions. */
   ce3: { status: string | null; requiredActions: string[] } | null;
   readError: string | null;
 };
+export type OtherAccount = { customerId: string; userId: number | null; paid: number; disputed: { at: string; cents: number }[];
+  /** Matches both were marked present at; null = not read. */ sharedPlayed: number | null };
 export type LaterCharge = { id: string; at: string; cents: number; ok: boolean; code: string | null; last4: string | null; brand: string | null;
   sameCard: boolean | null; disputed: boolean; refundedCents: number; matchId: number | null; kind: "match" | "membership";
   /** Stripe's outcome.rule when a rule or risk control blocked it, raw id (e.g. the fraudulent dispute risk control). */
@@ -890,6 +894,59 @@ function periodLog(ev: DisputeEvidence): string[] {
       return `${centralDateTime(m.startUtc).replace(" Central", "")} · ${m.field ?? "field"}${m.city ? `, ${m.city}` : ""} · ${m.checkedIn ? "played, marked present" : "booked"}${m.bookedAt ? ` · booked ${centralDateTime(m.bookedAt).replace(" Central", "")}${ip ? ` from IP ${ip}` : ""}` : ""}`;
     })];
 }
+/** The first in-app cancel we hold (request log, else the cancel record), ISO. */
+function firstAppCancel(ev: DisputeEvidence): string | null {
+  const ts = [...(ev.requestLog?.membership ?? []).filter((m) => m.what === "Cancelled the membership" && m.ok).map((m) => m.at),
+    ...(ev.cancelRequests ?? []).filter((r) => r.channel === "app").map((r) => r.at)].sort();
+  return ts[0] ?? null;
+}
+const gapLabel = (from: string, to: string) => {
+  const d = Math.round((new Date(to).getTime() - new Date(from).getTime()) / 86_400_000);
+  return d >= 6 && d <= 8 ? "a week" : `${d} ${d === 1 ? "day" : "days"}`;
+};
+/** "Not as described" with a bank-claimed cancel date (Ryan, 2026-12-17, Omar / AHMAD). Short, in the order the bank
+ *  reads it: what it is and that they agreed, no cancel on the claimed date, use, the real cancel, the other account. */
+function claimedCancelRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
+  const cl = ev.claim!;
+  const t = ev.terms;
+  const ch = ev.customerHistory;
+  const joined = ev.membership?.joinedAt ?? null;
+  const cancelAt = firstAppCancel(ev);
+  const charged = row.chargedAt;
+  const b: string[] = [];
+  const signup = joined ? (ch?.priorCharges ?? []).find((c) => c.sameCard && !c.disputed && Math.abs(new Date(c.at).getTime() - new Date(joined).getTime()) < 30 * 60_000) : null;
+  b.push(`This is a monthly MatchDay membership: unlimited pickup soccer matches, booked in the MatchDay app.${joined ? ` They joined it in the app on their own account on ${centralDate(joined)}${t?.ipAddress ? ` (${t.appVersion && !isOlderAppTerms(t) ? `app ${t.appVersion}, ` : ""}IP ${t.ipAddress})` : ""}${t?.chargeText && !isOlderAppTerms(t) ? ` and agreed to: "${t.chargeText.replace(/\n/g, " / ")}"` : ""}.` : ""}${signup ? ` The ${money(signup.cents)} signup charge on the same card was not disputed.` : ""}`);
+  const rl = ev.requestLog;
+  const fromCreation = rl?.from && ch?.accountCreatedAt && Math.abs(new Date(rl.from).getTime() - new Date(ch.accountCreatedAt).getTime()) < 10 * 60_000;
+  const noChats = ev.chats != null && ev.chats.length === 0;
+  if (rl?.from) b.push(`There was no cancel on ${ymdLabel(cl.date)}. Our server's log of ${fromCreation ? `every app request on their account since it was created (${centralDay(rl.from)})` : `their app requests (from ${centralDay(rl.from)})`} has no cancel request${cancelAt ? ` before ${centralDay(cancelAt)}` : ""}${noChats ? ", and they sent us no support messages" : ""}.`);
+  const htd = ev.historyToDate;
+  const pp = (ev.periodMatches ?? []).filter((m) => m.checkedIn && m.paidStatus !== "PAID");
+  if (htd && htd.matchesPlayed > 0) b.push(`They played ${htd.matchesPlayed} ${htd.matchesPlayed === 1 ? "match" : "matches"} with the membership, each marked present by the match manager${pp.length ? `, ${pp.length} of them in the period this charge paid for: ${countedDays(pp)}${placesOf(pp) ? ` at ${placesOf(pp)}` : ""}` : ""}.`);
+  const m = ev.membership;
+  if (cancelAt) b.push(`They cancelled in the app on ${centralDate(cancelAt)}${charged && cancelAt > charged ? `, ${gapLabel(charged, cancelAt)} after this ${centralDay(ev.invoice?.billedAt ?? charged)} charge` : ""}.${m?.cancelReason && NEUTRAL_CANCEL_REASONS.has(m.cancelReason) ? ` The reason they chose was "${m.cancelReason}", not a problem with the membership.` : ""}`);
+  for (const o of ch?.otherAccounts ?? []) {
+    const d = o.disputed[0];
+    b.push(`The same card pays for a second MatchDay account${o.sharedPlayed ? ", a different player who played the same matches on the same nights" : ""}.${d ? ` Its ${centralDay(d.at)} ${d.cents === row.amountCents ? "renewal" : "charge"} is disputed the same way.` : ""}`);
+  }
+  return [`The cardholder says they cancelled on ${ymdLabel(cl.date)} and were still charged. Our records show they did not cancel until ${cancelAt && charged ? `${gapLabel(charged, cancelAt)} after this charge` : "later"}, and kept using the membership:`, ...b.map((x) => `- ${x}`)].join("\n");
+}
+/** The activity log for it, Central: signup, signup charge, each match played, the cancel, and the log's span. */
+function claimedCancelLog(ev: DisputeEvidence): string[] {
+  const tl = (iso: string) => centralDateTime(iso).replace(" Central", "");
+  const t = ev.terms, ch = ev.customerHistory, joined = ev.membership?.joinedAt ?? null;
+  const ev2: { at: string; line: string }[] = [];
+  if (ch?.accountCreatedAt) ev2.push({ at: ch.accountCreatedAt, line: "MatchDay account created" });
+  if (joined) ev2.push({ at: joined, line: `Joined the membership in the MatchDay app${t?.ipAddress ? ` (${t.appVersion ? `app ${t.appVersion}, ` : ""}IP ${t.ipAddress})` : ""}` });
+  for (const c of (ch?.priorCharges ?? []).filter((c) => c.sameCard)) ev2.push({ at: c.at, line: `Paid ${money(c.cents)} (${c.kind === "match" ? "match spot" : "membership"}) with the same card${c.disputed ? ", disputed" : ", not disputed"}` });
+  for (const x of ev.historyToDate?.matches ?? []) ev2.push({ at: x.startUtc, line: `Played a membership match${x.field ? ` at ${x.field}${x.city ? `, ${x.city}` : ""}` : ""} (marked present by the match manager)` });
+  const c = firstAppCancel(ev);
+  if (c) ev2.push({ at: c, line: `Cancelled the membership in the app${ev.membership?.cancelReason ? ` (reason: "${ev.membership.cancelReason}")` : ""}` });
+  ev2.sort((a, b) => a.at.localeCompare(b.at));
+  const rl = ev.requestLog;
+  return ["Times are Central.", ...ev2.map((e) => `${tl(e.at)} · ${e.line}`),
+    rl?.from ? `No request to cancel ${c ? `before ${centralDay(c)} ` : ""}in our server's log of their app requests (${centralDay(rl.from)} to ${centralDate(rl.to ?? rl.from)}).` : null].filter((x): x is string => !!x);
+}
 /** The short rebuttal for an unauthorized-charge claim. */
 export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
   const a = authorizationOf(row, ev);
@@ -1024,7 +1081,17 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
   put("customer_name", [name]);
   put("customer_email_address", [email]);
 
-  if (ev && row.isMembershipCharge && row.reason === "product_unacceptable") {
+  if (ev && row.isMembershipCharge && row.reason === "product_unacceptable" && ev.claim) {
+    // "Not as described" on Stripe, but the bank's form says they cancelled (Ryan, 2026-12-17, Omar / AHMAD): answer
+    // the cancel date first, then the use. The policy line only where the app saved what they saw (terms 2026-11).
+    const t = ev.terms;
+    put("product_description", [membershipLine(row, ev)]);
+    put("customer_purchase_ip", [t?.ipAddress]);
+    put("service_date", [ev.period && `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
+    if (t && t.termsVersion === "2026-11" && t.chargeText) put("cancellation_policy_disclosure", policyDisclosure(t, ev.membership?.joinedAt));
+    put("access_activity_log", claimedCancelLog(ev));
+    put("uncategorized_text", [refunded, claimedCancelRebuttal(row, ev)]);
+  } else if (ev && row.isMembershipCharge && row.reason === "product_unacceptable") {
     // Not as described (Ryan, 2026-12-16): what the membership is, that they used it, complaints on file or none.
     // Stripe's fields for this reason: product_description, access_activity_log, uncategorized_text (the rebuttal);
     // no cancellation_rebuttal and no cancellation disclosure, which answer a different claim.

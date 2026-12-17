@@ -24,7 +24,7 @@ import {
   bucketOf, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
   type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite, type CancelClaim, type CancelRequest,
   type AccountTrace, type LinkedAccount, type MembershipHistory,
-  type RequestLogSummary, type MemberBooking, type CustomerHistory, type PriorCharge, type LaterCharge, type AccountBooking, type JoinRequests,
+  type RequestLogSummary, type MemberBooking, type CustomerHistory, type PriorCharge, type LaterCharge, type AccountBooking, type JoinRequests, type OtherAccount,
 } from "@/lib/disputesModel";
 
 const CACHE_MS = 3 * 60_000;
@@ -346,9 +346,12 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   const account = row.member.deleted ? await readAccountTrace(row, row.member.userId, period) : null;
   const history = row.chargedAt ? await readHistory(row.member.userId, row.chargedAt) : null;
   const requestLog = await readRequestLog(row.member.userId);
-  const customerHistory = isFraudReason(row.reason) ? await readCustomerHistory(row, row.member.userId) : null;
+  // "Not as described" too (Ryan, 2026-12-17, Omar / AHMAD): the signup charge, and other accounts on the same card.
+  const wantsHistory = isFraudReason(row.reason) || row.reason === "product_unacceptable";
+  const customerHistory = wantsHistory ? await readCustomerHistory(row, row.member.userId, row.reason === "product_unacceptable") : null;
+  if (customerHistory?.otherAccounts?.length) await readSharedPlay(row.member.userId, customerHistory.otherAccounts);
   // Unauthorized (Ryan, 2026-12-17, Jeremy): membership play to today, and the IP of each booking request.
-  const historyToDate = isFraudReason(row.reason) ? await readHistory(row.member.userId, new Date().toISOString()) : null;
+  const historyToDate = wantsHistory ? await readHistory(row.member.userId, new Date().toISOString()) : null;
   const joinRequests = isFraudReason(row.reason) ? await readJoinRequests(row.member.userId) : null;
   const memberBookings = membership?.joinedAt && row.chargedAt ? await readMemberBookings(row.member.userId, membership.joinedAt, row.chargedAt) : null;
   const membershipStatus = membership ? await (async () => {
@@ -672,7 +675,7 @@ async function readAccountTrace(row: DisputeRow, userId: number, period: { start
  * customer before the disputed one (same card by fingerprint), and Stripe's CE 3.0 eligibility. Four Stripe reads,
  * this dispute only, no retries; a failed read leaves the rest null and says so.
  */
-async function readCustomerHistory(row: DisputeRow, userId: number): Promise<CustomerHistory> {
+async function readCustomerHistory(row: DisputeRow, userId: number, otherAccounts = false): Promise<CustomerHistory> {
   const sb = makeServerClient();
   const { data: u } = await sb.from("mdapi_users").select("created_at").eq("id", userId).limit(1);
   const out: CustomerHistory = { accountCreatedAt: (u?.[0]?.created_at as string | undefined) ?? null, stripeCustomerSince: null, card: null,
@@ -718,6 +721,22 @@ async function readCustomerHistory(row: DisputeRow, userId: number): Promise<Cus
             kind: c.metadata?.matchId || c.metadata?.userMatchId ? "match" : "membership" };
         }).sort((a, b) => a.at.localeCompare(b.at));
       }
+      // Other Stripe customers paying with the same card (one search by fingerprint, no retries): who, and which of
+      // their charges are disputed.
+      if (otherAccounts && fp && /^[A-Za-z0-9]+$/.test(fp)) {
+        const res = await stripe.charges.search({ query: `payment_method_details.card.fingerprint:"${fp}"`, limit: 100 }, opt);
+        const by = new Map<string, OtherAccount>();
+        for (const c of res.data) {
+          const cus = typeof c.customer === "string" ? c.customer : c.customer?.id ?? null;
+          if (!cus || cus === row.customerId) continue;
+          const o = by.get(cus) ?? { customerId: cus, userId: null, paid: 0, disputed: [], sharedPlayed: null };
+          if (!o.userId && c.metadata?.userId) o.userId = Number(c.metadata.userId) || null;
+          if (c.status === "succeeded" && c.paid) o.paid++;
+          if (c.disputed) o.disputed.push({ at: new Date(c.created * 1000).toISOString(), cents: c.amount });
+          by.set(cus, o);
+        }
+        out.otherAccounts = [...by.values()];
+      }
       // When each other disputed charge's dispute was opened: one read per disputed charge, no retries.
       for (const c of [...(out.priorCharges ?? []), ...(out.laterCharges ?? [])].filter((x) => x.disputed)) {
         const ds = await stripe.disputes.list({ charge: c.id, limit: 1 }, opt);
@@ -730,6 +749,22 @@ async function readCustomerHistory(row: DisputeRow, userId: number): Promise<Cus
   return out;
 }
 const isFraudReason = (r: string) => r === "fraudulent" || r === "unrecognized";
+
+/** Matches both players were marked present at (same match), for each other account on the same card. */
+async function readSharedPlay(userId: number, others: OtherAccount[]): Promise<void> {
+  const sb = makeServerClient();
+  const present = async (u: number) => {
+    const { data, error } = await sb.from("mdapi_match_players").select("match_api_id").eq("user_id", u).is("deleted_at", null)
+      .eq("is_cancelled", false).in("user_status", ["ON_TIME", "LATE"]).limit(2000);
+    return error ? null : new Set((data ?? []).map((r) => Number(r.match_api_id)));
+  };
+  const mine = await present(userId);
+  for (const o of others) {
+    if (!o.userId || !mine) continue;
+    const theirs = await present(o.userId);
+    o.sharedPlayed = theirs ? [...theirs].filter((m) => mine.has(m)).length : null;
+  }
+}
 
 /** Every roster row on their account (not deleted), with its match, oldest booking first. WAITING = a checkout that
  *  never settled (a declined card leaves one). For "I did not authorize this" on a match fee. */
