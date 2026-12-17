@@ -10333,3 +10333,10 @@ until confirmed.
 - **Stripe pre-fills `customer_purchase_ip`** on match-fee disputes (both of Nelson's: 172.58.49.31 before we staged). Staging fills only empty fields, so ours is not sent there; it is in the text.
 - A guest spot is a second roster row (`user_type: "GUEST"`, no payment_intent_id) on the same charge.
 - **Which rule (2026-12-17):** `charge.outcome.rule` on both of Nelson's blocked attempts (ch_3UdcwP…, ch_3Ug8ND…07iA) is `block_if_high_fraud_dispute_score`; the dashboard calls it "Payment blocked by the fraudulent dispute risk control", with Radar's fraudulent-dispute risk "Highest". It is a predicted-risk score, not a check that the card has an open dispute, so the text must not say "because the card had an open dispute" (Ryan chose the neutral line: "We did not take those payments", and the log says "payment not taken"; `feeFraudRebuttal` in `src/lib/disputesModel.ts`).
+
+### Jeremy (player 88250), two unauthorized renewals (2026-12-17)
+
+- The card on both disputed renewals is **Mastercard** 8518 (`payment_method_details.card` on the disputed charges), not Visa.
+- $34.83 on Oct 16 is the `subscription_create` invoice of membership 42047 (stripe_member_invoices in_1URIMl…, paid 21:22Z, 14 min after the membership's activation 21:08Z): the first charge of a re-join. His first membership 39636 (Aug 27) is `CANCELED` in mdapi_subscriptions with no `canceledAt` from the backend, so "never cancelled" is said of the current membership only.
+- Request log: `POST /subscriptions/:id/payment-methods/setup-intent` then three `PATCH /subscriptions/:id/payment-methods` 200 on 2026-12-09 03:44–03:46Z, three days before both disputes opened (2026-12-12): he changed the membership's card in the app.
+- Stripe pre-fills `customer_purchase_ip` (67.226.73.118) and `customer_name` ("Jeremiah Jjuuko") on both; ours are not sent over them.
