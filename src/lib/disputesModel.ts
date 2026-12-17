@@ -1040,6 +1040,16 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
       chatsAttached && cancelChats && (cancelChats.length ? `They wrote to support about cancelling on ${cancelChats.map((r) => centralDate(r.at)).join(", ")}.` : "No support messages asking to cancel."),
     ].filter(Boolean).join(" ") || "";
     if (!out.uncategorized_text) delete out.uncategorized_text;
+  } else if (mf && isFraud(row) && mf.accountBookings && mf.customerHistory?.laterCharges) {
+    // Unauthorized match fee (Ryan, 2026-12-17, Nelson Reyes): Stripe's fraud fields. The booking on their own
+    // account, the play, the other charges on the same card, and what they did with the card after the dispute.
+    const bs = mf.bookings ?? [];
+    const b = bs[0];
+    put("product_description", [b && `${bs.length === 1 ? "One spot" : `${bs.length} spots`} in a MatchDay pickup soccer match (${matchLine(b)}), booked in the MatchDay app.`]);
+    put("customer_purchase_ip", [b?.bookedAt ? joinIp(mf, b.bookedAt) : null]);
+    put("service_date", [b?.startUtc && centralDate(b.startUtc)]);
+    put("access_activity_log", feeFraudLog(row, mf));
+    put("uncategorized_text", [refunded, feeFraudRebuttal(row, mf)]);
   } else if (mf) {
     const bs = mf.bookings ?? [];
     const b = bs[0];
@@ -1057,6 +1067,93 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
   }
   if (refunded && !out.cancellation_rebuttal && !out.refund_refusal_explanation) out.uncategorized_text = [refunded, out.uncategorized_text].filter(Boolean).join("\n");
   return out;
+}
+
+// ── Unauthorized match fees ───────────────────────────────────────────────────────────────────
+/** The IP of the app's "join a match" request that made this booking (our request log, from 2026-11-06), or null. */
+function joinIp(mf: MatchFeeEvidence, bookedAt: string): string | null {
+  const t = new Date(bookedAt).getTime();
+  const j = (mf.joinRequests?.joins ?? []).filter((x) => x.status < 400 && x.ip && Math.abs(new Date(x.at).getTime() - t) < 2 * 60_000);
+  return j[0]?.ip ?? null;
+}
+const cardOf = (c: { brand: string | null; last4: string | null } | null | undefined) => c?.last4 ? `${cardBrand(c.brand)} •••• ${c.last4}` : "the card";
+const shortDay = (iso: string, city: string | null) => matchDay(iso, city).replace(/, \d{4}$/, "");
+/** A charge's roster rows on the account: the match it paid for (charge metadata matchId). */
+const rowsOf = (mf: MatchFeeEvidence, matchId: number | null | undefined) => (mf.accountBookings ?? []).filter((r) => matchId != null && r.matchId === matchId);
+const playedRow = (r: AccountBooking) => PLAYED(r.userStatus) && !r.isCancelled && !r.matchCancelled;
+const BLOCKED = (code: string | null) => code === "rule" || code === "highest_risk_level" || code === "elevated_risk_level";
+/** What happened with each attempt after the dispute opened, grouped by match, oldest first. */
+function afterDispute(row: DisputeRow, mf: MatchFeeEvidence) {
+  const later = (mf.customerHistory?.laterCharges ?? []).filter((c) => c.at > row.createdAt && c.kind === "match");
+  const byMatch = new Map<number, LaterCharge[]>();
+  for (const c of later) if (c.matchId != null) byMatch.set(c.matchId, [...(byMatch.get(c.matchId) ?? []), c]);
+  return [...byMatch.entries()].map(([matchId, cs]) => ({ matchId, cs, rows: rowsOf(mf, matchId) }));
+}
+function feeFraudRebuttal(row: DisputeRow, mf: MatchFeeEvidence): string {
+  const ch = mf.customerHistory!;
+  const card = cardOf(ch.card);
+  const bs = mf.bookings ?? [];
+  const b = bs[0];
+  const out: string[] = [];
+  const pid = row.member?.userId;
+  if (b) {
+    const ip = b.bookedAt ? joinIp(mf, b.bookedAt) : null;
+    out.push(`The charge paid for a spot they booked in the MatchDay app on their own account (player ${pid}${ch.accountCreatedAt ? `, account since ${centralDate(ch.accountCreatedAt)}` : ""})${ip ? ` from IP ${ip}` : ""}, for the ${b.startUtc ? matchTime(b.startUtc, b.city) : ""} match at ${b.field ?? "a MatchDay field"}${b.city ? `, ${b.city}` : ""}. It was paid with ${card}.`);
+    const p = bs.filter((x) => PLAYED(x.userStatus) && !x.isCancelled);
+    if (p.length) out.push(`They played it: on the roster (${p.map((x) => `team ${x.team}, spot ${x.playerNumber}`).join("; ")}) and marked present by the match manager.`);
+  }
+  // The other charges on the same card, before and after this one.
+  const others = [...(ch.priorCharges ?? []).filter((c) => c.sameCard && c.kind === "match"), ...(ch.laterCharges ?? []).filter((c) => c.ok && c.sameCard && c.kind === "match")];
+  for (const c of others) {
+    const r = rowsOf(mf, c.matchId).find((x) => x.paidStatus === "PAID" && x.userType === "PLAYER");
+    const ip = r ? joinIp(mf, r.bookedAt) : null;
+    out.push(`The same ${card} paid ${money(c.cents)} for their ${r?.startUtc ? shortDay(r.startUtc, r.city) : centralDay(c.at)} match${r?.field ? ` at ${r.field}` : ""}${ip ? ` (booked in the app from IP ${ip})` : ""}${r && playedRow(r) ? ", which they also played, marked present" : ""}.${c.disputed ? " That charge is disputed too." : ""}`);
+  }
+  // After the dispute opened: attempts on the same card, and what they paid with instead.
+  const after = afterDispute(row, mf);
+  const tries = after.flatMap((a) => a.cs.filter((c) => c.sameCard && !c.ok));
+  if (tries.length) {
+    const blocked = tries.every((c) => BLOCKED(c.code));
+    out.push(`After this dispute was opened on ${centralDate(row.createdAt)}, they kept trying to pay us with the same ${card} in the app, booking matches on ${dayList(tries.map((c) => centralDate(c.at)))}. ${tries.length === 2 ? "Both attempts were" : tries.length === 1 ? "The attempt was" : "Each attempt was"} ${blocked ? "blocked by our payment processor's fraud screening (Stripe Radar)" : "declined"}.`);
+    for (const a of after) {
+      const paid = a.cs.find((c) => c.ok && c.sameCard === false);
+      if (!paid) continue;
+      const rs = a.rows.filter((r) => r.paidStatus === "PAID");
+      const r = rs.find((x) => x.userType === "PLAYER") ?? rs[0];
+      const guests = rs.filter((x) => x.userType === "GUEST").length;
+      out.push(`On ${centralDate(paid.at)} they then paid ${money(paid.cents)} with another card (${cardOf(paid)})${guests ? ` for ${rs.length} spots, theirs and ${guests === 1 ? "a guest's" : `${guests} guests'`},` : ""}${r && playedRow(r) ? ` and played that ${r.startUtc && shortDay(r.startUtc, r.city) === shortDay(paid.at, r.city) ? "evening's" : `${r.startUtc ? shortDay(r.startUtc, r.city) : ""}`} match${r.field ? ` at ${r.field}` : ""}, marked present` : ""}.`);
+    }
+  }
+  return ["The cardholder says they did not authorize this charge. Our records show they did:", ...out.map((x) => `- ${x}`)].join("\n");
+}
+/** The account's whole story in Central time: account, every booking and payment attempt, play. */
+function feeFraudLog(row: DisputeRow, mf: MatchFeeEvidence): string[] {
+  const ch = mf.customerHistory!;
+  const t = (iso: string) => centralDateTime(iso).replace(" Central", "");
+  const ev: { at: string; line: string }[] = [];
+  if (ch.accountCreatedAt) ev.push({ at: ch.accountCreatedAt, line: `MatchDay account created (player ${row.member?.userId})` });
+  const charges = [...(ch.priorCharges ?? []).map((c) => ({ ...c, ok: true, code: null as string | null, brand: ch.card?.brand ?? null })),
+    ...(row.chargedAt ? [{ id: row.chargeId ?? "", at: row.chargedAt, cents: row.amountCents, ok: true, code: null, last4: ch.card?.last4 ?? null, brand: ch.card?.brand ?? null, sameCard: true, disputed: true, matchId: row.chargeMatchId, kind: "match" as const, refundedCents: 0 }] : []),
+    ...(ch.laterCharges ?? [])];
+  const byMatch = new Map<number, AccountBooking[]>();
+  for (const r of mf.accountBookings ?? []) byMatch.set(r.matchId, [...(byMatch.get(r.matchId) ?? []), r]);
+  for (const [, rs] of byMatch) {
+    const r = rs.find((x) => x.userType === "PLAYER") ?? rs[0];
+    const ip = joinIp(mf, r.bookedAt);
+    const n = rs.length;
+    const waiting = rs.every((x) => x.paidStatus === "WAITING");
+    ev.push({ at: r.bookedAt, line: `${waiting ? "Tried to book" : "Booked"} ${n === 1 ? "a spot" : `${n} spots (theirs and ${n - 1 === 1 ? "a guest's" : `${n - 1} guests'`})`} in the ${r.startUtc ? `${shortDay(r.startUtc, r.city)}, ${clock(r.startUtc, r.city)}` : ""} match at ${r.field ?? "a MatchDay field"}${r.city ? `, ${r.city}` : ""} in the app${ip ? ` from IP ${ip}` : ""}${waiting ? " (checkout not completed, no spot held)" : ""}` });
+    if (r.startUtc && playedRow(r)) ev.push({ at: r.startUtc, line: `Played${r.field ? ` at ${r.field}` : ""}, marked present by the match manager${n > 1 ? `, with their ${n - 1 === 1 ? "guest" : "guests"}` : ""} (team ${r.team}, spot ${r.playerNumber})` });
+  }
+  for (const c of charges) {
+    const isThis = c.id === row.chargeId;
+    ev.push({ at: c.at, line: c.ok
+      ? `Paid ${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}${isThis ? " (this disputed charge)" : c.disputed ? " (disputed)" : ""}`
+      : `${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}: ${BLOCKED(c.code) ? "blocked by Stripe Radar" : `declined${c.code ? ` (${c.code})` : ""}`}` });
+  }
+  ev.push({ at: row.createdAt, line: "This dispute opened" });
+  ev.sort((a, b) => a.at.localeCompare(b.at));
+  return ["Times are Central.", ...ev.map((e) => `${t(e.at)} · ${e.line}`)];
 }
 
 const CH_LABEL: Record<CancelRequest["channel"], string> = { app: "in the app", whatsapp: "on WhatsApp", sms: "by text", chat: "in chat" };
