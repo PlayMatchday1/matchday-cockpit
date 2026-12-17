@@ -926,9 +926,10 @@ export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
     const ips = pm.matches.map((m) => m.bookedAt ? joinIp(ev, m.bookedAt) : null).filter((x): x is string => !!x);
     if (ips.length) {
       const n = new Map<string, number>(); for (const ip of ips) n.set(ip, (n.get(ip) ?? 0) + 1);
-      const top = [...n.entries()].sort((x, y) => y[1] - x[1]);
-      const rest = ips.length - top[0][1];
-      b.push(`They booked ${ips.length === pm.matches.length ? "each of these" : `${ips.length} of these`} in the app themselves: our server's log has the booking request${ips.length === 1 ? "" : "s"}, ${top[0][1]} from IP ${top[0][0]}${rest ? ` and ${rest} from ${top.length - 1} other ${top.length - 1 === 1 ? "IP" : "IPs"}` : ""}.`);
+      // Every IP, most used first (count when more than one); no single "main" IP when they tie.
+      const list = [...n.entries()].sort((x, y) => y[1] - x[1]).map(([ip, c]) => c > 1 ? `${ip} (${c})` : ip);
+      const from = ev.joinRequests?.logFrom;
+      b.push(`They booked ${ips.length === pm.matches.length ? "each of these" : "these"} in the app themselves. Our server's log${ips.length === pm.matches.length ? " has every booking request" : `${from ? ` (which starts ${centralDay(from)})` : ""} has ${ips.length} of the booking requests`}, from ${list.length === 1 ? "IP" : "IPs"} ${list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0]}.`);
     }
   }
   if (ch?.accountCreatedAt) b.push(`Their MatchDay account dates from ${centralDate(ch.accountCreatedAt)}.`);
