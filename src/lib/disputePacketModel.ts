@@ -229,7 +229,7 @@ export function submissionNote(method: string | null | undefined): { tone: "warn
 
 /** What Stripe holds now, per evidence field: a text value, or a file id. */
 export type StripeEvidenceNow = Record<string, string | null>;
-export type DiffRow = { field: string; label: string; kind: "text" | "file"; action: "add" | "replace" | "same"; nowChars?: number; newChars?: number; nowFile?: string | null; newPages?: number };
+export type DiffRow = { field: string; label: string; kind: "text" | "file"; action: "add" | "replace" | "same" | "remove"; nowChars?: number; newChars?: number; nowFile?: string | null; newPages?: number };
 
 /**
  * The summary shown before staging, and the exact set of fields that will be sent. A text field equal to
@@ -237,7 +237,7 @@ export type DiffRow = { field: string; label: string; kind: "text" | "file"; act
  * not fill is left alone and is not listed as a change: clearing is never a change. Every file field the
  * packet fills is sent, because a new upload has a new file id.
  */
-export function diffEvidence(now: StripeEvidenceNow, text: Record<string, string>, files: FieldFile[]): { rows: DiffRow[]; kept: string[] } {
+export function diffEvidence(now: StripeEvidenceNow, text: Record<string, string>, files: FieldFile[], ours: string[] = []): { rows: DiffRow[]; kept: string[] } {
   const rows: DiffRow[] = [];
   for (const f of TEXT_FIELDS) {
     const next = text[f.key];
@@ -251,6 +251,12 @@ export function diffEvidence(now: StripeEvidenceNow, text: Record<string, string
   for (const f of files) {
     const cur = now[f.field] ?? null;
     rows.push({ field: f.field, label: fileFieldLabel(f.field), kind: "file", action: cur ? "replace" : "add", nowFile: cur, newPages: f.pages });
+  }
+  // A file field OUR latest staging filled that this plan leaves out (a record toggled off): cleared, so the draft
+  // matches the plan (Ryan, 2026-12-17). Fields Stripe filled itself are never cleared here.
+  for (const f of ours) {
+    if (!isFileField(f) || files.some((x) => x.field === f) || !now[f]) continue;
+    rows.push({ field: f, label: fileFieldLabel(f), kind: "file", action: "remove", nowFile: now[f] });
   }
   const filled = new Set(rows.map((r) => r.field));
   const kept = Object.entries(now).filter(([k, v]) => v && !filled.has(k)).map(([k]) => k);

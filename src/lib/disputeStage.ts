@@ -7,7 +7,9 @@ import "server-only";
 //     nothing retries (maxNetworkRetries: 0 on every call). The files are uploaded first, one at a time,
 //     then ONE disputes.update carries the text fields that changed and every file field.
 //   - THE DIFF IS THE REQUEST BODY: a text field equal to what Stripe holds is not sent; a field Stripe holds
-//     that the packet does not fill is not touched (never cleared).
+//     that the packet does not fill is not touched (never cleared), with ONE exception (Ryan, 2026-12-17): a file
+//     field OUR latest staging filled that the plan now leaves out (a record toggled off) is cleared in the same
+//     update, so the draft matches the plan. Stripe's own fields are still never cleared.
 //   - Through recordWrite (change_log): who, which dispute, which fields, how many files. Never the
 //     evidence, never an IP, never a message body.
 //   - A 2xx is not trusted: the dispute is read back and each sent field compared. LANDED only when every
@@ -19,7 +21,7 @@ import Stripe from "stripe";
 import { randomUUID } from "node:crypto";
 import { getStripe } from "@/lib/stripePayments";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
-import { STAGE_SOURCE, WITHDRAW_SOURCE, type Staged } from "@/lib/disputeStaged";
+import { STAGE_SOURCE, WITHDRAW_SOURCE, stagedState, type Staged } from "@/lib/disputeStaged";
 import { diffEvidence, textFieldLabel, fileFieldLabel, isFileField, lockOf, type StripeEvidenceNow, type DiffRow } from "@/lib/disputePacketModel";
 import type { Packet } from "@/lib/disputePacket";
 
@@ -75,8 +77,8 @@ export async function readHeldFiles(ev: StripeEvidenceNow): Promise<HeldFile[]> 
   return out;
 }
 
-export function planDiff(now: StripeDisputeNow, pk: Packet): { rows: DiffRow[]; kept: string[] } {
-  return diffEvidence(now.evidence, pk.text, pk.files);
+export function planDiff(now: StripeDisputeNow, pk: Packet, ours: string[] = []): { rows: DiffRow[]; kept: string[] } {
+  return diffEvidence(now.evidence, pk.text, pk.files, ours);
 }
 
 const running = new Set<string>();
@@ -86,6 +88,8 @@ export type StageResult = {
   logged: boolean;
   error?: string;
   sent: string[];
+  /** File fields our earlier staging filled that this plan leaves out, cleared in the same update. */
+  cleared?: string[];
   fileCount: number;
   readback: StripeDisputeNow | null;
   files: HeldFile[];
@@ -123,7 +127,10 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
     const now = await readStripeDispute(id, true);
     const lock = lockOf(now);
     if (lock.locked) return { outcome: "failed", logged: false, error: lock.why, sent: [], fileCount: 0, readback: now, files: [] };
-    const { rows } = planDiff(now, pk);
+    // File fields our latest staging sent that this plan no longer fills, and Stripe still holds: cleared.
+    const prev = (await stagedState([id])).get(id) ?? null;
+    const { rows } = planDiff(now, pk, prev?.fields ?? []);
+    const dropped = rows.filter((r) => r.action === "remove").map((r) => r.field);
     const textSend: Record<string, string> = {};
     for (const r of rows) if (r.kind === "text" && r.action !== "same") textSend[r.field] = pk.text[r.field];
     const fileFields = pk.files.map((f) => f.field);
@@ -131,7 +138,7 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
     // Field NAMES only: which fields held something before we wrote. Withdraw clears what we sent, and says
     // which of those had Stripe's own text first (that text cannot be put back).
     const replaced = sentFields.filter((f) => !!now.evidence[f]);
-    if (!sentFields.length) return { outcome: "failed", logged: false, error: "Nothing to change: Stripe already holds this packet.", sent: [], fileCount: 0, readback: now, files: [] };
+    if (!sentFields.length && !dropped.length) return { outcome: "failed", logged: false, error: "Nothing to change: Stripe already holds this packet.", sent: [], fileCount: 0, readback: now, files: [] };
 
     const stripe = getStripe();
     const uploaded: Record<string, string> = {};
@@ -139,14 +146,17 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
     const res = await recordWrite({
       env: "production", source: STAGE_SOURCE, actorName: actor.name, actorEmail: actor.email, saveId: randomUUID(),
       matchId: null, matchName: null, method: "POST", path: `stripe:disputes/${id}`,
-      body: { disputeId: id, submit: false, fields: sentFields, replaced, fileCount: fileFields.length, verdict: verdict.label, notFightConfirmed: verdict.notFightConfirmed },
+      body: { disputeId: id, submit: false, fields: sentFields, replaced, ...(dropped.length ? { cleared: dropped } : {}), fileCount: fileFields.length, verdict: verdict.label, notFightConfirmed: verdict.notFightConfirmed },
       keys: [], label: (k) => k,
       changes: sentFields.map((f) => ({ key: f, field: isFileField(f) ? `File: ${fileFieldLabel(f)}` : textFieldLabel(f),
-        before: now.evidence[f] ? (isFileField(f) ? "a file" : "text") : "empty", after: isFileField(f) ? "new file (draft)" : "new text (draft)" })),
+        before: now.evidence[f] ? (isFileField(f) ? "a file" : "text") : "empty", after: isFileField(f) ? "new file (draft)" : "new text (draft)" })).concat(
+        dropped.map((f) => ({ key: f, field: `File: ${fileFieldLabel(f)}`, before: "a file", after: "empty (left out of the plan)" }))),
       applied: () => {
         if (!last) return "unknown";
-        const ok = sentFields.filter((f) => (isFileField(f) ? last!.evidence[f] === uploaded[f] : last!.evidence[f] === textSend[f]));
-        return ok.length === sentFields.length ? true : ok.length === 0 ? false : "unknown";
+        const ok = sentFields.filter((f) => (isFileField(f) ? last!.evidence[f] === uploaded[f] : last!.evidence[f] === textSend[f]))
+          .concat(dropped.filter((f) => !last!.evidence[f]));
+        const all = sentFields.length + dropped.length;
+        return ok.length === all ? true : ok.length === 0 ? false : "unknown";
       },
     }, {
       // A read that fails leaves `last` null, so the verdict is UNKNOWN rather than NOT APPLIED.
@@ -155,7 +165,7 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
         for (const f of pk.files) {
           uploaded[f.field] = await uploadEvidenceFile(f.pdf, `${f.field}.pdf`);
         }
-        return await stripe.disputes.update(id, { evidence: { ...textSend, ...uploaded } as Stripe.DisputeUpdateParams.Evidence, submit: false }, { maxNetworkRetries: 0 });
+        return await stripe.disputes.update(id, { evidence: { ...textSend, ...uploaded, ...Object.fromEntries(dropped.map((f) => [f, ""])) } as Stripe.DisputeUpdateParams.Evidence, submit: false }, { maxNetworkRetries: 0 });
       } catch (e) {
         // A 4xx from Stripe is a definite refusal: FAILED. Anything else (network, 5xx) stays NO ANSWER.
         const code = e instanceof Stripe.errors.StripeError ? e.statusCode ?? 0 : 0;
@@ -167,7 +177,7 @@ export async function stageInStripe(pk: Packet, actor: { name: string; email: st
     const err = res.error ? `Stripe said: ${noKey(res.error.message).slice(0, 300)}` : undefined;
     const readback = last as StripeDisputeNow | null;
     const files = readback ? await readHeldFiles(readback.evidence) : [];
-    return { outcome: res.outcome, logged: res.logged, error: err, sent: sentFields, fileCount: Object.keys(uploaded).length, readback, files };
+    return { outcome: res.outcome, logged: res.logged, error: err, sent: sentFields, cleared: dropped, fileCount: Object.keys(uploaded).length, readback, files };
   } finally {
     running.delete(id);
   }

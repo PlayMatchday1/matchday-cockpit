@@ -47,14 +47,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       return new Response(Buffer.from(f.pdf), { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${f.field}.pdf"`,
         "X-Plan-Hash": pk.hash, "X-Pages": String(f.pages), "X-Logged": String(logged), "Cache-Control": "no-store" } });
     }
+    let staged = null, stagedErr: string | null = null;
+    try { staged = (await stagedState([id])).get(id) ?? null; } catch (e) { stagedErr = e instanceof Error ? e.message : "change_log read failed"; }
     let stripeNow = null, diff = null, stripeErr: string | null = null;
-    try { stripeNow = await readStripeDispute(id); diff = planDiff(stripeNow, pk); }
+    try { stripeNow = await readStripeDispute(id); diff = planDiff(stripeNow, pk, staged?.fields ?? []); }
     catch (e) { stripeErr = e instanceof Error ? e.message.slice(0, 200) : "Stripe read failed"; }
     const lock = stripeNow ? lockOf(stripeNow) : { locked: true as const, why: "Stripe could not be read, so staging is off." };
     const v = verdictOf(pk.detail.row, pk.detail.evidence, pk.detail.matchFee);
     const advice = adviceOf(pk.detail.row, v);
-    let staged = null, stagedErr: string | null = null;
-    try { staged = (await stagedState([id])).get(id) ?? null; } catch (e) { stagedErr = e instanceof Error ? e.message : "change_log read failed"; }
     return Response.json({
       hash: pk.hash, items: pk.items, itemErrors: pk.itemErrors,
       files: pk.files.map(({ field, items, pages, bytes }) => ({ field, items, pages, bytes })),

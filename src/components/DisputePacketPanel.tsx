@@ -344,8 +344,8 @@ export default function DisputePacketPanel({ disputeId }: { disputeId: string })
             <ul className="mt-[4px] flex flex-col gap-[2px]">
               {plan.diff.rows.map((r) => (
                 <li key={r.field} style={{ color: r.action === "same" ? C.muted : C.ink }}>
-                  {r.action === "add" ? "Add" : r.action === "replace" ? "Replace" : "Same, not sent"} · {r.label}
-                  {r.kind === "text" ? ` (${r.newChars} characters${r.action === "replace" ? `, now ${r.nowChars}` : ""})` : ` (${r.newPages} ${r.newPages === 1 ? "page" : "pages"}${r.action === "replace" ? ", replaces the file Stripe holds" : ""})`}
+                  {r.action === "add" ? "Add" : r.action === "replace" ? "Replace" : r.action === "remove" ? "Remove" : "Same, not sent"} · {r.label}
+                  {r.action === "remove" ? " (our earlier file, now left out of the packet: cleared from the draft)" : r.kind === "text" ? ` (${r.newChars} characters${r.action === "replace" ? `, now ${r.nowChars}` : ""})` : ` (${r.newPages} ${r.newPages === 1 ? "page" : "pages"}${r.action === "replace" ? ", replaces the file Stripe holds" : ""})`}
                 </li>
               ))}
             </ul>
