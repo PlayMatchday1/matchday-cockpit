@@ -163,7 +163,8 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
   sources.sort((a, b) => FILE_FIELD_KEYS.indexOf(a.field) - FILE_FIELD_KEYS.indexOf(b.field) || rank(a) - rank(b));
   const included = (s: Source) => (s.source === "record" ? (toggles[s.key] ?? s.defaultOn) : true);
 
-  const text = evidenceFields(row, ev, mf);
+  // The text mentions support messages only when the support messages record goes in (Ryan, 2026-12-17).
+  const text = evidenceFields(row, ev, mf, sources.some((x) => x.key === "record:chats" && included(x)));
   // Compression ladder: stop at the first step that fits.
   const LEVELS = [{ q: 80, s: 1 }, { q: 65, s: 0.85 }, { q: 50, s: 0.7 }, { q: 40, s: 0.55 }];
   let built: { files: (FieldFile & { pdf: Uint8Array })[]; items: PacketItem[]; errors: Record<string, string> } | null = null;

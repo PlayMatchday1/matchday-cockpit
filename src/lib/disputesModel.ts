@@ -753,7 +753,7 @@ function membershipLine(row: DisputeRow, ev: DisputeEvidence): string {
 }
 
 /** The short rebuttal for "not as described": what it is, that they used it, and complaints on file or none. */
-export function notDescribedRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
+export function notDescribedRebuttal(row: DisputeRow, ev: DisputeEvidence, chatsAttached = true): string {
   const bullets: string[] = [];
   const h = ev.history;
   const p = playedInPeriod(ev);
@@ -767,7 +767,7 @@ export function notDescribedRebuttal(row: DisputeRow, ev: DisputeEvidence): stri
   for (const l of p.linked) bullets.push(`On a second MatchDay account (same ${l.via.includes("card") ? "card" : l.via.join(" and ")}) they played in the same period: ${dayList(l.ms.map((x) => matchDay(x.startUtc, x.city)))}${where(l.ms)}.`);
   const m = ev.membership;
   if (m?.canceledAt) bullets.push(`They cancelled in the app on ${centralDate(m.canceledAt)}.${m.cancelReason && NEUTRAL_CANCEL_REASONS.has(m.cancelReason) ? ` The reason they chose was "${m.cancelReason}", not a problem with the membership.` : ""}`);
-  if (ev.chats !== null) bullets.push(ev.chats.length === 0
+  if (chatsAttached && ev.chats !== null) bullets.push(ev.chats.length === 0
     ? "No complaint on file: they sent us no support messages (chat, WhatsApp or text)."
     : `They wrote to support ${ev.chats.length} ${ev.chats.length === 1 ? "time" : "times"} (${ev.chats.map((c) => centralDate(c.createdAt)).join(", ")}).`);
   const close = h && h.matchesPlayed > 0 ? `The membership was as described: the same membership they had used ${h.matchesPlayed} times before this charge.` : null;
@@ -778,7 +778,9 @@ export function notDescribedRebuttal(row: DisputeRow, ev: DisputeEvidence): stri
  * Stripe's TEXT evidence fields for this dispute, field name -> text. Dates in Central. Every line comes from
  * a value passed in; a field with nothing to say is left out (never sent, never cleared).
  */
-export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null = null): Record<string, string> {
+export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null = null,
+  /** Is the support messages record attached? The text mentions support messages only when it is (Ryan, 2026-12-17). */
+  chatsAttached = true): Record<string, string> {
   const out: Record<string, string> = {};
   const put = (field: string, lines: (string | null | false | undefined)[]) => {
     const body = lines.filter(Boolean) as string[];
@@ -810,7 +812,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
         ...l.ms.map((x) => `${matchDay(x.startUtc, x.city)} · ${x.field ?? "field"}${x.city ? `, ${x.city}` : ""}`)]),
       h && h.matchesPlayed > 0 && `Membership matches played before this charge: ${h.matchesPlayed}, over ${h.memberships} ${h.memberships === 1 ? "membership" : "memberships"} since ${centralDate(h.firstJoinedAt ?? "")}${h.lastPlayedAt ? `. Last: ${centralDate(h.lastPlayedAt)}${h.lastField ? ` at ${h.lastField}` : ""}` : ""}.`,
     ]);
-    put("uncategorized_text", [refunded, notDescribedRebuttal(row, ev)]);
+    put("uncategorized_text", [refunded, notDescribedRebuttal(row, ev, chatsAttached)]);
   } else if (ev && row.isMembershipCharge) {
     const t = ev.terms;
     put("product_description", ["A monthly MatchDay membership, billed in the MatchDay app, for pickup soccer matches booked in the app."]);
@@ -823,7 +825,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     const m = ev.membership;
     // Short and plain (Ryan, 2026-12-16): a bank reviewer spends a minute on it. One intro line, short bullets,
     // a one-paragraph close. No times, no field names except where the charge was used, no hedges.
-    put("cancellation_rebuttal", [refunded, plainRebuttal(row, ev)]);
+    put("cancellation_rebuttal", [refunded, plainRebuttal(row, ev, chatsAttached)]);
     put("service_date", [ev.period && `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
     const played = (ev.periodMatches ?? []).filter((x) => x.checkedIn);
     // None played: no "played: 0" list (Ryan, 2026-12-16); the bookings made after the charge, if any.
@@ -839,7 +841,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
       ev.priorPaidCharges != null && ev.priorPaidCharges > 1 && ev.unpaidBefore === 0 && "Paid every monthly charge before this one.",
       ev.priorPaidCharges != null && ev.priorPaidCharges > 0 && (ev.unpaidBefore ?? 0) > 0 && `Paid ${ev.priorPaidCharges} earlier monthly ${ev.priorPaidCharges === 1 ? "charge" : "charges"}; ${ev.unpaidBefore} went unpaid.`,
       ev.priorPaidCharges === 0 && "This was their first membership charge.",
-      cancelChats && (cancelChats.length ? `They wrote to support about cancelling on ${cancelChats.map((r) => centralDate(r.at)).join(", ")}.` : "No support messages asking to cancel."),
+      chatsAttached && cancelChats && (cancelChats.length ? `They wrote to support about cancelling on ${cancelChats.map((r) => centralDate(r.at)).join(", ")}.` : "No support messages asking to cancel."),
     ].filter(Boolean).join(" ") || "";
     if (!out.uncategorized_text) delete out.uncategorized_text;
   } else if (mf) {
@@ -855,7 +857,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
       bs.length > 0 && left.length === 0 && "The player did not leave the match before it started.",
       ...left.map((x) => `The player left the match on ${x.canceledAt ? centralDateTime(x.canceledAt) : "(time unknown)"}.`),
     ]);
-    put("uncategorized_text", [chatLine(mf.chats)]);
+    put("uncategorized_text", [chatsAttached ? chatLine(mf.chats) : null]);
   }
   if (refunded && !out.cancellation_rebuttal && !out.refund_refusal_explanation) out.uncategorized_text = [refunded, out.uncategorized_text].filter(Boolean).join("\n");
   return out;
@@ -928,11 +930,13 @@ function signupLine(t: TermsAcceptance | null): string | null {
  * no cancel request by then (and their first one), renewals they paid after it, matches they played after it, and
  * matches they played after the disputed charge. Without one it says what the cancel record shows. Then the close.
  */
-export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
+export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence, chatsAttached = true): string {
   const charged = row.chargedAt ? new Date(row.chargedAt).getTime() : null;
   const chargeShort = row.chargedAt ? centralDay(row.chargedAt) : null;
   const bullets: string[] = [];
   const reqs = ev.cancelRequests ?? null;
+  // A chat channel is named only when the support messages record is attached; the request itself still counts.
+  const chan = (c: CancelRequest["channel"]) => (c === "app" || chatsAttached ? ` ${CH_LABEL[c]}` : "");
   const fmtDays = (ms: PeriodMatch[]) => dayList(ms.map((x) => matchDay(x.startUtc, x.city)));
   const placeOf = (ms: PeriodMatch[]) => {
     const f = new Set(ms.map((x) => `${x.field ?? ""}|${x.city ?? ""}`));
@@ -951,12 +955,12 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
     if (reqs) {
       const byClaim = reqs.filter((r) => new Date(r.at).getTime() < claimEnd);
       const first = reqs[0];
-      if (!byClaim.length) bullets.push(`No cancel request on or before ${claimShort}.${first ? ` Their first cancel request ${CH_LABEL[first.channel]} was ${centralDate(first.at)}.` : " They have sent no cancel request at all."}`);
+      if (!byClaim.length) bullets.push(`No cancel request on or before ${claimShort}.${first ? ` Their first cancel request${chan(first.channel)} was ${centralDate(first.at)}.` : " They have sent no cancel request at all."}`);
       else {
         intro = `The cardholder says they cancelled${how ? ` ${how}` : ""} on ${ymdLabel(cl.date)}. Our records show:`;
         // Their cancel confirmation leads when it is the request (Ryan, 2026-12-16, dang): what the app told them.
         const conf = ev.cancel && byClaim[0].channel === "app" && Math.abs(new Date(ev.cancel.confirmedAt).getTime() - new Date(byClaim[0].at).getTime()) < 120_000 ? ev.cancel : null;
-        bullets.push(conf ? confirmLine(conf) : `They asked to cancel ${CH_LABEL[byClaim[0].channel]} on ${centralDate(byClaim[0].at)}.`);
+        bullets.push(conf ? confirmLine(conf) : `They asked to cancel${chan(byClaim[0].channel)} on ${centralDate(byClaim[0].at)}.`);
         const rt = retryLine(ev, row.chargedAt, namedChargeDay(ev));
         if (rt) bullets.push(rt);
       }
@@ -978,7 +982,7 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
       if (rt) bullets.push(rt);
     } else if (m?.canceledAt) bullets.push(`They cancelled in the app on ${centralDate(m.canceledAt)}${row.chargedAt && m.canceledAt < row.chargedAt ? `, ${calendarDaysBetween(m.canceledAt, row.chargedAt)} days before the charge` : ""}.`);
     else bullets.push("They did not cancel before the charge.");
-    for (const r of (reqs ?? []).filter((r) => r.channel !== "app" && (!row.chargedAt || r.at < row.chargedAt)))
+    for (const r of (chatsAttached ? reqs ?? [] : []).filter((r) => r.channel !== "app" && (!row.chargedAt || r.at < row.chargedAt)))
       bullets.push(`They asked to cancel ${CH_LABEL[r.channel]} on ${centralDate(r.at)}.`);
     const su = signupLine(ev.terms ?? null);
     if (su) bullets.push(su);
