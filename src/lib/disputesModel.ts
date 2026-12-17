@@ -630,7 +630,9 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     const cancelChats = ev.cancelRequests == null ? null : ev.cancelRequests.filter((r) => r.channel !== "app" && (!row.chargedAt || r.at < row.chargedAt));
     out.uncategorized_text = [
       m?.joinedAt && `Member since ${centralDate(m.joinedAt)}.`,
-      ev.priorPaidCharges != null && ev.priorPaidCharges > 0 && ev.unpaidBefore === 0 && "Paid every monthly charge before this one.",
+      // One earlier charge is the signup charge, not a monthly one (dang, 2026-12-16: only the $1 intro before this).
+      ev.priorPaidCharges === 1 && ev.unpaidBefore === 0 && "Paid the signup charge. This was their first monthly charge.",
+      ev.priorPaidCharges != null && ev.priorPaidCharges > 1 && ev.unpaidBefore === 0 && "Paid every monthly charge before this one.",
       ev.priorPaidCharges != null && ev.priorPaidCharges > 0 && (ev.unpaidBefore ?? 0) > 0 && `Paid ${ev.priorPaidCharges} earlier monthly ${ev.priorPaidCharges === 1 ? "charge" : "charges"}; ${ev.unpaidBefore} went unpaid.`,
       ev.priorPaidCharges === 0 && "This was their first membership charge.",
       cancelChats && (cancelChats.length ? `They wrote to support about cancelling on ${cancelChats.map((r) => centralDate(r.at)).join(", ")}.` : "No support messages asking to cancel."),
