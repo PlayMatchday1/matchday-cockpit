@@ -449,15 +449,19 @@ async function readMatchFee(row: DisputeRow): Promise<MatchFeeEvidence> {
 async function readPeriodMatches(userId: number, period: { start: string; end: string }): Promise<PeriodMatch[] | null> {
   const sb = makeServerClient();
   const { data: mp, error } = await sb.from("mdapi_match_players")
-    .select("match_api_id, paid_status, user_status, is_cancelled, is_absent, deleted_at")
+    .select("match_api_id, paid_status, user_status, is_cancelled, is_absent, deleted_at, created_at")
     .eq("user_id", userId).eq("is_cancelled", false).is("deleted_at", null).neq("paid_status", "WAITING").limit(2000);
   if (error) return null;
-  const byMatch = new Map<number, { user_status: string | null; is_absent: boolean | null }>();
+  const byMatch = new Map<number, { user_status: string | null; is_absent: boolean | null; bookedAt: string | null; paid: string | null }>();
   // A player can hold two rows on one match (a second spot); keep the check-in if any row has it.
   const rank = (st: string | null) => (st === "ON_TIME" || st === "LATE" ? 2 : st === "NO_SHOW" ? 1 : 0);
   for (const r of mp ?? []) {
     const k = Number(r.match_api_id), cur = byMatch.get(k), st = (r.user_status as string | null) ?? null;
-    if (!cur || rank(st) > rank(cur.user_status)) byMatch.set(k, { user_status: st, is_absent: (r.is_absent as boolean | null) ?? null });
+    // bookedAt: the earliest booking on the match (a second spot booked later does not move it).
+    const at = (r.created_at as string | null) ?? null;
+    const bookedAt = cur?.bookedAt && (!at || cur.bookedAt < at) ? cur.bookedAt : at;
+    if (!cur || rank(st) > rank(cur.user_status)) byMatch.set(k, { user_status: st, is_absent: (r.is_absent as boolean | null) ?? null, bookedAt, paid: (r.paid_status as string | null) ?? null });
+    else cur.bookedAt = bookedAt;
   }
   if (!byMatch.size) return [];
   const { data: ms, error: e2 } = await sb.from("mdapi_matches")
@@ -470,7 +474,7 @@ async function readPeriodMatches(userId: number, period: { start: string; end: s
       const p = byMatch.get(Number(m.api_id))!;
       const status = p.user_status;
       return { startUtc: m.start_date_utc as string, field: (m.field_title as string | null) ?? null, city: (m.city_name as string | null) ?? null,
-        checkedIn: status === "ON_TIME" || status === "LATE", status };
+        checkedIn: status === "ON_TIME" || status === "LATE", status, bookedAt: p.bookedAt, paidStatus: p.paid };
     })
     .sort((a, b) => a.startUtc.localeCompare(b.startUtc));
 }

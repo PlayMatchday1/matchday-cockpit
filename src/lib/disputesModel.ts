@@ -155,7 +155,26 @@ export type CancelConfirmation = {
   lastChargeBeforeTaxCents: number | null; cancelReason: string | null; appVersion: string | null;
   ipAddress: string | null; userAgent: string | null;
 };
-export type PeriodMatch = { startUtc: string; field: string | null; city: string | null; checkedIn: boolean; status: string | null };
+export type PeriodMatch = { startUtc: string; field: string | null; city: string | null; checkedIn: boolean; status: string | null;
+  /** When the spot was booked (mdapi_match_players.created_at, the earliest row on the match). */
+  bookedAt?: string | null; /** FREE = a membership spot, PAID = paid for. */ paidStatus?: string | null };
+
+/**
+ * Matches booked AFTER the disputed charge, in the charged period, the match not cancelled and the spot not
+ * cancelled (Ryan, 2026-12-16): the booking time itself must be after the charge, not just the match.
+ */
+export function bookedAfterCharge(ev: DisputeEvidence, chargedAt: string | null): PeriodMatch[] {
+  if (!chargedAt) return [];
+  return (ev.periodMatches ?? []).filter((x) => !!x.bookedAt && x.bookedAt > chargedAt);
+}
+/** "After the Dec 1 charge they kept booking matches with their membership: Dec 7, Dec 10 and Dec 15, 2026 at Crossbar Rowlett." */
+export function bookingLine(ms: PeriodMatch[], chargedAt: string): string {
+  const days = dayList(ms.map((x) => matchDay(x.startUtc, x.city)));
+  const fields = new Set(ms.map((x) => x.field ?? ""));
+  const at = fields.size === 1 && ms[0].field ? ` at ${ms[0].field}` : "";
+  const how = ms.every((x) => x.paidStatus === "FREE") ? " with their membership" : "";
+  return `After the ${centralDay(chargedAt)} charge they kept booking matches${how}: ${days}${at}.`;
+}
 export type ChatSummary = { channel: string | null; createdAt: string; lastMessageAt: string | null };
 
 export type DisputeEvidence = {
@@ -603,10 +622,11 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     put("cancellation_rebuttal", [refunded, plainRebuttal(row, ev)]);
     put("service_date", [ev.period && `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
     const played = (ev.periodMatches ?? []).filter((x) => x.checkedIn);
-    put("access_activity_log", ev.periodMatches ? [
-      `Matches played in the charged period: ${played.length}`,
-      ...played.map((x) => `${matchDay(x.startUtc, x.city)} · ${x.field ?? "field"}${x.city ? `, ${x.city}` : ""}`),
-    ] : []);
+    // None played: no "played: 0" list (Ryan, 2026-12-16); the bookings made after the charge, if any.
+    const booked = played.length ? [] : bookedAfterCharge(ev, row.chargedAt);
+    put("access_activity_log", !ev.periodMatches ? []
+      : played.length ? [`Matches played in the charged period: ${played.length}`, ...played.map((x) => `${matchDay(x.startUtc, x.city)} · ${x.field ?? "field"}${x.city ? `, ${x.city}` : ""}`)]
+      : booked.length && row.chargedAt ? [bookingLine(booked, row.chargedAt)] : []);
     const cancelChats = ev.cancelRequests == null ? null : ev.cancelRequests.filter((r) => r.channel !== "app" && (!row.chargedAt || r.at < row.chargedAt));
     out.uncategorized_text = [
       m?.joinedAt && `Member since ${centralDate(m.joinedAt)}.`,
@@ -658,6 +678,20 @@ const CLAIM_HOW: Record<string, string> = {
 /** The 25-day close, for members on terms 2026-11 or older (what those builds showed). */
 const POLICY_LINE_25 = "Our policy: memberships renew monthly and must be cancelled in the app at least 25 days before the next charge.";
 
+const ymdShort = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number); return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(Date.UTC(y, m - 1, d, 12))); };
+/** What the cancel sheet told them and that they confirmed it, from their cancel confirmation record. */
+function confirmLine(c: CancelConfirmation): string {
+  const told = c.outcome === "NO_MORE_CHARGES"
+    ? "there would be no more charges"
+    : `there would be one last charge${c.lastChargeBeforeTaxCents != null ? ` of ${money(c.lastChargeBeforeTaxCents)} plus tax` : ""}${c.lastChargeDate ? ` on ${ymdShort(c.lastChargeDate)}` : ""}${c.endsAt ? ` and the membership would end ${ymdShort(c.endsAt)}` : ""}`;
+  return `On ${centralDate(c.confirmedAt)} they cancelled in the app. The app told them ${told}, and they confirmed.`;
+}
+/** The signup agreement, quoting the charge text they agreed to. */
+function signupLine(t: TermsAcceptance | null): string | null {
+  if (!t?.chargeText) return null;
+  return `On ${centralDate(t.acceptedAt)} they joined in the app and agreed to: "${t.chargeText.split("\n").join(" / ")}".`;
+}
+
 /**
  * The cancellation rebuttal, short and plain (Ryan, 2026-12-16). With a claimed cancel date it answers that date:
  * no cancel request by then (and their first one), renewals they paid after it, matches they played after it, and
@@ -689,9 +723,13 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
       if (!byClaim.length) bullets.push(`No cancel request on or before ${claimShort}.${first ? ` Their first cancel request ${CH_LABEL[first.channel]} was ${centralDate(first.at)}.` : " They have sent no cancel request at all."}`);
       else {
         intro = `The cardholder says they cancelled${how ? ` ${how}` : ""} on ${ymdLabel(cl.date)}. Our records show:`;
-        bullets.push(`They asked to cancel ${CH_LABEL[byClaim[0].channel]} on ${centralDate(byClaim[0].at)}.`);
+        // Their cancel confirmation leads when it is the request (Ryan, 2026-12-16, dang): what the app told them.
+        const conf = ev.cancel && byClaim[0].channel === "app" && Math.abs(new Date(ev.cancel.confirmedAt).getTime() - new Date(byClaim[0].at).getTime()) < 120_000 ? ev.cancel : null;
+        bullets.push(conf ? confirmLine(conf) : `They asked to cancel ${CH_LABEL[byClaim[0].channel]} on ${centralDate(byClaim[0].at)}.`);
       }
     }
+    const su = signupLine(ev.terms ?? null);
+    if (su) bullets.push(su);
     for (const c of ev.renewalsAfterClaim ?? []) if (c.succeeded && !c.disputed && c.refundedCents === 0)
       bullets.push(`On ${centralDate(c.at)} they were charged the ${money(c.cents)} renewal. They paid it and did not dispute it.`);
     const played = (ev.afterClaim?.matches ?? []).filter((x) => x.checkedIn);
@@ -701,14 +739,17 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
   } else {
     intro = `The member was charged the ${money(row.amountCents)} ${ev.billingReason === "subscription_create" ? "first membership charge" : "monthly renewal"}${row.chargedAt ? ` on ${centralDate(row.chargedAt)}` : ""}. Our records show:`;
     const c = ev.cancel, m = ev.membership;
-    if (c) bullets.push(`They cancelled in the app on ${centralDate(c.confirmedAt)}. Before they confirmed, the app told them ${c.outcome === "NO_MORE_CHARGES" ? "no more charges would be made" : `there would be one last charge${c.lastChargeBeforeTaxCents != null ? ` of ${money(c.lastChargeBeforeTaxCents)} plus tax` : ""}${c.lastChargeDate ? ` on ${ymdLabel(c.lastChargeDate)}` : ""}`}.`);
+    if (c) bullets.push(confirmLine(c));
     else if (m?.canceledAt) bullets.push(`They cancelled in the app on ${centralDate(m.canceledAt)}${row.chargedAt && m.canceledAt < row.chargedAt ? `, ${calendarDaysBetween(m.canceledAt, row.chargedAt)} days before the charge` : ""}.`);
     else bullets.push("They did not cancel before the charge.");
     for (const r of (reqs ?? []).filter((r) => r.channel !== "app" && (!row.chargedAt || r.at < row.chargedAt)))
       bullets.push(`They asked to cancel ${CH_LABEL[r.channel]} on ${centralDate(r.at)}.`);
+    const su = signupLine(ev.terms ?? null);
+    if (su) bullets.push(su);
     after = (ev.periodMatches ?? []).filter((x) => x.checkedIn);
   }
   if (after.length) bullets.push(`They kept playing after the disputed ${chargeShort ? `${chargeShort} ` : ""}charge: matches on ${fmtDays(after)}${placeOf(after)}.`);
+  else if (row.chargedAt) { const bk = bookedAfterCharge(ev, row.chargedAt); if (bk.length) bullets.push(bookingLine(bk, row.chargedAt)); }
   const close = [after.length ? "The cardholder used the membership during the period they are disputing." : null, policyLineFor(ev.terms ?? null, ev.membership?.joinedAt)].filter(Boolean).join(" ");
   return [intro, ...bullets.map((b) => `- ${b}`), "", close].join("\n");
 }
