@@ -331,14 +331,16 @@ export type CustomerHistory = {
   readError: string | null;
 };
 export type LaterCharge = { id: string; at: string; cents: number; ok: boolean; code: string | null; last4: string | null; brand: string | null;
-  sameCard: boolean | null; disputed: boolean; refundedCents: number; matchId: number | null; kind: "match" | "membership" };
+  sameCard: boolean | null; disputed: boolean; refundedCents: number; matchId: number | null; kind: "match" | "membership";
+  /** Stripe's outcome.rule when a rule or risk control blocked it, raw id (e.g. the fraudulent dispute risk control). */
+  ruleId?: string | null; disputeOpenedAt?: string | null };
 /** One roster row on their account (any match, any status). WAITING = a checkout that never settled. */
 export type AccountBooking = { rowId: number; matchId: number; startUtc: string | null; field: string | null; city: string | null; matchCancelled: boolean;
   bookedAt: string; paidStatus: string | null; userType: string | null; userStatus: string | null; isCancelled: boolean;
   team: number | null; playerNumber: number | null; paymentIntentId: string | null };
 /** "Join a match" requests in our request log, with the IP each came from; logFrom = their first logged request. */
 export type JoinRequests = { logFrom: string | null; joins: { at: string; ip: string | null; status: number }[] };
-export type PriorCharge = { id: string; at: string; cents: number; refundedCents: number; last4: string | null; sameCard: boolean | null; disputed: boolean; kind: "match" | "membership"; matchId?: number | null };
+export type PriorCharge = { id: string; at: string; cents: number; refundedCents: number; last4: string | null; sameCard: boolean | null; disputed: boolean; kind: "match" | "membership"; matchId?: number | null; disputeOpenedAt?: string | null };
 export type RequestLogSummary = { from: string | null; to: string | null; total: number;
   membership: { at: string; what: string; ok: boolean; status: number }[]; cancels: number };
 export type MemberBooking = { startUtc: string; field: string | null; city: string | null; bookedAt: string; userStatus: string | null };
@@ -1114,7 +1116,13 @@ function feeFraudRebuttal(row: DisputeRow, mf: MatchFeeEvidence): string {
   const tries = after.flatMap((a) => a.cs.filter((c) => c.sameCard && !c.ok));
   if (tries.length) {
     const blocked = tries.every((c) => BLOCKED(c.code));
-    out.push(`After this dispute was opened on ${centralDate(row.createdAt)}, they kept trying to pay us with the same ${card} in the app, booking matches on ${dayList(tries.map((c) => centralDate(c.at)))}. ${tries.length === 2 ? "Both attempts were" : tries.length === 1 ? "The attempt was" : "Each attempt was"} ${blocked ? "blocked by our payment processor's fraud screening (Stripe Radar)" : "declined"}.`);
+    // Stripe's fraudulent dispute risk control (Ryan, 2026-12-17): we did not take the payment because the card had an
+    // open dispute with us. Said only when Stripe names that control on every attempt.
+    const disputeHold = tries.every((c) => BLOCKED(c.code) && /dispute/i.test(c.ruleId ?? ""));
+    const otherOpened = [...(ch.priorCharges ?? []), ...(ch.laterCharges ?? [])]
+      .filter((c) => c.sameCard && c.disputed && c.id !== row.chargeId && c.disputeOpenedAt).map((c) => c.disputeOpenedAt!).sort();
+    if (disputeHold) out.push(`After this dispute was opened on ${centralDate(row.createdAt)}${otherOpened.length ? ` (${dayList(otherOpened.map((x) => centralDate(x))).replace(/, \d{4}$/, "")} for the ${otherOpened.length === 1 ? "other" : "others"})` : ""}, they tried to pay us again with the same ${card} in the app on ${dayList(tries.map((c) => centralDate(c.at)))}. We did not take ${tries.length === 1 ? "that payment" : "those payments"} because the card had an open dispute with us.`);
+    else out.push(`After this dispute was opened on ${centralDate(row.createdAt)}, they kept trying to pay us with the same ${card} in the app, booking matches on ${dayList(tries.map((c) => centralDate(c.at)))}. ${tries.length === 2 ? "Both attempts were" : tries.length === 1 ? "The attempt was" : "Each attempt was"} ${blocked ? "blocked by our payment processor's fraud screening (Stripe Radar)" : "declined"}.`);
     for (const a of after) {
       const paid = a.cs.find((c) => c.ok && c.sameCard === false);
       if (!paid) continue;
@@ -1149,7 +1157,7 @@ function feeFraudLog(row: DisputeRow, mf: MatchFeeEvidence): string[] {
     const isThis = c.id === row.chargeId;
     ev.push({ at: c.at, line: c.ok
       ? `Paid ${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}${isThis ? " (this disputed charge)" : c.disputed ? " (disputed)" : ""}`
-      : `${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}: ${BLOCKED(c.code) ? "blocked by Stripe Radar" : `declined${c.code ? ` (${c.code})` : ""}`}` });
+      : `${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}: ${BLOCKED(c.code) && /dispute/i.test(String(("ruleId" in c ? c.ruleId : null) ?? "")) ? "not taken, the card had an open dispute with us" : BLOCKED(c.code) ? "blocked by Stripe Radar" : `declined${c.code ? ` (${c.code})` : ""}`}` });
   }
   ev.push({ at: row.createdAt, line: "This dispute opened" });
   ev.sort((a, b) => a.at.localeCompare(b.at));

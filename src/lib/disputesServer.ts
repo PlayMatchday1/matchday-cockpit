@@ -711,8 +711,14 @@ async function readCustomerHistory(row: DisputeRow, userId: number): Promise<Cus
           return { id: c.id, at: new Date(c.created * 1000).toISOString(), cents: c.amount, ok, code: ok ? null : (c.outcome?.reason ?? c.failure_code ?? null),
             last4: card?.last4 ?? null, brand: card?.brand ?? null, sameCard: fp && card?.fingerprint ? card.fingerprint === fp : null, disputed: !!c.disputed,
             refundedCents: c.amount_refunded ?? 0, matchId: c.metadata?.matchId ? Number(c.metadata.matchId) || null : null,
+            ruleId: c.outcome?.rule ? (typeof c.outcome.rule === "string" ? c.outcome.rule : c.outcome.rule.id) : null,
             kind: c.metadata?.matchId || c.metadata?.userMatchId ? "match" : "membership" };
         }).sort((a, b) => a.at.localeCompare(b.at));
+      }
+      // When each other disputed charge's dispute was opened: one read per disputed charge, no retries.
+      for (const c of [...(out.priorCharges ?? []), ...(out.laterCharges ?? [])].filter((x) => x.disputed)) {
+        const ds = await stripe.disputes.list({ charge: c.id, limit: 1 }, opt);
+        c.disputeOpenedAt = ds.data[0] ? new Date(ds.data[0].created * 1000).toISOString() : null;
       }
     }
   } catch (e) {
