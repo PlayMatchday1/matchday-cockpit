@@ -286,6 +286,13 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
     const inv = x.payments.invoices ?? [];
     for (const i of inv) if (i.status === "paid") at(i.paidIso ?? i.createdIso, `Charged ${money(i.amountCents)} (${i.reason === "subscription_create" ? "first charge" : "monthly renewal"})${i.disputed ? ", the disputed charge" : ""}`);
     if (!inv.some((i) => i.disputed) && row.chargedAt) at(row.chargedAt, `Charged ${money(row.amountCents)}, the disputed charge`);
+    // A renewal collected on a retry: the invoice, then each declined attempt, so the disputed charge reads as the
+    // same invoice and not a later charge (Ryan, 2026-12-17).
+    const declined = row.chargedAt ? (ev.invoice?.attempts ?? []).filter((a) => !a.ok && a.at < row.chargedAt!) : [];
+    if (ev.invoice && declined.length) {
+      at(ev.invoice.billedAt, `Billed the monthly renewal${ev.invoice.number ? ` (invoice ${ev.invoice.number})` : ""}`);
+      for (const a of declined) at(a.at, "Payment attempt on that invoice declined by the card issuer; Stripe retries automatically");
+    }
     const claimDay = ev.claim?.date ?? null;
     if (ev.claim) day(ev.claim.date, `Cardholder says they cancelled (${(CLAIM_CHANNELS[ev.claim.channel] ?? ev.claim.channel).toLowerCase()})`);
     const first = (ev.cancelRequests ?? [])[0];

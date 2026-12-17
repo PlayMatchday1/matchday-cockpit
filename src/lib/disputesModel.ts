@@ -249,6 +249,12 @@ export type DisputeEvidence = {
   customerEmail?: string | null;
   subscriptionId?: string | null;
   invoiceId?: string | null;
+  /**
+   * The disputed charge's invoice as Stripe holds it (Ryan, 2026-12-17): when it was billed (finalized) and every
+   * payment attempt on it, oldest first. A renewal that was declined and collected on Stripe's automatic retry is
+   * the same invoice: compare by invoice and period, never by the date the money finally came in. null = not read.
+   */
+  invoice?: { id: string; number: string | null; billedAt: string; attempts: { at: string; ok: boolean; code: string | null }[] } | null;
   /** Refunds on the disputed charge with their dates (fin_txn), null = not read. */
   refunds?: { at: string; cents: number }[] | null;
   credits?: CreditWrite[] | null;
@@ -521,6 +527,31 @@ export function adviceOf(row: DisputeRow, v: Verdict): Advice {
   return { action: "consider", label: "Decide in Stripe", cost };
 }
 
+/** When the disputed charge's invoice was billed: Stripe's finalize time, else the charge itself. */
+export function billedAtOf(ev: DisputeEvidence, chargedAt: string): string {
+  return ev.invoice?.billedAt ?? chargedAt;
+}
+/** "Dec 1 to Dec 31, 2026": the period's first and last Central day. */
+function periodLabel(p: { start: string; end: string }): string {
+  return `${centralDay(p.start)} to ${centralDate(new Date(new Date(p.end).getTime() - 1000).toISOString())}`;
+}
+/**
+ * Declined attempts before the payment that collected the invoice: "The Dec 1 renewal payment was declined on Dec 1
+ * and Dec 2 and collected on Stripe's automatic retry on Dec 3, 2026. It is the same invoice (ABC-0002), not a
+ * second charge." null when the invoice was paid on its first attempt or the attempts were not read.
+ */
+export function retryLine(ev: DisputeEvidence, chargedAt: string | null, named?: string | null): string | null {
+  const inv = ev.invoice;
+  if (!inv || !chargedAt) return null;
+  const okAt = new Date(chargedAt).getTime();
+  const failed = inv.attempts.filter((a) => !a.ok && new Date(a.at).getTime() < okAt);
+  if (!failed.length) return null;
+  const days = [...new Set(failed.map((a) => centralDay(a.at)))];
+  const list = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days[days.length - 1]}` : days[0];
+  const label = named ?? centralDay(inv.billedAt);
+  return `The ${label} renewal payment was declined on ${list} and collected on Stripe's automatic retry on ${centralDate(chargedAt)}. It is the same invoice${inv.number ? ` (${inv.number})` : ""}, not a second charge.`;
+}
+
 export type CheckItem = { key: string; found: boolean; partial?: boolean; title: string; detail: string };
 
 /**
@@ -533,24 +564,33 @@ export type CheckItem = { key: string; found: boolean; partial?: boolean; title:
 export function chargedInError(ev: DisputeEvidence, chargedAt: string | null): string | null {
   if (!chargedAt || !ev.membership) return null;
   const charge = new Date(chargedAt).getTime();
+  // The renewal is the invoice, not the attempt that finally collected it (Ryan, 2026-12-17, mbappë: billed Dec 1,
+  // declined Dec 1 and Dec 2, collected on Stripe's retry Dec 3). Deadlines are measured to when it was billed.
+  const billedIso = billedAtOf(ev, chargedAt);
+  const billed = new Date(billedIso).getTime();
   const c = ev.cancel;
   if (c && new Date(c.confirmedAt).getTime() < charge) {
     if (c.outcome === "NO_MORE_CHARGES") {
       return `The cancel sheet told them "no more charges" on ${centralDate(c.confirmedAt)}, and they were charged on ${centralDate(chargedAt)}.`;
     }
     if (c.outcome === "ONE_LAST_CHARGE" && c.lastChargeDate) {
+      // The charge the sheet named is the invoice whose period starts on that date (two days' slack: a renewal
+      // invoice is created the evening before the date the app shows). Retries of that invoice are that charge.
       const [y, m, d] = c.lastChargeDate.split("-").map(Number);
-      if (charge > Date.UTC(y, m - 1, d + 2)) {
-        return `The cancel sheet showed one last charge on ${ymdLabel(c.lastChargeDate)}, and this charge came after it, on ${centralDate(chargedAt)}.`;
+      const startsAt = ev.period ? new Date(ev.period.start).getTime() : billed;
+      if (startsAt > Date.UTC(y, m - 1, d + 2)) {
+        return ev.period
+          ? `The cancel sheet showed one last charge on ${ymdLabel(c.lastChargeDate)}. This charge paid for ${periodLabel(ev.period)}, a later period.`
+          : `The cancel sheet showed one last charge on ${ymdLabel(c.lastChargeDate)}, and this charge was billed after it, on ${centralDate(billedIso)}.`;
       }
     }
     return null;
   }
   const canceled = ev.membership.canceledAt ? new Date(ev.membership.canceledAt).getTime() : null;
   const rule = policyOf(ev.terms, ev.membership?.joinedAt).rule;
-  if (canceled !== null && canceled < charge && ev.billingReason === "subscription_cycle"
-    && cancelledInTime(ev.membership.canceledAt!, chargedAt, rule)) {
-    const days = Math.floor((charge - canceled) / 86_400_000);
+  if (canceled !== null && canceled < billed && ev.billingReason === "subscription_cycle"
+    && cancelledInTime(ev.membership.canceledAt!, billedIso, rule)) {
+    const days = Math.floor((billed - canceled) / 86_400_000);
     return rule === "25day"
       ? `They cancelled on ${centralDate(ev.membership.canceledAt!)}, ${days} days before this renewal charge, so under the 25-day rule on their signup terms it should not have been taken.`
       : `They cancelled on ${centralDate(ev.membership.canceledAt!)}, by the 5th of the month before this renewal charge, so under the cancel-by-the-5th rule it should not have been taken.`;
@@ -561,9 +601,10 @@ export function chargedInError(ev: DisputeEvidence, chargedAt: string | null): s
 /** A chat message asking to cancel in time for a renewal charge, under the member's own rule: we were told in time. */
 function chatCancelInTime(row: DisputeRow, ev: DisputeEvidence): string | null {
   if (!row.chargedAt || ev.billingReason !== "subscription_cycle") return null;
-  const charge = new Date(row.chargedAt).getTime();
+  const billedIso = billedAtOf(ev, row.chargedAt);
+  const charge = new Date(billedIso).getTime();
   const rule = policyOf(ev.terms, ev.membership?.joinedAt).rule;
-  const hit = (ev.cancelRequests ?? []).find((r) => r.channel !== "app" && charge - new Date(r.at).getTime() > 0 && cancelledInTime(r.at, row.chargedAt!, rule));
+  const hit = (ev.cancelRequests ?? []).find((r) => r.channel !== "app" && charge - new Date(r.at).getTime() > 0 && cancelledInTime(r.at, billedIso, rule));
   if (!hit) return null;
   const days = Math.floor((charge - new Date(hit.at).getTime()) / 86_400_000);
   return `They asked to cancel ${hit.channel === "whatsapp" ? "on WhatsApp" : "by text"} on ${centralDate(hit.at)}, ${days} days before this renewal charge (${hit.what}).`;
@@ -870,6 +911,11 @@ function confirmLine(c: CancelConfirmation): string {
     : `there would be one last charge${c.lastChargeBeforeTaxCents != null ? ` of ${money(c.lastChargeBeforeTaxCents)} plus tax` : ""}${c.lastChargeDate ? ` on ${ymdShort(c.lastChargeDate)}` : ""}${c.endsAt ? ` and the membership would end ${ymdShort(c.endsAt)}` : ""}`;
   return `On ${centralDate(c.confirmedAt)} they cancelled in the app. The app told them ${told}, and they confirmed.`;
 }
+/** "Dec 1" when the cancel sheet named this charge's date, so the retry line says the same day the sheet did. */
+function namedChargeDay(ev: DisputeEvidence): string | null {
+  const d = ev.cancel?.outcome === "ONE_LAST_CHARGE" ? ev.cancel.lastChargeDate : null;
+  return d ? ymdShort(d) : null;
+}
 /** The signup agreement, quoting the charge text they agreed to. */
 function signupLine(t: TermsAcceptance | null): string | null {
   if (!t?.chargeText) return null;
@@ -910,6 +956,8 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
         // Their cancel confirmation leads when it is the request (Ryan, 2026-12-16, dang): what the app told them.
         const conf = ev.cancel && byClaim[0].channel === "app" && Math.abs(new Date(ev.cancel.confirmedAt).getTime() - new Date(byClaim[0].at).getTime()) < 120_000 ? ev.cancel : null;
         bullets.push(conf ? confirmLine(conf) : `They asked to cancel ${CH_LABEL[byClaim[0].channel]} on ${centralDate(byClaim[0].at)}.`);
+        const rt = retryLine(ev, row.chargedAt, namedChargeDay(ev));
+        if (rt) bullets.push(rt);
       }
     }
     const su = signupLine(ev.terms ?? null);
@@ -923,8 +971,11 @@ export function plainRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
   } else {
     intro = `The member was charged the ${money(row.amountCents)} ${ev.billingReason === "subscription_create" ? "first membership charge" : "monthly renewal"}${row.chargedAt ? ` on ${centralDate(row.chargedAt)}` : ""}. Our records show:`;
     const c = ev.cancel, m = ev.membership;
-    if (c) bullets.push(confirmLine(c));
-    else if (m?.canceledAt) bullets.push(`They cancelled in the app on ${centralDate(m.canceledAt)}${row.chargedAt && m.canceledAt < row.chargedAt ? `, ${calendarDaysBetween(m.canceledAt, row.chargedAt)} days before the charge` : ""}.`);
+    if (c) {
+      bullets.push(confirmLine(c));
+      const rt = retryLine(ev, row.chargedAt, namedChargeDay(ev));
+      if (rt) bullets.push(rt);
+    } else if (m?.canceledAt) bullets.push(`They cancelled in the app on ${centralDate(m.canceledAt)}${row.chargedAt && m.canceledAt < row.chargedAt ? `, ${calendarDaysBetween(m.canceledAt, row.chargedAt)} days before the charge` : ""}.`);
     else bullets.push("They did not cancel before the charge.");
     for (const r of (reqs ?? []).filter((r) => r.channel !== "app" && (!row.chargedAt || r.at < row.chargedAt)))
       bullets.push(`They asked to cancel ${CH_LABEL[r.channel]} on ${centralDate(r.at)}.`);

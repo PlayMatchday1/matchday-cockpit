@@ -266,12 +266,24 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
 
   // The period the charge paid for: the invoice's subscription line (one Stripe read, this dispute only).
   let period: DisputeEvidence["period"] = null;
+  let invoiceInfo: DisputeEvidence["invoice"] = null;
   if (inv?.invoice_id) {
     try {
       const invoice = await getStripe().invoices.retrieve(inv.invoice_id, {}, { maxNetworkRetries: 0 });
       const line = invoice.lines?.data?.find((l) => l.period?.start && l.period?.end) ?? null;
       if (line) period = { start: new Date(line.period.start * 1000).toISOString(), end: new Date(line.period.end * 1000).toISOString(), source: "stripe-invoice" };
-    } catch { /* period stays unknown and the checklist says so */ }
+      // Every payment attempt on the invoice (Ryan, 2026-12-17): Stripe's retries reuse the invoice's payment intent,
+      // so its charges are the attempts. A failed read leaves the invoice unread, never "paid first time".
+      if (row.paymentIntentId) {
+        const chs = await getStripe().charges.list({ payment_intent: row.paymentIntentId, limit: 50 }, { maxNetworkRetries: 0 });
+        const billed = invoice.status_transitions?.finalized_at ?? invoice.created;
+        invoiceInfo = {
+          id: invoice.id ?? inv.invoice_id, number: invoice.number ?? null, billedAt: new Date(billed * 1000).toISOString(),
+          attempts: chs.data.map((c) => ({ at: new Date(c.created * 1000).toISOString(), ok: c.status === "succeeded", code: c.outcome?.reason ?? c.failure_code ?? null }))
+            .sort((a, b) => a.at.localeCompare(b.at)),
+        };
+      }
+    } catch { /* period and attempts stay unknown and the checklist says so */ }
   }
 
   // Membership invoices left open or uncollectible before this charge: "paid every monthly charge before this one".
@@ -315,7 +327,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
     evidence: {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
-      customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null,
+      customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null, invoice: invoiceInfo,
       refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore, account, history,
     },
     matchFee: null,
