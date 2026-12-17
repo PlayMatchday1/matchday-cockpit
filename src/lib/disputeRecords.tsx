@@ -222,7 +222,7 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
       }
       docs.push({ kind: "history", title: `${RECORD_TITLE.history}: ${h.matchesPlayed}`, subtitle: who, blocks: [
         { t: "note", text: `Every match they played with a MatchDay membership before the disputed charge on ${row.chargedAt ? centralDate(row.chargedAt) : "the charge date"}, grouped by the membership it was booked under. Played means the city manager marked them present. Dates are the match's local date.` },
-        { t: "table", head: ["Membership", "Field", "City", "Played", "Dates played"], widths: [0.2, 0.22, 0.12, 0.08, 0.38], rows },
+        { t: "table", head: ["Membership", "Field", "City", "Played", "Dates played"], widths: [0.2, 0.21, 0.11, 0.12, 0.36], rows },
       ] });
     }
   }
