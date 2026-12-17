@@ -243,7 +243,7 @@ function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="fc fc-sec fm" data-testid="fm-section">
       <style>{COVER_CSS}</style>
-      <div className="fc-lb">FIELD MAP AND WALKING STEPS</div>
+      <h3 className="fm-lb">Field map and walking steps</h3>
       <p className="fc-note">Players see this when they tap the field map on a match. Steps take them from parking to the field.</p>
       {children}
     </div>

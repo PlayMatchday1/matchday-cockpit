@@ -94,7 +94,10 @@ export const COVER_CSS = `
 @media (max-width:640px){.fc-default,.fc-prev,.fc-rc-grid{grid-template-columns:1fr}.fc-shapes{grid-template-columns:1fr}}
 
 /* FIELD MAP AND WALKING STEPS (Figma 23077:44) */
-.fm-grid{display:grid;grid-template-columns:minmax(0,560px) minmax(0,300px);gap:32px;align-items:start}
+.fc-sec.fm{padding:18px 22px}
+.fm .fm-lb{font-size:10.5px;font-weight:700;letter-spacing:.11em;color:#8C9E93;text-transform:uppercase;margin:0 0 6px}
+/* The real field panel is ~760 wide (Figma draws it at 960): the steps take the room, the preview keeps 270 */
+.fm-grid{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:24px;align-items:start}
 .fm-h{font-size:15px;font-weight:800;color:var(--ink)}
 .fm-map{display:flex;gap:14px;align-items:center;margin-bottom:18px}
 .fm-map img,.fm-nomap{width:150px;height:100px;object-fit:cover;border-radius:8px;display:block;background:#e9efec;flex:0 0 auto}
@@ -137,5 +140,5 @@ export const COVER_CSS = `
 .fm-ptext b{display:block;font-size:14px;color:#003326;line-height:1.35}
 .fm-ptext small{display:block;font-size:12px;color:#7d7a72;margin-top:2px}
 .fm-dir{background:#003326;color:#fff;border-radius:12px;text-align:center;padding:13px;font-size:13px;font-weight:800;letter-spacing:.12em}
-@media (max-width:900px){.fm-grid{grid-template-columns:1fr}}
+@media (max-width:700px){.fm-grid{grid-template-columns:1fr}}
 `;
