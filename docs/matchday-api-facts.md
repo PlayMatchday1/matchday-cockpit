@@ -10299,3 +10299,10 @@ text) stays in the App screens library but is never attached. Pre-1.90 signups k
 about what those builds showed and get NO app screens, because the README of the captures ("same Terms text") and
 the backend DTO comment on `termsVersion` ("Null for apps that showed no terms (1.89 and older)") disagree. UNKNOWN
 until confirmed.
+
+### Deleted accounts behind disputes (2026-12-16)
+- **A deleted account keeps its id; MatchDay rewrites it.** `first_name` "Deleted", `last_name` "Account", email `del_<hex>@playmatchday.com`, phone null. Proven on player 41256 (mdapi_users, synced 2026-12-16). The backend's own test is `user.deletedAt` (klaviyo.service.ts:1056-1063).
+- **`GET /admin/players/deleted?id=<userId>` returns the deleted_users row:** `{ data: [{ userId, email, phone, firstName, lastName, createdAt }], limit, page, totalItems }`. `createdAt` is the deletion time; email and phone are what the account held then. Filters are in users.repository `getManyDeletedUsersByFilters`: `id` matches userId, `email` matches email or phone. Proven via the Clubhouse detail route for 41256: deleted 2026-11-05T14:56:53.897Z.
+- **Roster, membership and invoice rows survive deletion.** 41256 still has 120 mdapi_match_players rows, 6 mdapi_subscriptions rows and 9 stripe_member_invoices rows, all on user_id 41256.
+- **Stripe charge search by card fingerprint works.** Query `payment_method_details.card.fingerprint:"<fp>"` on the live key returned 16 charges for 41256's Mastercard (all on his own customer). Source: docs.stripe.com/search, charges query fields.
+- **`mdapi_subscriptions.price` does not reproduce the charge.** Membership 42446 has price 66, and its renewal charged $71.99. $66 at 8.25% is $71.45; $71.99 implies $66.50. Price before tax is UNKNOWN from the mirror, so packets state the charged amount.
