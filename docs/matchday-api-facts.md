@@ -10312,3 +10312,15 @@ until confirmed.
 - A membership renewal that is declined is retried by Stripe on the SAME invoice and the SAME PaymentIntent; each attempt is a charge on that PaymentIntent, so `charges.list({payment_intent})` lists every attempt. Proven on du_1UjnabD8rM0p4Ya4tlhBdBP5 (invoice in_1Uhk8vD8rM0p4Ya4ayIgUTrF, MAY0EUUV-0002): finalized 2026-12-01T07:02:45Z, declined (insufficient_funds) 07:02:47Z Dec 1, 06:02:49Z, 11:19:43Z and 18:02:51Z Dec 2, succeeded 12:02:54Z Dec 3; `stripe_member_invoices.attempt_count` = 4 and `paid_at_utc` is the Dec 3 success. Source: `GET /api/admin/disputes/{id}` evidence.invoice (src/lib/disputesServer.ts readDetail).
 - The 11:19:43Z attempt sits off the :02 cadence of the others; whether it was Stripe's own retry or one the customer triggered is UNKNOWN.
 - So a disputed charge's date is NOT the renewal date. The dispute rule compares the cancel sheet with the invoice's period (src/lib/disputesModel.ts chargedInError). Of 112 disputed membership charges in fin_txn, 16 were collected on a retry; only mbappë's verdict changed under the invoice rule.
+
+## Unauthorized-charge disputes: what Stripe gives us (2026-12-17)
+
+- **Earlier charges and the same card.** `charges.list({customer, created.lt})` plus each charge's
+  `payment_method_details.card.fingerprint` compared with the disputed charge's (`src/lib/disputesServer.ts`
+  `readCustomerHistory`). Daniel Contreras (du_1UkWHCD8rM0p4Ya4u6EOztKx): one earlier charge, $1.08 Nov 29 2026 on the
+  same Visa 0212, not disputed; Stripe customer created 2025-05-25, our account 2025-05-25, no roster rows before
+  2026-11-29 (mirror reaches 2023-04). Some 2026-08 charges (Jeremy) carry no card details: last4 null, same card UNKNOWN.
+- **Visa Compelling Evidence 3.0.** `evidence_details.enhanced_eligibility.visa_compelling_evidence_3` was ABSENT on all
+  five open fraudulent disputes read 2026-12-17 (three Mastercard, two Visa). Not offered there; nothing sent for it.
+- **Fields.** Stripe has no cancellation_rebuttal answer for this reason; the rebuttal goes in `uncategorized_text`,
+  the signup IP in `customer_purchase_ip`, signup/payments/play in `access_activity_log`.
