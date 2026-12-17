@@ -87,7 +87,7 @@ export default function RowCrop({ fieldId, url, saved, canEdit, noEditReason, on
 
   return (
     <div className="fc-rc" data-testid="fc-row-crop" data-focus={focus} data-saved={base ?? "null"}>
-      <div className="fc-lb">ROW CROP</div>
+      <div className="fc-sub fc-sub0">ROW CROP</div>
       <p className="fc-note">Drag to choose what shows in the app&rsquo;s match rows</p>
       <div className="fc-rc-grid">
         <div ref={photoRef} className="fc-rc-photo" data-testid="fc-rc-photo"

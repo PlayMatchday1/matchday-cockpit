@@ -10318,3 +10318,18 @@ Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT
 - **Map image:** `PUT /admin/fields/:id/map/image { fileKey }` after `POST /files` (entity field, entityContent
   extraCover); `DELETE /admin/fields/:id/map` removes it. Admin only (`field-covers.controller.ts`). Not exercised.
 - **Match fieldNumber is a STRING** on 3093 ("12"), or null.
+
+## Local 3093 refuses the Clubhouse's cover and map writes (2026-12-16)
+
+- **The rule:** every `admin/field-covers` route (Default replace, extra covers, map image) runs the acting-staff check
+  (backend-193 `src/core/offers/staff-identity.ts` `actingStaffEmailOrNull`). The Clubhouse always sends
+  `X-Acting-Staff-Email`, and only an account listed in `CLUBHOUSE_SERVICE_ACCOUNT_EMAILS` may send it; any other admin
+  gets 403 "Only the Clubhouse service account may send X-Acting-Staff-Email".
+- **On 3093:** the local-193 kit (`apps/api/scripts/local-193/start.sh`) names no service account, and the seed's
+  `clubhouse-covers@example.com` is not in its data (sign-in 404). The Clubhouse signs in as `admin@example.com`, so every
+  cover photo and map image write from the Clubhouse is refused there. Seen 2026-12-16 on a map Replace for Crockett
+  (field 2): refused at `PUT /admin/fields/2/map/image`, map unchanged (`.../images/00000000-0000-4000-8000-000000000501`).
+- **Not affected:** `PUT /admin/fields/:id` (walking steps, coverFocusY) does not run the check, so those save on 3093.
+- **Left behind by that attempt:** the upload step ran before the refusal, so one unattached file sits in 3093's upload
+  folder: `~/Code/backend-193/apps/api/uploads/images/3e3796d5-1cb1-4c5c-b5d4-1945414f2125` (a 1080 x 1080 test JPEG,
+  269,345 bytes). No database row points at it; left in place on purpose (Ryan, 2026-12-16).

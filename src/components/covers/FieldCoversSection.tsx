@@ -107,7 +107,7 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
   return (
     <div className="fc fc-sec" data-testid="fc-field-covers" data-field-id={fieldId}>
       <style>{COVER_CSS}</style>
-      <div className="fc-lb">COVER PHOTOS <span className="fc-new">NEW</span></div>
+      <h3 className="fc-ph">Cover photos <span className="fc-new">NEW</span></h3>
       <p className="fc-note">The Default shows on every match here. Add a cover and choose it on a match (Gameday Ops, Cover photo) to show that match with a different photo.</p>
       {err && <p className="fc-verdict bad" data-testid="fc-load-error">Couldn&rsquo;t load covers: {err}</p>}
       {!data ? (!err && <p className="fc-note">Loading covers…</p>) : (

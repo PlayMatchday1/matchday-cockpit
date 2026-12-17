@@ -23,13 +23,17 @@ export const COVER_CSS = `
 .fc-why{font-size:12px;color:var(--ink3);margin:6px 0 0}
 
 /* field panel */
-.fc-sec{padding:4px 0}
+/* A FIELD PANEL SECTION (COVER PHOTOS, FIELD MAP AND WALKING STEPS): the panel's own section look (FieldsView Sect:
+ * .fv-sect padding and divider, .fv-sh heading), so they line up with PHOTOS and the rest top to bottom. */
+.fc-sec{padding:18px 22px;border-bottom:1px solid #EFF3EF}
+.fc-sec .fc-ph{display:flex;align-items:center;gap:8px;font-size:10.5px;font-weight:700;letter-spacing:.11em;color:#8C9E93;text-transform:uppercase;margin:0 0 6px}
 .fc-default{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start;padding-bottom:16px;border-bottom:1px solid var(--line)}
 .fc-default img,.fc-card img{width:100%;aspect-ratio:358/214.5;object-fit:cover;border-radius:12px;display:block;background:#e9efec}
 .fc-default h4{margin:0 0 6px;font-size:17px;display:flex;align-items:center;gap:8px}
 .fc-pill{font-size:9.5px;font-weight:800;letter-spacing:.08em;border-radius:999px;padding:2px 8px;background:var(--grn2);color:var(--grn)}
 .fc-default p{margin:0 0 10px;font-size:12.5px;color:var(--ink2)}
-.fc-sub{font-size:10.5px;font-weight:800;letter-spacing:.12em;color:var(--ink3);margin:16px 0 10px}
+.fc-sub{font-size:10.5px;font-weight:700;letter-spacing:.11em;color:#8C9E93;margin:16px 0 10px}
+.fc-sub.fc-sub0{margin:0 0 4px}
 .fc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
 .fc-card{border:1px solid var(--line);border-radius:14px;padding:10px;background:var(--card)}
 .fc-card .fc-name{font-weight:800;margin:8px 0 2px;word-break:break-word}
@@ -94,8 +98,6 @@ export const COVER_CSS = `
 @media (max-width:640px){.fc-default,.fc-prev,.fc-rc-grid{grid-template-columns:1fr}.fc-shapes{grid-template-columns:1fr}}
 
 /* FIELD MAP AND WALKING STEPS (Figma 23077:44) */
-.fc-sec.fm{padding:18px 22px}
-.fm .fm-lb{font-size:10.5px;font-weight:700;letter-spacing:.11em;color:#8C9E93;text-transform:uppercase;margin:0 0 6px}
 /* The real field panel is ~760 wide (Figma draws it at 960): the steps take the room, the preview keeps 270 */
 .fm-grid{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:24px;align-items:start}
 .fm-h{font-size:15px;font-weight:800;color:var(--ink)}
