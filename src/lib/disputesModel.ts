@@ -923,13 +923,13 @@ export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
     const where = (ms: PeriodMatch[]) => placesOf(ms) ? ` at ${placesOf(ms)}` : "";
     if (pp.length) b.push(`${pm.ongoing ? "So far in" : "In"} the period this charge paid for (${pm.span}) they played ${pp.length} ${pp.length === 1 ? "match" : "matches"} with it, each marked present: ${countedDays(pp)}${where(pp)}.${bk.length ? ` They booked ${bk.length} more: ${countedDays(bk)}.` : ""}`);
     else if (bk.length) b.push(`${pm.ongoing ? "So far in" : "In"} the period this charge paid for (${pm.span}) they booked ${bk.length} ${bk.length === 1 ? "match" : "matches"} with it: ${countedDays(bk)}${where(bk)}.`);
+    // One line (Ryan, 2026-12-17, Jeremy); the per-booking IPs stay in access_activity_log. "Most came from" only when
+    // one IP holds more than half of the period's bookings (December: 2 of 7, so no IP clause).
     const ips = pm.matches.map((m) => m.bookedAt ? joinIp(ev, m.bookedAt) : null).filter((x): x is string => !!x);
     if (ips.length) {
       const n = new Map<string, number>(); for (const ip of ips) n.set(ip, (n.get(ip) ?? 0) + 1);
-      // Every IP, most used first (count when more than one); no single "main" IP when they tie.
-      const list = [...n.entries()].sort((x, y) => y[1] - x[1]).map(([ip, c]) => c > 1 ? `${ip} (${c})` : ip);
-      const from = ev.joinRequests?.logFrom;
-      b.push(`They booked ${ips.length === pm.matches.length ? "each of these" : "these"} in the app themselves. Our server's log${ips.length === pm.matches.length ? " has every booking request" : `${from ? ` (which starts ${centralDay(from)})` : ""} has ${ips.length} of the booking requests`}, from ${list.length === 1 ? "IP" : "IPs"} ${list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0]}.`);
+      const [topIp, topN] = [...n.entries()].sort((x, y) => y[1] - x[1])[0];
+      b.push(`They booked every one of these matches in the MatchDay app while signed in to their own account${topN * 2 > pm.matches.length ? `; most came from the same IP (${topIp})` : ""}.`);
     }
   }
   if (ch?.accountCreatedAt) b.push(`Their MatchDay account dates from ${centralDate(ch.accountCreatedAt)}.`);
