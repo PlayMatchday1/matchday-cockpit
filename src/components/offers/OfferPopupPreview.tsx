@@ -10,12 +10,10 @@
 // `width` sets the size; every measure is the half-size mock (156 wide) scaled, so 320 is the mock's full size to the pixel.
 
 import Image from "next/image";
-import { Heebo, Titillium_Web } from "next/font/google";
+import { heebo, titillium } from "@/fonts";
 import { withPreviewName, type Copy } from "@/lib/offersModel";
 import { HEADLINE_PAD, POPUP_HEADLINE_SIZE, headlineLineHeight, popupHeadlineFit, popupHeadlineParts } from "@/lib/headlineFit";
 
-const titillium = Titillium_Web({ subsets: ["latin"], weight: ["700"], style: ["normal", "italic"], display: "swap" });
-const heebo = Heebo({ subsets: ["latin"], weight: ["400", "500", "700"], display: "swap" });
 
 export const POPUP_BASE_WIDTH = 156;
 
