@@ -21,8 +21,7 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
-} from "@/lib/disputesModel";
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
 export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "booking" | "payments" | "chats";
@@ -165,7 +164,7 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
         ["Accepted", centralDateTime(t.acceptedAt)],
         ["Charge text shown", t.chargeText ? `"${t.chargeText}"` : "Not saved by this app version"],
         ["First charge", `${money(t.firstChargeCents)}${t.firstChargeBeforeTaxCents != null ? ` (${money(t.firstChargeBeforeTaxCents)} before tax${tax})` : ""}`],
-        ["Monthly charge", `${money(t.monthlyChargeCents)}${t.monthlyPriceBeforeTaxCents != null ? ` (${money(t.monthlyPriceBeforeTaxCents)} before tax)` : ""}, from ${centralDate(t.firstFullChargeAt)}`],
+        ["Monthly charge", `${money(t.monthlyChargeCents)}${t.monthlyPriceBeforeTaxCents != null ? ` (${money(t.monthlyPriceBeforeTaxCents)} before tax)` : ""}, from ${firstFullChargeLabel(t.firstFullChargeAt)}`],
         ["Terms version", t.termsVersion ?? NR],
         ["App version", t.appVersion ?? NR],
         ["IP address", t.ipAddress ?? NR],

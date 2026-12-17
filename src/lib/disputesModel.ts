@@ -349,6 +349,18 @@ export function policyOf(terms: TermsAcceptance | null, joinedAt: string | null 
  * builds it at signup (heroku-prod membership-signup-quote.ts signupCancelBy + cancelByTextFor, with
  * membership-dates.ts membershipLastDay and dayAfter). The terms row stores the charge text but not this line.
  */
+/**
+ * The first full charge day as the backend states it (membership-dates.ts: dayAfter(membershipLastDay(end))):
+ * first_full_charge_at is a period END (2026-12-01T05:59:59Z = Nov 30 11:59:59 PM Central), so the charge day is
+ * Dec 1. centralDate() of the raw value says Nov 30, which contradicts the charge text ("From Dec 1").
+ */
+export function firstFullChargeLabel(firstFullChargeAt: string): string {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" })
+    .formatToParts(new Date(firstFullChargeAt)).map((x) => [x.type, x.value]));
+  const last = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.hour) >= 12 ? Number(p.day) : Number(p.day) - 1);
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(new Date(last + 86_400_000 + 43_200_000));
+}
+
 export function signupCancelLine(acceptedAt: string, firstFullChargeAt: string): string {
   const wall = (iso: string) => {
     const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" })
@@ -388,7 +400,7 @@ export function policyDisclosure(t: TermsAcceptance | null, joinedAt: string | n
   if (p.rule === "5th") return [FIFTH_RULE_POLICY];
   return [
     CANCELLATION_POLICY,
-    t && isOlderAppTerms(t) && `The member agreed to the membership at signup in the MatchDay app on ${centralDateTime(t.acceptedAt)}${t.appVersion ? ` (app version ${t.appVersion})` : ""}. That app version did not save the charge text shown. Amounts agreed: ${money(t.firstChargeCents)} first charge, then ${money(t.monthlyChargeCents)} a month from ${centralDate(t.firstFullChargeAt)}, tax included.`,
+    t && isOlderAppTerms(t) && `The member agreed to the membership at signup in the MatchDay app on ${centralDateTime(t.acceptedAt)}${t.appVersion ? ` (app version ${t.appVersion})` : ""}. That app version did not save the charge text shown. Amounts agreed: ${money(t.firstChargeCents)} first charge, then ${money(t.monthlyChargeCents)} a month from ${firstFullChargeLabel(t.firstFullChargeAt)}, tax included.`,
   ].filter((x): x is string => !!x);
 }
 
