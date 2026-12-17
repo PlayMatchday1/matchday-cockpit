@@ -779,7 +779,8 @@ export function notDescribedRebuttal(row: DisputeRow, ev: DisputeEvidence, chats
  * a value passed in; a field with nothing to say is left out (never sent, never cleared).
  */
 export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null = null,
-  /** Is the support messages record attached? The text mentions support messages only when it is (Ryan, 2026-12-17). */
+  /** May the text mention support messages? false only when the member sent some and the support messages record
+   *  is left out (Ryan, 2026-12-17). A member with none keeps "No complaint on file". */
   chatsAttached = true): Record<string, string> {
   const out: Record<string, string> = {};
   const put = (field: string, lines: (string | null | false | undefined)[]) => {
