@@ -21,7 +21,7 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel } from "@/lib/disputesModel";
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel, recordName } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
 export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "booking" | "payments" | "chats";
@@ -145,7 +145,7 @@ async function readMessages(userId: number, w: { from: string; to: string }): Pr
 
 // ── Building the documents ────────────────────────────────────────────────────────────────────
 export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null, x: Extras): RecordDoc[] {
-  const who = `${ev?.customerName ?? mf?.customerName ?? row.member?.name ?? "Player"}${row.member ? ` · MatchDay player ${row.member.userId}` : ""}`;
+  const who = `${recordName(row, ev, mf)}${row.member ? ` · MatchDay player ${row.member.userId}` : ""}`;
   const docs: RecordDoc[] = [];
   const tl = timeline(row, ev, mf, x);
   if (tl.length >= 2) {

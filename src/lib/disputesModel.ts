@@ -39,6 +39,16 @@ export function memberTitle(m: DisputeMember): string {
   return m.name ?? `Player ${m.userId}`;
 }
 
+/** The player's name on records and the packet: a deleted account shows the cardholder's name, marked deleted. */
+export function recordName(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null): string {
+  const t = ev?.account ?? mf?.account ?? null;
+  if (row.member?.deleted) {
+    const n = t?.deleted?.stripe?.name ?? row.member.cardName ?? t?.deleted?.last?.name ?? null;
+    return n ? `${n} (deleted account)` : "Deleted account";
+  }
+  return ev?.customerName ?? mf?.customerName ?? row.member?.name ?? "Player";
+}
+
 /** A deleted MatchDay account behind a dispute: who it was and when it went (Ryan, 2026-12-16). */
 export type DeletedTrace = {
   /** deleted_users.created_at, from GET /admin/players/deleted?id=; null when it could not be read. */

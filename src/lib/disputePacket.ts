@@ -15,7 +15,7 @@ import sharp from "sharp";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { disputeDetail, type DisputeDetail } from "@/lib/disputesServer";
 import { readExtras, buildDocs, renderDoc, RECORD_FIELD, type RecordKind } from "@/lib/disputeRecords";
-import { evidenceFields, centralDate, money, reasonLabel, alreadyRefunded } from "@/lib/disputesModel";
+import { evidenceFields, centralDate, money, reasonLabel, alreadyRefunded, recordName } from "@/lib/disputesModel";
 import {
   FILE_FIELD_KEYS, TEXT_FIELDS, fileFieldLabel, isFileField, screenPlan, totalsOf, planHash, winAnsi,
   type AppScreen, type FileField, type PacketItem, type FieldFile, type PacketTotals, type ScreenKind,
@@ -293,7 +293,7 @@ export async function packetPdf(pk: Packet): Promise<Uint8Array> {
   p.drawText("Dispute evidence packet", { x: MARGIN, y: y - 20, size: 20, font: bold }); y -= 34;
   y = drawWrapped(p, font, [
     `Stripe dispute ${r.id}`,
-    `${pk.detail.evidence?.customerName ?? pk.detail.matchFee?.customerName ?? r.member?.name ?? "Player"}${r.member ? ` (MatchDay player ${r.member.userId})` : ""}`,
+    `${recordName(r, pk.detail.evidence, pk.detail.matchFee)}${r.member ? ` (MatchDay player ${r.member.userId})` : ""}`,
     `${money(r.amountCents)}${r.chargedAt ? ` charged ${centralDate(r.chargedAt)}` : ""} · reason: ${reasonLabel(r.reason).toLowerCase()}`,
     `MatchDay record, generated ${centralDate(new Date().toISOString())} from production data.`,
   ].join("\n"), MARGIN, y, LETTER.w - MARGIN * 2, 12) - 8;
