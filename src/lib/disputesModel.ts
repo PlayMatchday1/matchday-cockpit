@@ -823,12 +823,16 @@ function fraudVerdict(row: DisputeRow, ev: DisputeEvidence): Verdict {
   if (a.played.length) has.push(`they played ${a.played.length} membership ${a.played.length === 1 ? "match" : "matches"}`);
   if (!a.cancelledBefore) has.push("they never cancelled");
   const gaps: string[] = [];
-  if (!a.signup) gaps.push("no signup record with their device and IP");
+  if (!a.signup) gaps.push(ev.membership?.joinedAt && ev.membership.joinedAt < TERMS_RECORDED_FROM ? "no signup record (they joined before signup records were saved)" : "no signup record with their device and IP");
   if (!a.sameCardBefore.length) gaps.push(ch?.priorCharges == null ? "the earlier charges could not be read" : "no earlier undisputed charge on the same card");
   if (!a.played.length) gaps.push("no match played with the membership");
   if (a.cancelledBefore) gaps.push(`they cancelled on ${centralDate(a.cancelledBefore)}, before this charge`);
   if (a.disputedBefore.length) gaps.push(`${a.disputedBefore.length} earlier ${a.disputedBefore.length === 1 ? "charge was" : "charges were"} disputed too`);
-  const strong = !!a.signup && (a.sameCardBefore.length > 0 || a.played.length > 0) && !a.cancelledBefore && !a.disputedBefore.length;
+  // Never cancelled, and two of the three: their own signup record, the same card paid before undisputed, play.
+  // Members who joined before signup records were saved (2026-11-13) can still reach it (Jeremy: 34 matches, same card).
+  // An earlier disputed charge is named as a gap but does not decide it: it is often the same cardholder's other dispute.
+  const points = [!!a.signup, a.sameCardBefore.length > 0, a.played.length > 0].filter(Boolean).length;
+  const strong = !a.cancelledBefore && points >= 2;
   if (strong) return { tone: "strong", label: "Strong", title: "Strong case: fight it", body: `Authorized: ${has.join("; ")}.${gaps.length ? ` Gap: ${gaps.join("; ")}.` : ""}` };
   return { tone: "weak", label: "Weak", title: "Weak case", body: `Weak because ${gaps.join(", and ")}.${has.length ? ` On file: ${has.join("; ")}.` : ""}` };
 }
@@ -857,6 +861,7 @@ export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
   const t = a.signup;
   const signupCharge = t ? a.sameCardBefore.find((c) => Math.abs(new Date(c.at).getTime() - new Date(t.acceptedAt).getTime()) < 15 * 60_000) : null;
   if (t) b.push(`On ${centralDate(t.acceptedAt)} they joined the membership in the MatchDay app on their own account (app ${t.appVersion ?? "?"}, on their device, IP ${t.ipAddress})${t.chargeText && !isOlderAppTerms(t) ? ` and agreed to: "${t.chargeText.replace(/\n/g, " / ")}"` : ""}.${signupCharge ? ` The same ${card} was saved and charged ${money(signupCharge.cents)} at that signup. That charge was not disputed.` : ""}`);
+  if (!t && ev.membership?.joinedAt) b.push(`On ${centralDate(ev.membership.joinedAt)} they joined the membership in the MatchDay app on their own account.`);
   const others = a.sameCardBefore.filter((c) => c !== signupCharge);
   if (others.length) b.push(`The same ${card} paid ${others.length} earlier MatchDay ${others.length === 1 ? "charge" : "charges"} (${others.map((c) => centralDay(c.at)).join(", ")}), none disputed.`);
   if (a.played.length) {
@@ -864,7 +869,8 @@ export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
     const sameDay = t && p.length === 1 && matchDay(p[0].startUtc, p[0].city) === matchDay(t.acceptedAt, p[0].city);
     b.push(p.length === 1
       ? `They played a match with the membership ${sameDay ? "that evening" : `on ${matchDay(p[0].startUtc, p[0].city)}`}${p[0].field ? ` at ${p[0].field}${p[0].city ? `, ${p[0].city}` : ""}` : ""}, marked present by the match manager.`
-      : `They played ${p.length} matches with the membership (${dayList(p.map((m) => matchDay(m.startUtc, m.city)))}), marked present by the match manager.`);
+      : p.length <= 5 ? `They played ${p.length} matches with the membership (${dayList(p.map((m) => matchDay(m.startUtc, m.city)))}), marked present by the match manager.`
+      : `They played ${p.length} matches with the membership from ${matchDay(p[0].startUtc, p[0].city)} to ${matchDay(p[p.length - 1].startUtc, p[p.length - 1].city)}, the last at ${p[p.length - 1].field ?? "a MatchDay field"}, each marked present by the match manager.`);
   }
   if (ch?.accountCreatedAt) b.push(`Their MatchDay account dates from ${centralDate(ch.accountCreatedAt)}.`);
   const tail = retryLine(ev, row.chargedAt, null);
