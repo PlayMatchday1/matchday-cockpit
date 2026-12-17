@@ -192,7 +192,7 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
       // Plain (Ryan, 2026-12-16): only the matches they played, no booked count, no unmarked rows.
       const played = pm.filter((m) => m.checkedIn);
       const blocks: Block[] = [{ t: "rows", rows: [
-        ["Charged period", `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(end)}`],
+        ["Charged period", `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(end)}`],
       ] }];
       if (played.length) blocks.push({ t: "table", head: ["Date", "Field", "City"], widths: [0.3, 0.45, 0.25],
         rows: played.map((m) => [matchDay(m.startUtc, m.city), m.field ?? NR, m.city ?? NR]) });

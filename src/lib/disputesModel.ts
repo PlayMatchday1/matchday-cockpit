@@ -165,7 +165,8 @@ export function matchTime(iso: string, city: string | null | undefined): string 
 
 /** First day of the charged period as a reader would name it. Stripe's period starts can sit a second before
  *  midnight in another zone (papi Ade: 04:59:59 UTC, still Nov 30 in Central) while the charge lands the next
- *  day; when the charge came within two days after the period start, the charge's day is the start. */
+ *  day; when the charge came within two days after the period start, the charge's day is the start. Callers pass
+ *  the invoice's billing time when known, so a renewal collected on a retry days later still starts on its own day. */
 export function periodStartDay(periodStart: string, chargedAt: string | null): string {
   const ps = new Date(periodStart).getTime();
   const ch = chargedAt ? new Date(chargedAt).getTime() : NaN;
@@ -799,7 +800,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     // no cancellation_rebuttal and no cancellation disclosure, which answer a different claim.
     put("product_description", [membershipLine(row, ev)]);
     put("customer_purchase_ip", [ev.terms?.ipAddress]);
-    put("service_date", [ev.period && `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
+    put("service_date", [ev.period && `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
     const p = playedInPeriod(ev);
     const h = ev.history;
     put("access_activity_log", [
@@ -823,7 +824,7 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     // Short and plain (Ryan, 2026-12-16): a bank reviewer spends a minute on it. One intro line, short bullets,
     // a one-paragraph close. No times, no field names except where the charge was used, no hedges.
     put("cancellation_rebuttal", [refunded, plainRebuttal(row, ev)]);
-    put("service_date", [ev.period && `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
+    put("service_date", [ev.period && `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
     const played = (ev.periodMatches ?? []).filter((x) => x.checkedIn);
     // None played: no "played: 0" list (Ryan, 2026-12-16); the bookings made after the charge, if any.
     const booked = played.length ? [] : bookedAfterCharge(ev, row.chargedAt);
