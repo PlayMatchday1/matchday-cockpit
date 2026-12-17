@@ -950,7 +950,9 @@ function bookingsBullet(ev: DisputeEvidence, claimEnd: number, claimShort: strin
   const lastLine = onClaimDay
     ? ` The last was the ${clock(last.startUtc, last.city)} match on ${claimShort}${last.field ? ` at ${last.field}` : ""}, which they booked at ${clock(last.bookedAt, last.city)} that day, the day they say they cancelled.`
     : "";
-  return `They booked ${bs.length} ${bs.length === 1 ? "match" : "matches"} with the membership ${span}: ${countedDays(bs)}, at ${placesOf(bs)}.${lastLine}`;
+  // The span already carries the year; the day list does not repeat it.
+  const days = countedDays(bs).replace(/, \d{4}$/, "");
+  return `They booked ${bs.length} ${bs.length === 1 ? "match" : "matches"} with the membership ${span}: ${days}, at ${placesOf(bs)}.${lastLine}`;
 }
 /** "No cancel request, then or since: ..." when we hold none on any channel and our request log covers the claim. */
 function noCancelEverLine(ev: DisputeEvidence, claimEnd: number, claimShort: string, chatsAttached: boolean): string | null {
