@@ -24,7 +24,7 @@ import {
   bucketOf, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
   type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite, type CancelClaim, type CancelRequest,
   type AccountTrace, type LinkedAccount, type MembershipHistory,
-  type RequestLogSummary, type MemberBooking, type CustomerHistory, type PriorCharge,
+  type RequestLogSummary, type MemberBooking, type CustomerHistory, type PriorCharge, type LaterCharge, type AccountBooking, type JoinRequests,
 } from "@/lib/disputesModel";
 
 const CACHE_MS = 3 * 60_000;
@@ -262,7 +262,11 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   if (backend?.user.deleted && !row.member.deleted) row.member.deleted = true;
   if (!row.isMembershipCharge) {
     const mf = await readMatchFee(row);
-    if (isFraudReason(row.reason)) mf.customerHistory = await readCustomerHistory(row, row.member.userId);
+    if (isFraudReason(row.reason)) {
+      mf.customerHistory = await readCustomerHistory(row, row.member.userId);
+      const [all, joins] = await Promise.all([readAccountBookings(row.member.userId), readJoinRequests(row.member.userId)]);
+      mf.accountBookings = all; mf.joinRequests = joins;
+    }
     if (row.member.deleted) mf.account = await readAccountTrace(row, row.member.userId, null);
     return { row, evidence: null, matchFee: mf };
   }
@@ -669,7 +673,7 @@ async function readCustomerHistory(row: DisputeRow, userId: number): Promise<Cus
   const sb = makeServerClient();
   const { data: u } = await sb.from("mdapi_users").select("created_at").eq("id", userId).limit(1);
   const out: CustomerHistory = { accountCreatedAt: (u?.[0]?.created_at as string | undefined) ?? null, stripeCustomerSince: null, card: null,
-    priorCharges: null, priorChargesTruncated: false, ce3: null, readError: null };
+    priorCharges: null, priorChargesTruncated: false, laterCharges: null, laterChargesTruncated: false, ce3: null, readError: null };
   const stripe = getStripe();
   const opt = { maxNetworkRetries: 0 };
   try {
@@ -693,8 +697,23 @@ async function readCustomerHistory(row: DisputeRow, userId: number): Promise<Cus
         const card = c.payment_method_details?.card;
         return { id: c.id, at: new Date(c.created * 1000).toISOString(), cents: c.amount, refundedCents: c.amount_refunded ?? 0, last4: card?.last4 ?? null,
           sameCard: fp && card?.fingerprint ? card.fingerprint === fp : null, disputed: !!c.disputed,
+          matchId: c.metadata?.matchId ? Number(c.metadata.matchId) || null : null,
           kind: c.metadata?.matchId || c.metadata?.userMatchId ? "match" : "membership" };
       }).sort((a, b) => a.at.localeCompare(b.at));
+      // Every attempt on the customer after the disputed charge, declined ones included (Ryan, 2026-12-17, Nelson
+      // Reyes): did they keep paying us with the same card after calling it unauthorized?
+      if (before) {
+        const later = await stripe.charges.list({ customer: row.customerId, limit: 100, created: { gt: before } }, opt);
+        out.laterChargesTruncated = later.has_more;
+        out.laterCharges = later.data.filter((c) => c.id !== row.chargeId).map((c): LaterCharge => {
+          const card = c.payment_method_details?.card;
+          const ok = c.status === "succeeded" && c.paid;
+          return { id: c.id, at: new Date(c.created * 1000).toISOString(), cents: c.amount, ok, code: ok ? null : (c.outcome?.reason ?? c.failure_code ?? null),
+            last4: card?.last4 ?? null, brand: card?.brand ?? null, sameCard: fp && card?.fingerprint ? card.fingerprint === fp : null, disputed: !!c.disputed,
+            refundedCents: c.amount_refunded ?? 0, matchId: c.metadata?.matchId ? Number(c.metadata.matchId) || null : null,
+            kind: c.metadata?.matchId || c.metadata?.userMatchId ? "match" : "membership" };
+        }).sort((a, b) => a.at.localeCompare(b.at));
+      }
     }
   } catch (e) {
     out.readError = `Stripe could not be read for the customer's history${e instanceof Error && "statusCode" in e ? ` (HTTP ${(e as { statusCode?: number }).statusCode})` : ""}.`;
@@ -702,6 +721,45 @@ async function readCustomerHistory(row: DisputeRow, userId: number): Promise<Cus
   return out;
 }
 const isFraudReason = (r: string) => r === "fraudulent" || r === "unrecognized";
+
+/** Every roster row on their account (not deleted), with its match, oldest booking first. WAITING = a checkout that
+ *  never settled (a declined card leaves one). For "I did not authorize this" on a match fee. */
+async function readAccountBookings(userId: number): Promise<AccountBooking[] | null> {
+  const sb = makeServerClient();
+  const { data, error } = await sb.from("mdapi_match_players")
+    .select("api_id, match_api_id, created_at, paid_status, user_type, user_status, is_cancelled, team, player_number, payment_intent_id")
+    .eq("user_id", userId).is("deleted_at", null).order("created_at").limit(500);
+  if (error) return null;
+  const ids = [...new Set((data ?? []).map((r) => Number(r.match_api_id)))];
+  const ms = new Map<number, Record<string, unknown>>();
+  if (ids.length) {
+    const { data: m, error: e2 } = await sb.from("mdapi_matches").select("api_id, start_date_utc, field_title, city_name, is_cancelled").in("api_id", ids);
+    if (e2) return null;
+    for (const x of m ?? []) ms.set(Number(x.api_id), x);
+  }
+  return (data ?? []).map((r) => {
+    const m = ms.get(Number(r.match_api_id));
+    return { rowId: Number(r.api_id), matchId: Number(r.match_api_id), startUtc: (m?.start_date_utc as string | null) ?? null,
+      field: (m?.field_title as string | null) ?? null, city: (m?.city_name as string | null) ?? null, matchCancelled: m?.is_cancelled === true,
+      bookedAt: r.created_at as string, paidStatus: (r.paid_status as string | null) ?? null, userType: (r.user_type as string | null) ?? null,
+      userStatus: (r.user_status as string | null) ?? null, isCancelled: r.is_cancelled === true,
+      team: r.team == null ? null : Number(r.team), playerNumber: r.player_number == null ? null : Number(r.player_number),
+      paymentIntentId: (r.payment_intent_id as string | null) ?? null };
+  });
+}
+
+/** Their "join a match" requests in our request log (from 2026-11-06, kept 90 days), with the IP each came from. */
+async function readJoinRequests(userId: number): Promise<JoinRequests | null> {
+  const sb = makeServerClient();
+  const [j, first] = await Promise.all([
+    sb.from("app_request_log").select("ts, route, status, ip").eq("env", "production").eq("user_id", userId).eq("method", "POST")
+      .like("route", "%/matches/join").order("ts").limit(500),
+    sb.from("app_request_log").select("ts").eq("env", "production").eq("user_id", userId).order("ts").limit(1),
+  ]);
+  if (j.error || first.error) return null;
+  return { logFrom: (first.data?.[0]?.ts as string | undefined) ?? null,
+    joins: (j.data ?? []).map((r) => ({ at: r.ts as string, ip: (r.ip as string | null) ?? null, status: Number(r.status) })) };
+}
 
 /** Membership requests in our request log (Ryan, 2026-12-17): what the app asked about the membership, and any cancel. */
 const MEMBERSHIP_ROUTES: Record<string, string> = {

@@ -323,11 +323,22 @@ export type CustomerHistory = {
   priorCharges: PriorCharge[] | null;
   /** More than 100 earlier charges: the list is the newest 100. */
   priorChargesTruncated: boolean;
+  /** Every attempt on the customer after the disputed charge, declined ones included (newest 100). null = not read. */
+  laterCharges?: LaterCharge[] | null;
+  laterChargesTruncated?: boolean;
   /** Stripe's own Visa Compelling Evidence 3.0 eligibility for this dispute, raw: status and required actions. */
   ce3: { status: string | null; requiredActions: string[] } | null;
   readError: string | null;
 };
-export type PriorCharge = { id: string; at: string; cents: number; refundedCents: number; last4: string | null; sameCard: boolean | null; disputed: boolean; kind: "match" | "membership" };
+export type LaterCharge = { id: string; at: string; cents: number; ok: boolean; code: string | null; last4: string | null; brand: string | null;
+  sameCard: boolean | null; disputed: boolean; refundedCents: number; matchId: number | null; kind: "match" | "membership" };
+/** One roster row on their account (any match, any status). WAITING = a checkout that never settled. */
+export type AccountBooking = { rowId: number; matchId: number; startUtc: string | null; field: string | null; city: string | null; matchCancelled: boolean;
+  bookedAt: string; paidStatus: string | null; userType: string | null; userStatus: string | null; isCancelled: boolean;
+  team: number | null; playerNumber: number | null; paymentIntentId: string | null };
+/** "Join a match" requests in our request log, with the IP each came from; logFrom = their first logged request. */
+export type JoinRequests = { logFrom: string | null; joins: { at: string; ip: string | null; status: number }[] };
+export type PriorCharge = { id: string; at: string; cents: number; refundedCents: number; last4: string | null; sameCard: boolean | null; disputed: boolean; kind: "match" | "membership"; matchId?: number | null };
 export type RequestLogSummary = { from: string | null; to: string | null; total: number;
   membership: { at: string; what: string; ok: boolean; status: number }[]; cancels: number };
 export type MemberBooking = { startUtc: string; field: string | null; city: string | null; bookedAt: string; userStatus: string | null };
@@ -363,6 +374,9 @@ export type MatchFeeEvidence = {
   customerEmail: string | null;
   /** Read for fraudulent / unrecognized disputes only. */
   customerHistory?: CustomerHistory | null;
+  /** Fraudulent / unrecognized only: every roster row on their account, and their join requests with IPs. */
+  accountBookings?: AccountBooking[] | null;
+  joinRequests?: JoinRequests | null;
 };
 
 const PLAYED = (s: string | null) => s === "ON_TIME" || s === "LATE";
