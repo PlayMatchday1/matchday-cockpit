@@ -856,7 +856,7 @@ export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
   const b: string[] = [];
   const t = a.signup;
   const signupCharge = t ? a.sameCardBefore.find((c) => Math.abs(new Date(c.at).getTime() - new Date(t.acceptedAt).getTime()) < 15 * 60_000) : null;
-  if (t) b.push(`On ${centralDate(t.acceptedAt)} they joined the membership in the MatchDay app on their own account (app ${t.appVersion ?? "?"}, from their phone, IP ${t.ipAddress})${t.chargeText && !isOlderAppTerms(t) ? ` and agreed to: "${t.chargeText.replace(/\n/g, " / ")}"` : ""}.${signupCharge ? ` The same ${card} was saved and charged ${money(signupCharge.cents)} at that signup. That charge was not disputed.` : ""}`);
+  if (t) b.push(`On ${centralDate(t.acceptedAt)} they joined the membership in the MatchDay app on their own account (app ${t.appVersion ?? "?"}, on their device, IP ${t.ipAddress})${t.chargeText && !isOlderAppTerms(t) ? ` and agreed to: "${t.chargeText.replace(/\n/g, " / ")}"` : ""}.${signupCharge ? ` The same ${card} was saved and charged ${money(signupCharge.cents)} at that signup. That charge was not disputed.` : ""}`);
   const others = a.sameCardBefore.filter((c) => c !== signupCharge);
   if (others.length) b.push(`The same ${card} paid ${others.length} earlier MatchDay ${others.length === 1 ? "charge" : "charges"} (${others.map((c) => centralDay(c.at)).join(", ")}), none disputed.`);
   if (a.played.length) {
@@ -977,9 +977,10 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     put("customer_purchase_ip", [t?.ipAddress]);
     put("service_date", [ev.period && `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
     const log = [
-      t && `${centralDateTime(t.acceptedAt).replace(" Central", "")} · Joined the membership in the MatchDay app (app ${t.appVersion ?? "?"}, IP ${t.ipAddress ?? "not saved"}${t.userAgent ? `, device ${t.userAgent}` : ""}). Times Central.`,
+      "Times are Central.",
+      t && `${centralDateTime(t.acceptedAt).replace(" Central", "")} · Joined the membership in the MatchDay app (app ${t.appVersion ?? "?"}, IP ${t.ipAddress ?? "not saved"}${t.userAgent ? `, device ${t.userAgent}` : ""})`,
       ...(ch?.priorCharges ?? []).map((c) => `${centralDateTime(c.at).replace(" Central", "")} · Paid ${money(c.cents)} (${c.kind === "match" ? "match spot" : "membership"}) with ${c.last4 ? `card •••• ${c.last4}` : "a card"}${c.sameCard ? " (the same card)" : ""}${c.disputed ? ", disputed" : ", not disputed"}${c.refundedCents ? `, ${money(c.refundedCents)} refunded` : ""}`),
-      ...a.played.map((m) => `${matchTime(m.startUtc, m.city)} · Played a membership match${m.field ? ` at ${m.field}${m.city ? `, ${m.city}` : ""}` : ""} (marked present by the match manager)`),
+      ...a.played.map((m) => `${centralDateTime(m.startUtc).replace(" Central", "")} · Played a membership match${m.field ? ` at ${m.field}${m.city ? `, ${m.city}` : ""}` : ""} (marked present by the match manager)`),
       ev.requestLog?.from && ev.requestLog.cancels === 0 && `No request to cancel the membership in our server's log of their app requests (${centralDay(ev.requestLog.from)} to ${centralDate(ev.requestLog.to ?? ev.requestLog.from)}).`,
     ];
     put("access_activity_log", log);
