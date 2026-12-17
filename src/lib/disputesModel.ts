@@ -269,7 +269,10 @@ export type DisputeEvidence = {
 
 /** Membership spots (FREE) checked in before the disputed charge, over every membership the player has held. */
 export type MembershipHistory = { memberships: number; firstJoinedAt: string | null; matchesPlayed: number; lastPlayedAt: string | null;
-  lastField?: string | null; lastCity?: string | null };
+  lastField?: string | null; lastCity?: string | null;
+  /** Every membership before the charge, oldest first, and each membership match played with the membership it was booked under. */
+  list?: { id: number; joinedAt: string; canceledAt: string | null }[];
+  matches?: { startUtc: string; field: string | null; city: string | null; membershipId: number | null }[] };
 
 // ── Match-fee disputes ────────────────────────────────────────────────────────────────────────
 /** One roster row the disputed charge paid for (mdapi_match_players on the charge's payment intent). */
@@ -821,6 +824,26 @@ const CH_LABEL: Record<CancelRequest["channel"], string> = { app: "in the app", 
 /** "Dec 1, 2026" for a match start, in the match city's own day. */
 export function matchDay(iso: string, city: string | null | undefined): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: zoneOfCity(city) ?? TZ, month: "short", day: "numeric", year: "numeric" }).format(new Date(iso));
+}
+
+/**
+ * Match dates packed by month for a one-page record: "Oct: 21, 23, 24 · Nov: 4, 5". The month carries its year
+ * ("Dec 2025: 30 · Jan 2026: 2") only when the dates cross a year. Local match dates (matchDay), oldest first.
+ */
+export function monthDays(isos: string[], city: string | null | undefined): string {
+  const ds = [...isos].sort().map((iso) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zoneOfCity(city) ?? TZ, month: "short", day: "numeric", year: "numeric" })
+      .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+    return { m: p.month as string, d: p.day as string, y: p.year as string };
+  });
+  const years = new Set(ds.map((x) => x.y)).size > 1;
+  const groups: { label: string; days: string[] }[] = [];
+  for (const x of ds) {
+    const label = years ? `${x.m} ${x.y}` : x.m;
+    const g = groups[groups.length - 1];
+    if (g && g.label === label) g.days.push(x.d); else groups.push({ label, days: [x.d] });
+  }
+  return groups.map((g) => `${g.label}: ${g.days.join(", ")}`).join(" · ");
 }
 
 /** "Nov 10 and Nov 17, 2026" / "Dec 1, Dec 3 and Dec 8, 2026"; the year on each day when they differ. */

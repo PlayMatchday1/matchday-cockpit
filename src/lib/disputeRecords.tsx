@@ -21,19 +21,19 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel, recordName } from "@/lib/disputesModel";
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel, recordName, monthDays } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
-export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "booking" | "payments" | "chats";
+export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "history" | "booking" | "payments" | "chats";
 export const RECORD_TITLE: Record<RecordKind, string> = {
   timeline: "Timeline",
-  signup: "Signup agreement", cancel: "Cancel confirmation", usage: "Usage in the charged period",
+  signup: "Signup agreement", cancel: "Cancel confirmation", usage: "Usage in the charged period", history: "Membership matches played",
   booking: "Booking, check-in and roster", payments: "Payment history", chats: "Support messages",
 };
 /** Which Stripe file field each record goes in. */
 export const RECORD_FIELD: Record<RecordKind, FileField> = {
   timeline: "customer_signature", // moved to the front of the first file field by buildPacket
-  signup: "customer_signature", cancel: "cancellation_policy", usage: "service_documentation",
+  signup: "customer_signature", cancel: "cancellation_policy", usage: "service_documentation", history: "service_documentation",
   booking: "service_documentation", payments: "receipt", chats: "customer_communication",
 };
 
@@ -198,6 +198,32 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
         rows: played.map((m) => [matchDay(m.startUtc, m.city), m.field ?? NR, m.city ?? NR]) });
       blocks.push({ t: "note", text: "Played means the city manager marked them present at the match." });
       docs.push({ kind: "usage", title: `Matches played in the charged period: ${played.length}`, subtitle: sub, blocks });
+    }
+    // Every membership match played before the charge, grouped by the membership it was booked under, then by field
+    // (Ryan, 2026-12-17, Anderson Velasquez): one row per membership and field, the dates packed by month.
+    const h = ev.history;
+    if (h?.list && h.matches?.length) {
+      const rows: string[][] = [];
+      const groups: [{ id: number | null; joinedAt: string | null }, typeof h.matches][] = [
+        ...h.list.map((m) => [m, h.matches!.filter((x) => x.membershipId === m.id)] as [{ id: number; joinedAt: string }, typeof h.matches]),
+        [{ id: null, joinedAt: null }, h.matches.filter((x) => x.membershipId == null)],
+      ];
+      for (const [m, xs] of groups) {
+        if (!xs || !xs.length) continue;
+        const byField = new Map<string, typeof xs>();
+        for (const x of xs) { const k = `${x.field ?? NR}|${x.city ?? NR}`; if (!byField.has(k)) byField.set(k, []); byField.get(k)!.push(x); }
+        let first = true;
+        for (const [k, fx] of byField) {
+          const [field, city] = k.split("|");
+          rows.push([first ? (m.joinedAt ? `Joined ${centralDate(m.joinedAt)}${m.id === ev.membership?.id ? " (this charge)" : ""}` : "Membership not identified") : "",
+            field, city, String(fx.length), monthDays(fx.map((x) => x.startUtc), fx[0].city)]);
+          first = false;
+        }
+      }
+      docs.push({ kind: "history", title: `${RECORD_TITLE.history}: ${h.matchesPlayed}`, subtitle: who, blocks: [
+        { t: "note", text: `Every match they played with a MatchDay membership before the disputed charge on ${row.chargedAt ? centralDate(row.chargedAt) : "the charge date"}, grouped by the membership it was booked under. Played means the city manager marked them present. Dates are the match's local date.` },
+        { t: "table", head: ["Membership", "Field", "City", "Played", "Dates played"], widths: [0.2, 0.22, 0.12, 0.08, 0.38], rows },
+      ] });
     }
   }
   if (mf && mf.bookings && mf.bookings.length) {

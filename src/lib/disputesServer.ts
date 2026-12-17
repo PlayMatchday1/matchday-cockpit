@@ -625,23 +625,35 @@ async function readAccountTrace(row: DisputeRow, userId: number, period: { start
 async function readHistory(userId: number, chargedAt: string): Promise<MembershipHistory | null> {
   const sb = makeServerClient();
   const [{ data: subs, error: e1 }, { data: mp, error: e2 }] = await Promise.all([
-    sb.from("mdapi_subscriptions").select("activation_date").eq("user_id", userId).lt("activation_date", chargedAt),
-    sb.from("mdapi_match_players").select("match_api_id, user_status").eq("user_id", userId).eq("paid_status", "FREE")
+    sb.from("mdapi_subscriptions").select("membership_id, activation_date, canceled_at").eq("user_id", userId).lt("activation_date", chargedAt),
+    sb.from("mdapi_match_players").select("match_api_id, user_status, created_at").eq("user_id", userId).eq("paid_status", "FREE")
       .eq("is_cancelled", false).is("deleted_at", null).in("user_status", ["ON_TIME", "LATE"]).limit(2000),
   ]);
   if (e1 || e2) return null;
   const ids = [...new Set((mp ?? []).map((r) => Number(r.match_api_id)))];
   let starts: string[] = [];
   let lastM: { start_date_utc: unknown; field_title: unknown; city_name: unknown } | null = null;
+  let rows: { api_id: unknown; start_date_utc: unknown; field_title: unknown; city_name: unknown }[] = [];
   if (ids.length) {
-    const { data, error } = await sb.from("mdapi_matches").select("start_date_utc, field_title, city_name").in("api_id", ids).eq("is_cancelled", false).lt("start_date_utc", chargedAt);
+    const { data, error } = await sb.from("mdapi_matches").select("api_id, start_date_utc, field_title, city_name").in("api_id", ids).eq("is_cancelled", false).lt("start_date_utc", chargedAt);
     if (error) return null;
-    lastM = (data ?? []).sort((a, b) => String(b.start_date_utc).localeCompare(String(a.start_date_utc)))[0] ?? null;
-    starts = (data ?? []).map((m) => m.start_date_utc as string).sort();
+    rows = data ?? [];
+    lastM = [...rows].sort((a, b) => String(b.start_date_utc).localeCompare(String(a.start_date_utc)))[0] ?? null;
+    starts = rows.map((m) => m.start_date_utc as string).sort();
   }
-  const joins = (subs ?? []).map((s) => s.activation_date as string).filter(Boolean).sort();
-  return { memberships: joins.length, firstJoinedAt: joins[0] ?? null, matchesPlayed: starts.length, lastPlayedAt: starts[starts.length - 1] ?? null,
-    lastField: (lastM?.field_title as string | null) ?? null, lastCity: (lastM?.city_name as string | null) ?? null };
+  const ms = (subs ?? []).filter((s) => s.activation_date)
+    .map((s) => ({ id: Number(s.membership_id), joinedAt: s.activation_date as string, canceledAt: (s.canceled_at as string | null) ?? null }))
+    .sort((a, b) => a.joinedAt.localeCompare(b.joinedAt));
+  // Each match belongs to the membership that was the latest one joined when the spot was booked.
+  const bookedAt = new Map<number, string>();
+  for (const r of mp ?? []) { const k = Number(r.match_api_id), at = String(r.created_at ?? ""); if (!bookedAt.has(k) || at < bookedAt.get(k)!) bookedAt.set(k, at); }
+  const matches = rows.map((m) => {
+    const b = bookedAt.get(Number(m.api_id)) ?? String(m.start_date_utc);
+    const owner = [...ms].reverse().find((x) => x.joinedAt <= b) ?? null;
+    return { startUtc: m.start_date_utc as string, field: (m.field_title as string | null) ?? null, city: (m.city_name as string | null) ?? null, membershipId: owner?.id ?? null };
+  }).sort((a, b) => a.startUtc.localeCompare(b.startUtc));
+  return { memberships: ms.length, firstJoinedAt: ms[0]?.joinedAt ?? null, matchesPlayed: starts.length, lastPlayedAt: starts[starts.length - 1] ?? null,
+    lastField: (lastM?.field_title as string | null) ?? null, lastCity: (lastM?.city_name as string | null) ?? null, list: ms, matches };
 }
 
 /** A change_log row for a view or a copy: who and which dispute. Never the evidence, never an IP. */

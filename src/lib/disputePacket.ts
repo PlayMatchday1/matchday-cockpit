@@ -123,8 +123,12 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
       let hit = renderCache.get(ck);
       if (!hit || Date.now() - hit.at > RENDER_MS) { hit = { at: Date.now(), pngs: await renderDoc(doc) }; renderCache.set(ck, hit); }
       const zeroUsage = doc.kind === "usage" && (ev?.periodMatches ?? []).filter((x) => x.checkedIn).length === 0;
+      // Match history is on for "not as described", where it is the answer; elsewhere it waits to be switched on.
+      const historyOff = doc.kind === "history" && row.reason !== "product_unacceptable";
       sources.push({ key: `record:${doc.kind}`, source: "record", field: RECORD_FIELD[doc.kind as RecordKind], title: doc.title, pngs: hit.pngs,
-        defaultOn: !zeroUsage, excludedWhy: zeroUsage ? "Off to start with: it shows no matches played in the charged period, which does not help. Include it if you want the bank to see it." : undefined });
+        defaultOn: !zeroUsage && !historyOff,
+        excludedWhy: zeroUsage ? "Off to start with: it shows no matches played in the charged period, which does not help. Include it if you want the bank to see it."
+          : historyOff ? "Off to start with: it answers a 'not as described' claim. Include it if their history helps here." : undefined });
     }
   }
 
