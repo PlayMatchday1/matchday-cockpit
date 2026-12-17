@@ -31,7 +31,28 @@ export type DisputeMember = {
   deleted?: boolean;
   /** The cardholder's name on the disputed charge (Stripe billing details), shown when the account was deleted. */
   cardName?: string | null;
+  /** Their email on MatchDay (mdapi_users), null for a deleted account's del_ alias. */
+  email?: string | null;
 };
+/** Who the charge belongs to in Stripe's own terms (Ryan, 2026-12-17), so staff can find them in Stripe fast. */
+export type StripeWho = { name: string | null; email: string | null; last4: string | null };
+/** Our email when it differs from Stripe's (case and spaces ignored); null when they match or ours is unknown. */
+export function otherEmail(row: DisputeRow): string | null {
+  const ours = row.member?.email?.trim() ?? null;
+  const theirs = row.stripe?.email?.trim() ?? null;
+  if (!ours) return null;
+  return theirs && theirs.toLowerCase() === ours.toLowerCase() ? null : ours;
+}
+/** "Visa •••• 4242"; null with neither brand nor last 4. */
+export function cardLabel(row: DisputeRow): string | null {
+  const b = row.cardBrand ? (row.cardBrand === "amex" ? "Amex" : row.cardBrand[0].toUpperCase() + row.cardBrand.slice(1)) : null;
+  const l = row.stripe?.last4 ? `•••• ${row.stripe.last4}` : null;
+  return [b, l].filter(Boolean).join(" ") || null;
+}
+/** The Stripe page for this charge: the payment, where the dispute and its Respond button live. */
+export function stripePaymentUrl(row: DisputeRow): string {
+  return row.paymentIntentId ? `https://dashboard.stripe.com/payments/${row.paymentIntentId}` : `https://dashboard.stripe.com/disputes/${row.id}`;
+}
 
 /** The member's name for the list and header: a deleted account shows the cardholder's name from the charge. */
 export function memberTitle(m: DisputeMember): string {
@@ -104,6 +125,8 @@ export type DisputeRow = {
   chargeMatchId: number | null;
   /** Card brand of the disputed charge (Mastercard has a 19-page evidence limit). */
   cardBrand: string | null;
+  /** The cardholder as Stripe shows them: billing name and email (else the Customer's), and the card's last 4. */
+  stripe?: StripeWho | null;
   /** Stripe's intended_submission_method (manual, prefer_manual, prefer_smart_disputes, smart_disputes), raw. */
   submissionMethod: string | null;
   submissionCount: number;

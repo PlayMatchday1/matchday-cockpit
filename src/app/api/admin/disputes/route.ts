@@ -1,6 +1,7 @@
 // GET /api/admin/disputes: every Stripe dispute (US account) from the last year, matched to members, with the
 // page's top cards. Admins only. Read only; cached in disputesServer (3 minutes, one read in flight).
-// The list carries no IP, device or email: those appear only in /api/admin/disputes/[id].
+// The list carries the cardholder's name, email and card last 4 as Stripe shows them, and our email (Ryan,
+// 2026-12-17: staff find the person in Stripe fast). IP and device appear only in /api/admin/disputes/[id].
 import { authenticateAdmin } from "@/lib/adminAuth";
 import { listDisputes, DisputesReadError } from "@/lib/disputesServer";
 import { StripeConfigError } from "@/lib/stripePayments";

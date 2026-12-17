@@ -68,7 +68,7 @@ async function readAll(): Promise<Listed> {
   for (let page = 0; page < MAX_PAGES; page++) {
     // One page at a time, never in parallel; Stripe's client retries are off for this read.
     const res = await stripe.disputes.list(
-      { limit: 100, created: { gte: since }, expand: ["data.charge"], ...(startingAfter ? { starting_after: startingAfter } : {}) },
+      { limit: 100, created: { gte: since }, expand: ["data.charge", "data.charge.customer"], ...(startingAfter ? { starting_after: startingAfter } : {}) },
       { maxNetworkRetries: 0 },
     );
     disputes.push(...res.data);
@@ -88,6 +88,13 @@ async function readAll(): Promise<Listed> {
       matchId: ch && /^\d+$/.test(String(ch.metadata?.matchId ?? "")) ? Number(ch.metadata.matchId) : null,
       brand: ch?.payment_method_details?.card?.brand ?? null,
       cardName: ch?.billing_details?.name ?? null,
+      // Stripe's own terms for the person (Ryan, 2026-12-17): the billing name and email on the charge, else the
+      // receipt email, else the Customer's. A deleted Customer carries neither.
+      stripe: ch ? (() => {
+        const cu = ch.customer && typeof ch.customer === "object" && !("deleted" in ch.customer && ch.customer.deleted) ? ch.customer as Stripe.Customer : null;
+        return { name: ch.billing_details?.name ?? cu?.name ?? null, email: ch.billing_details?.email ?? ch.receipt_email ?? cu?.email ?? null,
+          last4: ch.payment_method_details?.card?.last4 ?? null };
+      })() : null,
     };
   });
 
@@ -115,16 +122,16 @@ async function readAll(): Promise<Listed> {
   }
   const users = await readUsers([...userIds]);
 
-  const rows: DisputeRow[] = base.map(({ d, chargeId, chargedAt, pi, customer, matchId, brand, cardName }) => {
+  const rows: DisputeRow[] = base.map(({ d, chargeId, chargedAt, pi, customer, matchId, brand, cardName, stripe: who }) => {
     const inv = pi ? invByPi.get(pi) : undefined;
     let member: DisputeMember | null = null;
     if (inv?.md_user_id != null) {
       const u = users.get(Number(inv.md_user_id));
-      member = { userId: Number(inv.md_user_id), name: u?.name ?? null, city: u?.city ?? null, membershipId: inv.md_membership_id ?? null, via: "invoice", ...(u?.deleted ? { deleted: true, cardName } : {}) };
+      member = { userId: Number(inv.md_user_id), name: u?.name ?? null, city: u?.city ?? null, membershipId: inv.md_membership_id ?? null, via: "invoice", email: u?.email ?? null, ...(u?.deleted ? { deleted: true, cardName } : {}) };
     } else if (customer && userByCust.has(customer)) {
       const id = userByCust.get(customer)!;
       const u = users.get(id);
-      member = { userId: id, name: u?.name ?? null, city: u?.city ?? null, membershipId: null, via: "customer", ...(u?.deleted ? { deleted: true, cardName } : {}) };
+      member = { userId: id, name: u?.name ?? null, city: u?.city ?? null, membershipId: null, via: "customer", email: u?.email ?? null, ...(u?.deleted ? { deleted: true, cardName } : {}) };
     }
     return {
       id: d.id, status: d.status, bucket: bucketOf(d.status), amountCents: d.amount, currency: d.currency, reason: d.reason,
@@ -133,7 +140,7 @@ async function readAll(): Promise<Listed> {
       pastDue: !!d.evidence_details?.past_due, hasEvidence: !!d.evidence_details?.has_evidence,
       chargeId, chargedAt, paymentIntentId: pi, customerId: customer, member,
       isMembershipCharge: !!inv,
-      chargeMatchId: matchId, cardBrand: brand,
+      chargeMatchId: matchId, cardBrand: brand, stripe: who,
       // Not in this SDK's types (API 2026-04-22); read raw. docs.stripe.com/api/disputes/object.
       submissionMethod: ((d as unknown as { intended_submission_method?: string | null }).intended_submission_method) ?? null,
       submissionCount: d.evidence_details?.submission_count ?? 0,
@@ -146,14 +153,15 @@ async function readAll(): Promise<Listed> {
 /** MatchDay deletes an account by renaming it "Deleted Account" with email del_<hash>@playmatchday.com (klaviyo.service.ts). */
 export const isDeletedEmail = (email: string | null | undefined) => !!email && /^del_[0-9a-f]+@playmatchday\.com$/i.test(email);
 
-async function readUsers(ids: number[]): Promise<Map<number, { name: string | null; city: string | null; deleted: boolean }>> {
-  const out = new Map<number, { name: string | null; city: string | null; deleted: boolean }>();
+async function readUsers(ids: number[]): Promise<Map<number, { name: string | null; city: string | null; deleted: boolean; email: string | null }>> {
+  const out = new Map<number, { name: string | null; city: string | null; deleted: boolean; email: string | null }>();
   if (!ids.length) return out;
   const { data, error } = await makeServerClient().from("mdapi_users").select("id, first_name, last_name, preferable_city_name, email").in("id", ids);
   if (error) throw new Error(`mdapi_users read failed: ${error.message}`);
   for (const r of data ?? []) {
     const name = [r.first_name, r.last_name].filter(Boolean).join(" ").trim() || null;
-    out.set(Number(r.id), { name, city: (r.preferable_city_name as string | null) ?? null, deleted: isDeletedEmail(r.email as string | null) });
+    const email = (r.email as string | null) ?? null;
+    out.set(Number(r.id), { name, city: (r.preferable_city_name as string | null) ?? null, deleted: isDeletedEmail(email), email: isDeletedEmail(email) ? null : email });
   }
   return out;
 }
@@ -229,7 +237,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   if (!row.member && backend) {
     const users = await readUsers([backend.user.id]);
     const u = users.get(backend.user.id);
-    row.member = { userId: backend.user.id, name: u?.name ?? null, city: u?.city ?? null, membershipId: null, via: "backend", ...(u?.deleted || backend.user.deleted ? { deleted: true } : {}) };
+    row.member = { userId: backend.user.id, name: u?.name ?? null, city: u?.city ?? null, membershipId: null, via: "backend", email: u?.email ?? null, ...(u?.deleted || backend.user.deleted ? { deleted: true } : {}) };
   }
   // Still nobody: the customer's other charges. Match charges carry metadata.userMatchId (a roster row), which
   // names the player even after the account is deleted (Ryan, 2026-12-16).
@@ -237,7 +245,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
     const id = await memberFromCharges(row.customerId);
     if (id != null) {
       const u = (await readUsers([id])).get(id);
-      row.member = { userId: id, name: u?.name ?? null, city: u?.city ?? null, membershipId: null, via: "charges", ...(u?.deleted ? { deleted: true } : {}) };
+      row.member = { userId: id, name: u?.name ?? null, city: u?.city ?? null, membershipId: null, via: "charges", email: u?.email ?? null, ...(u?.deleted ? { deleted: true } : {}) };
     }
   }
   if (!row.member) return { row, evidence: null, matchFee: null };
