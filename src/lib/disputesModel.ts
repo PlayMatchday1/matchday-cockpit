@@ -1083,6 +1083,10 @@ const shortDay = (iso: string, city: string | null) => matchDay(iso, city).repla
 /** A charge's roster rows on the account: the match it paid for (charge metadata matchId). */
 const rowsOf = (mf: MatchFeeEvidence, matchId: number | null | undefined) => (mf.accountBookings ?? []).filter((r) => matchId != null && r.matchId === matchId);
 const playedRow = (r: AccountBooking) => PLAYED(r.userStatus) && !r.isCancelled && !r.matchCancelled;
+/** A rule that blocks a card BECAUSE it has an open dispute with us. No such rule id has been seen yet: Nelson Reyes's
+ *  attempts were block_if_high_fraud_dispute_score, Stripe's "fraudulent dispute risk control", a predicted-risk score,
+ *  not an open-dispute check (2026-12-17), so they keep the Radar wording. Matches nothing until a real id is seen. */
+const DISPUTE_HOLD = /^$a/;
 const BLOCKED = (code: string | null) => code === "rule" || code === "highest_risk_level" || code === "elevated_risk_level";
 /** What happened with each attempt after the dispute opened, grouped by match, oldest first. */
 function afterDispute(row: DisputeRow, mf: MatchFeeEvidence) {
@@ -1118,7 +1122,7 @@ function feeFraudRebuttal(row: DisputeRow, mf: MatchFeeEvidence): string {
     const blocked = tries.every((c) => BLOCKED(c.code));
     // Stripe's fraudulent dispute risk control (Ryan, 2026-12-17): we did not take the payment because the card had an
     // open dispute with us. Said only when Stripe names that control on every attempt.
-    const disputeHold = tries.every((c) => BLOCKED(c.code) && /dispute/i.test(c.ruleId ?? ""));
+    const disputeHold = tries.every((c) => BLOCKED(c.code) && DISPUTE_HOLD.test(c.ruleId ?? ""));
     const otherOpened = [...(ch.priorCharges ?? []), ...(ch.laterCharges ?? [])]
       .filter((c) => c.sameCard && c.disputed && c.id !== row.chargeId && c.disputeOpenedAt).map((c) => c.disputeOpenedAt!).sort();
     if (disputeHold) out.push(`After this dispute was opened on ${centralDate(row.createdAt)}${otherOpened.length ? ` (${dayList(otherOpened.map((x) => centralDate(x))).replace(/, \d{4}$/, "")} for the ${otherOpened.length === 1 ? "other" : "others"})` : ""}, they tried to pay us again with the same ${card} in the app on ${dayList(tries.map((c) => centralDate(c.at)))}. We did not take ${tries.length === 1 ? "that payment" : "those payments"} because the card had an open dispute with us.`);
@@ -1157,7 +1161,7 @@ function feeFraudLog(row: DisputeRow, mf: MatchFeeEvidence): string[] {
     const isThis = c.id === row.chargeId;
     ev.push({ at: c.at, line: c.ok
       ? `Paid ${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}${isThis ? " (this disputed charge)" : c.disputed ? " (disputed)" : ""}`
-      : `${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}: ${BLOCKED(c.code) && /dispute/i.test(String(("ruleId" in c ? c.ruleId : null) ?? "")) ? "not taken, the card had an open dispute with us" : BLOCKED(c.code) ? "blocked by Stripe Radar" : `declined${c.code ? ` (${c.code})` : ""}`}` });
+      : `${money(c.cents)} with ${cardOf({ brand: c.brand, last4: c.last4 })}: ${BLOCKED(c.code) && DISPUTE_HOLD.test(String(("ruleId" in c ? c.ruleId : null) ?? "")) ? "not taken, the card had an open dispute with us" : BLOCKED(c.code) ? "blocked by Stripe Radar" : `declined${c.code ? ` (${c.code})` : ""}`}` });
   }
   ev.push({ at: row.createdAt, line: "This dispute opened" });
   ev.sort((a, b) => a.at.localeCompare(b.at));
