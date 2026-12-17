@@ -347,6 +347,9 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   const history = row.chargedAt ? await readHistory(row.member.userId, row.chargedAt) : null;
   const requestLog = await readRequestLog(row.member.userId);
   const customerHistory = isFraudReason(row.reason) ? await readCustomerHistory(row, row.member.userId) : null;
+  // Unauthorized (Ryan, 2026-12-17, Jeremy): membership play to today, and the IP of each booking request.
+  const historyToDate = isFraudReason(row.reason) ? await readHistory(row.member.userId, new Date().toISOString()) : null;
+  const joinRequests = isFraudReason(row.reason) ? await readJoinRequests(row.member.userId) : null;
   const memberBookings = membership?.joinedAt && row.chargedAt ? await readMemberBookings(row.member.userId, membership.joinedAt, row.chargedAt) : null;
   const membershipStatus = membership ? await (async () => {
     const { data, error } = await sb.from("mdapi_subscriptions").select("status").eq("membership_id", membership!.id).limit(1);
@@ -358,7 +361,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
       customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null, invoice: invoiceInfo,
-      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore, account, history, requestLog, memberBookings, membershipStatus, customerHistory,
+      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore, account, history, requestLog, memberBookings, membershipStatus, customerHistory, historyToDate, joinRequests,
     },
     matchFee: null,
   };

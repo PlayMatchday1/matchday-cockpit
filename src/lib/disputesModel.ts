@@ -310,6 +310,10 @@ export type DisputeEvidence = {
   membershipStatus?: string | null;
   /** Read for fraudulent / unrecognized disputes only. */
   customerHistory?: CustomerHistory | null;
+  /** Fraudulent / unrecognized only: membership play up to today (not just before the charge), and their
+   *  "join a match" requests with the IP each came from. */
+  historyToDate?: MembershipHistory | null;
+  joinRequests?: JoinRequests | null;
 };
 /**
  * Who they are to us, for "I did not authorize this" (fraudulent / unrecognized; Ryan, 2026-12-17, Daniel Contreras):
@@ -868,6 +872,24 @@ export function fraudChecklist(row: DisputeRow, ev: DisputeEvidence): CheckItem[
     { key: "ce3", found: ch?.ce3?.status === "qualified", partial: ch?.ce3?.status === "requires_action", title: "Visa Compelling Evidence 3.0 (Stripe)", detail: ch?.ce3 ? `${ch.ce3.status ?? "unknown"}${ch.ce3.requiredActions.length ? `: ${ch.ce3.requiredActions.join(", ")}` : ""}` : "Not offered for this dispute" },
   ];
 }
+/** Membership spots (not paid spots) in the charged period, and the period as a reader names it. */
+function periodMembershipMatches(ev: DisputeEvidence): { matches: PeriodMatch[]; span: string; ongoing: boolean } | null {
+  if (!ev.period || !ev.periodMatches) return null;
+  const matches = ev.periodMatches.filter((m) => m.paidStatus !== "PAID");
+  if (!matches.length) return null;
+  return { matches, ongoing: Date.now() < new Date(ev.period.end).getTime(),
+    span: `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? null)} to ${centralDate(lastInstant(ev.period.end))}` };
+}
+/** The charged period's membership matches, one line each: played or only booked, and where the booking came from. */
+function periodLog(ev: DisputeEvidence): string[] {
+  const pm = periodMembershipMatches(ev);
+  if (!pm) return [];
+  return [`Matches in the period this charge paid for (${pm.span})${pm.ongoing ? ", so far" : ""}:`,
+    ...pm.matches.map((m) => {
+      const ip = m.bookedAt ? joinIp(ev, m.bookedAt) : null;
+      return `${centralDateTime(m.startUtc).replace(" Central", "")} · ${m.field ?? "field"}${m.city ? `, ${m.city}` : ""} · ${m.checkedIn ? "played, marked present" : "booked"}${m.bookedAt ? ` · booked ${centralDateTime(m.bookedAt).replace(" Central", "")}${ip ? ` from IP ${ip}` : ""}` : ""}`;
+    })];
+}
 /** The short rebuttal for an unauthorized-charge claim. */
 export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
   const a = authorizationOf(row, ev);
@@ -877,10 +899,16 @@ export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
   const t = a.signup;
   const signupCharge = t ? a.sameCardBefore.find((c) => Math.abs(new Date(c.at).getTime() - new Date(t.acceptedAt).getTime()) < 15 * 60_000) : null;
   if (t) b.push(`On ${centralDate(t.acceptedAt)} they joined the membership in the MatchDay app on their own account (app ${t.appVersion ?? "?"}, on their device, IP ${t.ipAddress})${t.chargeText && !isOlderAppTerms(t) ? ` and agreed to: "${t.chargeText.replace(/\n/g, " / ")}"` : ""}.${signupCharge ? ` The same ${card} was saved and charged ${money(signupCharge.cents)} at that signup. That charge was not disputed.` : ""}`);
-  if (!t && ev.membership?.joinedAt) b.push(`On ${centralDate(ev.membership.joinedAt)} they joined the membership in the MatchDay app on their own account.`);
-  const others = a.sameCardBefore.filter((c) => c !== signupCharge);
+  const joined = ev.membership?.joinedAt ?? null;
+  const htd = ev.historyToDate ?? null;
+  // No signup record (joined before 2026-11-13): the charge taken when they joined, on the same card (Ryan, 2026-12-17, Jeremy).
+  const joinCharge = !t && joined ? a.sameCardBefore.find((c) => c.kind === "membership" && Math.abs(new Date(c.at).getTime() - new Date(joined).getTime()) < 30 * 60_000) ?? null : null;
+  if (!t && joined) b.push(`On ${centralDate(joined)} they joined ${htd && htd.memberships > 1 ? "this" : "the"} membership in the MatchDay app on their own account${htd && htd.memberships > 1 && htd.firstJoinedAt ? ` (their first MatchDay membership was on ${centralDate(htd.firstJoinedAt)})` : ""}.${joinCharge ? ` The same ${card} paid ${money(joinCharge.cents)} that day, the first charge of this membership. That charge was not disputed.` : ""}`);
+  const others = a.sameCardBefore.filter((c) => c !== signupCharge && c !== joinCharge);
   if (others.length) b.push(`The same ${card} paid ${others.length} earlier MatchDay ${others.length === 1 ? "charge" : "charges"} (${others.map((c) => centralDay(c.at)).join(", ")}), none disputed.`);
-  if (a.played.length) {
+  if (htd && htd.matchesPlayed > 5) {
+    b.push(`They have played ${htd.matchesPlayed} matches with a MatchDay membership since joining on ${centralDate(htd.firstJoinedAt ?? joined ?? "")}, each marked present by the match manager.`);
+  } else if (a.played.length) {
     const p = a.played;
     const sameDay = t && p.length === 1 && matchDay(p[0].startUtc, p[0].city) === matchDay(t.acceptedAt, p[0].city);
     b.push(p.length === 1
@@ -888,9 +916,32 @@ export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
       : p.length <= 5 ? `They played ${p.length} matches with the membership (${dayList(p.map((m) => matchDay(m.startUtc, m.city)))}), marked present by the match manager.`
       : `They played ${p.length} matches with the membership from ${matchDay(p[0].startUtc, p[0].city)} to ${matchDay(p[p.length - 1].startUtc, p[p.length - 1].city)}, the last at ${p[p.length - 1].field ?? "a MatchDay field"}, each marked present by the match manager.`);
   }
+  // The charged period itself: played = marked present; anything else is only "booked" (Ryan, 2026-12-17).
+  const pm = periodMembershipMatches(ev);
+  if (pm && ev.period) {
+    const pp = pm.matches.filter((m) => m.checkedIn), bk = pm.matches.filter((m) => !m.checkedIn);
+    const where = (ms: PeriodMatch[]) => placesOf(ms) ? ` at ${placesOf(ms)}` : "";
+    if (pp.length) b.push(`${pm.ongoing ? "So far in" : "In"} the period this charge paid for (${pm.span}) they played ${pp.length} ${pp.length === 1 ? "match" : "matches"} with it, each marked present: ${countedDays(pp)}${where(pp)}.${bk.length ? ` They booked ${bk.length} more: ${countedDays(bk)}.` : ""}`);
+    else if (bk.length) b.push(`${pm.ongoing ? "So far in" : "In"} the period this charge paid for (${pm.span}) they booked ${bk.length} ${bk.length === 1 ? "match" : "matches"} with it: ${countedDays(bk)}${where(bk)}.`);
+    const ips = pm.matches.map((m) => m.bookedAt ? joinIp(ev, m.bookedAt) : null).filter((x): x is string => !!x);
+    if (ips.length) {
+      const n = new Map<string, number>(); for (const ip of ips) n.set(ip, (n.get(ip) ?? 0) + 1);
+      const top = [...n.entries()].sort((x, y) => y[1] - x[1]);
+      const rest = ips.length - top[0][1];
+      b.push(`They booked ${ips.length === pm.matches.length ? "each of these" : `${ips.length} of these`} in the app themselves: our server's log has the booking request${ips.length === 1 ? "" : "s"}, ${top[0][1]} from IP ${top[0][0]}${rest ? ` and ${rest} from ${top.length - 1} other ${top.length - 1 === 1 ? "IP" : "IPs"}` : ""}.`);
+    }
+  }
   if (ch?.accountCreatedAt) b.push(`Their MatchDay account dates from ${centralDate(ch.accountCreatedAt)}.`);
   const tail = retryLine(ev, row.chargedAt, null);
-  if (!a.cancelledBefore) b.push(`They never cancelled; the membership is ${(ev.membershipStatus ?? "").toUpperCase() === "ACTIVE" ? "still active" : "on file"}. The disputed ${money(row.amountCents)} is the ${ev.billingReason === "subscription_create" ? "first membership charge" : `${ev.invoice?.billedAt ? centralDay(ev.invoice.billedAt) : "monthly"} renewal`}.${tail ? ` ${tail.replace(/^The .*? renewal payment was declined/, "It was declined by their bank")}` : ""}`);
+  const rl = ev.requestLog;
+  const cardChange = (rl?.membership ?? []).find((m) => m.what === "Changed the membership card" && m.ok);
+  if (!a.cancelledBefore) b.push(`They never cancelled${htd && htd.memberships > 1 ? " this membership" : ""}; ${htd && htd.memberships > 1 ? "it" : "the membership"} is ${(ev.membershipStatus ?? "").toUpperCase() === "ACTIVE" ? "still active" : "on file"}.${rl?.from && rl.cancels === 0 ? ` Our server's log of their app requests (${centralDay(rl.from)} to ${centralDate(rl.to ?? rl.from)}) has no request to cancel it${ev.chats && ev.chats.length === 0 ? ", and they sent us no support messages" : ""}.` : ""}${cardChange ? ` On ${centralDate(cardChange.at)} they changed the membership's card in the app.` : ""} The disputed ${money(row.amountCents)} is the ${ev.billingReason === "subscription_create" ? "first membership charge" : `${ev.invoice?.billedAt ? centralDay(ev.invoice.billedAt) : "monthly"} renewal`}.${tail ? ` ${tail.replace(/^The .*? renewal payment was declined/, "It was declined by their bank")}` : ""}`);
+  // Their other disputes on the same card (Ryan, 2026-12-17, Jeremy).
+  const otherDisputes = [...(ch?.priorCharges ?? []), ...(ch?.laterCharges ?? [])].filter((c) => c.sameCard && c.disputed && c.id !== row.chargeId);
+  for (const c of otherDisputes) {
+    const sameDay = c.disputeOpenedAt && centralDate(c.disputeOpenedAt) === centralDate(row.createdAt);
+    b.push(`They also disputed the ${centralDay(c.at)} ${c.kind === "membership" ? "membership renewal" : "match charge"} (${money(c.cents)}) on the same card${sameDay ? `, filed the same day (${centralDate(row.createdAt)})` : c.disputeOpenedAt ? `, opened ${centralDate(c.disputeOpenedAt)}` : ""}.`);
+  }
   return ["The cardholder says they did not authorize this charge. Our records show they did:", ...b.map((x) => `- ${x}`)].join("\n");
 }
 const cardBrand = (b: string | null) => !b ? "card" : b === "amex" ? "American Express" : b.charAt(0).toUpperCase() + b.slice(1);
@@ -1002,7 +1053,13 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
       "Times are Central.",
       t && `${centralDateTime(t.acceptedAt).replace(" Central", "")} · Joined the membership in the MatchDay app (app ${t.appVersion ?? "?"}, IP ${t.ipAddress ?? "not saved"}${t.userAgent ? `, device ${t.userAgent}` : ""})`,
       ...(ch?.priorCharges ?? []).map((c) => `${centralDateTime(c.at).replace(" Central", "")} · Paid ${money(c.cents)} (${c.kind === "match" ? "match spot" : "membership"}) with ${c.last4 ? `card •••• ${c.last4}` : "a card"}${c.sameCard ? " (the same card)" : ""}${c.disputed ? ", disputed" : ", not disputed"}${c.refundedCents ? `, ${money(c.refundedCents)} refunded` : ""}`),
-      ...a.played.map((m) => `${centralDateTime(m.startUtc).replace(" Central", "")} · Played a membership match${m.field ? ` at ${m.field}${m.city ? `, ${m.city}` : ""}` : ""} (marked present by the match manager)`),
+      // A long history is one line (the match history record lists every match); a short one is listed.
+      ...(a.played.length > 5
+        ? [`${a.played.length} membership matches played before this charge, ${matchDay(a.played[0].startUtc, a.played[0].city)} to ${matchDay(a.played[a.played.length - 1].startUtc, a.played[a.played.length - 1].city)}, each marked present by the match manager`]
+        : a.played.map((m) => `${centralDateTime(m.startUtc).replace(" Central", "")} · Played a membership match${m.field ? ` at ${m.field}${m.city ? `, ${m.city}` : ""}` : ""} (marked present by the match manager)`)),
+      ...periodLog(ev),
+      ...(ev.requestLog?.membership ?? []).filter((m) => m.what === "Changed the membership card" && m.ok).slice(0, 1)
+        .map((m) => `${centralDateTime(m.at).replace(" Central", "")} · Changed the membership's card in the app`),
       ev.requestLog?.from && ev.requestLog.cancels === 0 && `No request to cancel the membership in our server's log of their app requests (${centralDay(ev.requestLog.from)} to ${centralDate(ev.requestLog.to ?? ev.requestLog.from)}).`,
     ];
     put("access_activity_log", log);
@@ -1073,9 +1130,9 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
 
 // ── Unauthorized match fees ───────────────────────────────────────────────────────────────────
 /** The IP of the app's "join a match" request that made this booking (our request log, from 2026-11-06), or null. */
-function joinIp(mf: MatchFeeEvidence, bookedAt: string): string | null {
+function joinIp(src: { joinRequests?: JoinRequests | null }, bookedAt: string): string | null {
   const t = new Date(bookedAt).getTime();
-  const j = (mf.joinRequests?.joins ?? []).filter((x) => x.status < 400 && x.ip && Math.abs(new Date(x.at).getTime() - t) < 2 * 60_000);
+  const j = (src.joinRequests?.joins ?? []).filter((x) => x.status < 400 && x.ip && Math.abs(new Date(x.at).getTime() - t) < 2 * 60_000);
   return j[0]?.ip ?? null;
 }
 const cardOf = (c: { brand: string | null; last4: string | null } | null | undefined) => c?.last4 ? `${cardBrand(c.brand)} •••• ${c.last4}` : "the card";
