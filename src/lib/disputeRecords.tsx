@@ -276,6 +276,9 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
     if (mf.claim) day(mf.claim.date, `Cardholder says they cancelled (${(CLAIM_CHANNELS[mf.claim.channel] ?? mf.claim.channel).toLowerCase()})`);
   }
   for (const r of ev?.refunds ?? mf?.refunds ?? []) at(r.at, `Refunded ${money(r.cents)} on this charge`);
+  // A deleted account goes on the timeline with its date (Ryan, 2026-12-16): after the charge, after the dispute.
+  const del = (ev?.account ?? mf?.account)?.deleted?.deletedAt;
+  if (del) at(del, "They deleted their MatchDay account");
   at(row.createdAt, "The dispute was opened");
   return out.sort((a, b) => a.at.localeCompare(b.at)).map(({ when, what }) => ({ when, what }));
 }

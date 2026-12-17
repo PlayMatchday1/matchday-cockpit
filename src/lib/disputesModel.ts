@@ -258,7 +258,8 @@ export type DisputeEvidence = {
 };
 
 /** Membership spots (FREE) checked in before the disputed charge, over every membership the player has held. */
-export type MembershipHistory = { memberships: number; firstJoinedAt: string | null; matchesPlayed: number; lastPlayedAt: string | null };
+export type MembershipHistory = { memberships: number; firstJoinedAt: string | null; matchesPlayed: number; lastPlayedAt: string | null;
+  lastField?: string | null; lastCity?: string | null };
 
 // ── Match-fee disputes ────────────────────────────────────────────────────────────────────────
 /** One roster row the disputed charge paid for (mdapi_match_players on the charge's payment intent). */
@@ -593,8 +594,12 @@ export function checklist(ev: DisputeEvidence): CheckItem[] {
     items.push({ key: "usage", found: pm.length > 0, title: "Used the membership",
       detail: pm.length > 0
         ? `${pm.length} ${pm.length === 1 ? "match" : "matches"} booked, ${checked} checked in during the charged period`
-        : `No matches booked in the charged period (${centralDay(ev.period.start)} – ${centralDay(lastInstant(ev.period.end))})` });
+        : `No matches booked in the charged period (${centralDay(new Date(new Date(ev.period.start).getTime() + 1000).toISOString())} – ${centralDay(lastInstant(ev.period.end))})` });
   }
+
+  const h = ev.history;
+  if (h && h.matchesPlayed > 0) items.push({ key: "history", found: true, title: "Membership history",
+    detail: `${h.memberships} ${h.memberships === 1 ? "membership" : "memberships"} since ${centralDate(h.firstJoinedAt ?? "")} · ${h.matchesPlayed} membership matches played before this charge${h.lastPlayedAt ? `, last ${centralDay(h.lastPlayedAt)}` : ""}` });
 
   const policyAtSignup = !!t && !!t.termsVersion;
   items.push({ key: "policy", found: policyAtSignup || !!c, title: "Cancellation policy",
@@ -624,6 +629,11 @@ export function verdictOf(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
       body: "This charge is not a membership invoice, so the membership checklist does not apply. Respond from Stripe." };
   }
   const err = chargedInError(ev, row.chargedAt) ?? chatCancelInTime(row, ev);
+  const deletedAt = ev.account?.deleted?.deletedAt ?? null;
+  if (deletedAt && row.chargedAt && deletedAt < row.chargedAt) {
+    return { tone: "weak", label: "Weak · deleted before the charge", title: "Weak · the account was deleted before this charge",
+      body: `The MatchDay account was deleted on ${centralDate(deletedAt)}, before this charge. Whether deleting an account cancels its membership is UNKNOWN: check before fighting.` };
+  }
   if (err) return { tone: "error", label: "Weak · charged in error", title: "Weak · charged in error: consider accepting", body: `${err} Our own records say this charge should not have happened.` };
   // A claimed cancel date answered by play: they checked in at a match after the date they say they cancelled,
   // and we hold no cancel request from them on or before that date.
@@ -637,6 +647,7 @@ export function verdictOf(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
         body: `They say they cancelled on ${ymdLabel(ev.claim.date)}, we hold no cancel request from them by then, and they checked in at ${played.length} ${played.length === 1 ? "match" : "matches"} after it.` };
     }
   }
+  if (row.reason === "product_unacceptable") return notDescribedVerdict(ev);
   const terms = !!ev.terms;
   const cancelOutcome = !!ev.cancel;
   const used = (ev.periodMatches?.length ?? 0) > 0;
@@ -654,6 +665,60 @@ export function verdictOf(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
   return { tone: "weak", label: "Weak", title: "Weak case", body: `Weak because there is ${why.join(", and ")}.` };
 }
 
+/** Matches played (checked in) in the charged period, on this account and on any other account of theirs. */
+function playedInPeriod(ev: DisputeEvidence): { own: PeriodMatch[]; linked: { userId: number; via: string[]; ms: PeriodMatch[] }[] } {
+  return {
+    own: (ev.periodMatches ?? []).filter((m) => m.checkedIn),
+    linked: (ev.account?.linked ?? []).map((l) => ({ userId: l.userId, via: l.via, ms: (l.periodMatches ?? []).filter((m) => m.checkedIn) })).filter((l) => l.ms.length),
+  };
+}
+/** Cancel reasons that say nothing against the membership itself: quoted in a "not as described" rebuttal. */
+const NEUTRAL_CANCEL_REASONS = new Set(["Not enough time", "Budget Concerns", "Moving"]);
+
+/** "Not as described" (product_unacceptable): answered by what they used, not by the cancel policy (Ryan, 2026-12-16). */
+function notDescribedVerdict(ev: DisputeEvidence): Verdict {
+  const p = playedInPeriod(ev);
+  const n = p.own.length + p.linked.reduce((s, l) => s + l.ms.length, 0);
+  const h = ev.history;
+  const complaints = ev.chats === null ? null : ev.chats.length;
+  if (n > 0) return { tone: "strong", label: "Strong", title: "Strong case: fight it",
+    body: `They played ${n} ${n === 1 ? "match" : "matches"} with the membership in the charged period${p.linked.length ? " (counting their other account)" : ""}${complaints === 0 ? ", and sent no complaint" : ""}.` };
+  if (h && h.matchesPlayed >= 5 && complaints === 0) return { tone: "strong", label: "Strong", title: "Strong case: fight it",
+    body: `"Not as described" is answered by their own use: ${h.memberships} ${h.memberships === 1 ? "membership" : "memberships"} since ${centralDate(h.firstJoinedAt ?? "")} and ${h.matchesPlayed} matches played with it, and no complaint on file. The gap: nothing played in the charged period.` };
+  return { tone: "weak", label: "Weak", title: "Weak case",
+    body: `Weak because nothing was played in the charged period${h ? ` and they played ${h.matchesPlayed} membership ${h.matchesPlayed === 1 ? "match" : "matches"} before it` : ""}${complaints ? `, and there ${complaints === 1 ? "is a support thread" : `are ${complaints} support threads`} on file to read first` : ""}.` };
+}
+
+/**
+ * The membership in one line, with the charge itself. Not the mirror's price: mdapi_subscriptions.price said 66 for
+ * a $71.99 charge, which 8.25% tax does not reproduce (it implies $66.50), so the price before tax is UNKNOWN here.
+ */
+function membershipLine(row: DisputeRow, ev: DisputeEvidence): string {
+  return `A monthly MatchDay membership: unlimited pickup soccer matches, booked in the MatchDay app. It renews monthly until it is cancelled in the app. This charge was the ${money(row.amountCents)} ${ev.billingReason === "subscription_create" ? "first membership charge" : "monthly renewal"}, tax included.`;
+}
+
+/** The short rebuttal for "not as described": what it is, that they used it, and complaints on file or none. */
+export function notDescribedRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
+  const bullets: string[] = [];
+  const h = ev.history;
+  const p = playedInPeriod(ev);
+  const where = (ms: PeriodMatch[]) => {
+    const f = new Set(ms.map((x) => `${x.field ?? ""}|${x.city ?? ""}`));
+    return f.size === 1 && ms[0].field ? ` at ${ms[0].field}` : "";
+  };
+  if (h && h.matchesPlayed > 0) bullets.push(`They knew the membership well: they joined it ${h.memberships === 1 ? "once" : `${h.memberships} times`} since ${centralDate(h.firstJoinedAt ?? "")} and played ${h.matchesPlayed} matches with it${h.lastPlayedAt ? `, the last on ${centralDate(h.lastPlayedAt)}${h.lastField ? ` at ${h.lastField}` : ""}` : ""}.`);
+  const charge = row.chargedAt ? centralDay(row.chargedAt) : null;
+  if (p.own.length) bullets.push(`After the ${charge ? `${charge} ` : ""}charge they kept playing: ${dayList(p.own.map((x) => matchDay(x.startUtc, x.city)))}${where(p.own)}.`);
+  for (const l of p.linked) bullets.push(`On a second MatchDay account (same ${l.via.includes("card") ? "card" : l.via.join(" and ")}) they played in the same period: ${dayList(l.ms.map((x) => matchDay(x.startUtc, x.city)))}${where(l.ms)}.`);
+  const m = ev.membership;
+  if (m?.canceledAt) bullets.push(`They cancelled in the app on ${centralDate(m.canceledAt)}.${m.cancelReason && NEUTRAL_CANCEL_REASONS.has(m.cancelReason) ? ` The reason they chose was "${m.cancelReason}", not a problem with the membership.` : ""}`);
+  if (ev.chats !== null) bullets.push(ev.chats.length === 0
+    ? "No complaint on file: they sent us no support messages (chat, WhatsApp or text)."
+    : `They wrote to support ${ev.chats.length} ${ev.chats.length === 1 ? "time" : "times"} (${ev.chats.map((c) => centralDate(c.createdAt)).join(", ")}).`);
+  const close = h && h.matchesPlayed > 0 ? `The membership was as described: the same membership they had used ${h.matchesPlayed} times before this charge.` : null;
+  return ["The cardholder says the membership was not as described. Our records show:", ...bullets.map((b) => `- ${b}`), ...(close ? ["", close] : [])].join("\n");
+}
+
 /**
  * Stripe's TEXT evidence fields for this dispute, field name -> text. Dates in Central. Every line comes from
  * a value passed in; a field with nothing to say is left out (never sent, never cleared).
@@ -665,12 +730,33 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
     if (body.length) out[field] = body.join("\n");
   };
   const refunded = alreadyRefunded(row, ev?.refunds ?? mf?.refunds, ev?.credits ?? mf?.credits);
-  const name = ev?.customerName ?? mf?.customerName ?? row.member?.name ?? null;
-  const email = ev?.customerEmail ?? mf?.customerEmail ?? null;
+  // A deleted account: the cardholder's name and email from Stripe, never "Deleted Account" / del_….
+  const trace = ev?.account ?? mf?.account ?? null;
+  const name = row.member?.deleted ? (trace?.deleted?.stripe?.name ?? row.member.cardName ?? trace?.deleted?.last?.name ?? null)
+    : ev?.customerName ?? mf?.customerName ?? row.member?.name ?? null;
+  const email = row.member?.deleted ? (trace?.deleted?.stripe?.email ?? trace?.deleted?.last?.email ?? null)
+    : ev?.customerEmail ?? mf?.customerEmail ?? null;
   put("customer_name", [name]);
   put("customer_email_address", [email]);
 
-  if (ev && row.isMembershipCharge) {
+  if (ev && row.isMembershipCharge && row.reason === "product_unacceptable") {
+    // Not as described (Ryan, 2026-12-16): what the membership is, that they used it, complaints on file or none.
+    // Stripe's fields for this reason: product_description, access_activity_log, uncategorized_text (the rebuttal);
+    // no cancellation_rebuttal and no cancellation disclosure, which answer a different claim.
+    put("product_description", [membershipLine(row, ev)]);
+    put("customer_purchase_ip", [ev.terms?.ipAddress]);
+    put("service_date", [ev.period && `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
+    const p = playedInPeriod(ev);
+    const h = ev.history;
+    put("access_activity_log", [
+      p.own.length > 0 && `Matches played in the charged period: ${p.own.length}`,
+      ...p.own.map((x) => `${matchDay(x.startUtc, x.city)} · ${x.field ?? "field"}${x.city ? `, ${x.city}` : ""}`),
+      ...p.linked.flatMap((l) => [`On their second account (same ${l.via.includes("card") ? "card" : l.via.join(" and ")}), matches played in the charged period: ${l.ms.length}`,
+        ...l.ms.map((x) => `${matchDay(x.startUtc, x.city)} · ${x.field ?? "field"}${x.city ? `, ${x.city}` : ""}`)]),
+      h && h.matchesPlayed > 0 && `Membership matches played before this charge: ${h.matchesPlayed}, over ${h.memberships} ${h.memberships === 1 ? "membership" : "memberships"} since ${centralDate(h.firstJoinedAt ?? "")}${h.lastPlayedAt ? `. Last: ${centralDate(h.lastPlayedAt)}${h.lastField ? ` at ${h.lastField}` : ""}` : ""}.`,
+    ]);
+    put("uncategorized_text", [refunded, notDescribedRebuttal(row, ev)]);
+  } else if (ev && row.isMembershipCharge) {
     const t = ev.terms;
     put("product_description", ["A monthly MatchDay membership, billed in the MatchDay app, for pickup soccer matches booked in the app."]);
     put("customer_purchase_ip", [t?.ipAddress]);

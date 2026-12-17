@@ -632,13 +632,16 @@ async function readHistory(userId: number, chargedAt: string): Promise<Membershi
   if (e1 || e2) return null;
   const ids = [...new Set((mp ?? []).map((r) => Number(r.match_api_id)))];
   let starts: string[] = [];
+  let lastM: { start_date_utc: unknown; field_title: unknown; city_name: unknown } | null = null;
   if (ids.length) {
-    const { data, error } = await sb.from("mdapi_matches").select("start_date_utc").in("api_id", ids).eq("is_cancelled", false).lt("start_date_utc", chargedAt);
+    const { data, error } = await sb.from("mdapi_matches").select("start_date_utc, field_title, city_name").in("api_id", ids).eq("is_cancelled", false).lt("start_date_utc", chargedAt);
     if (error) return null;
+    lastM = (data ?? []).sort((a, b) => String(b.start_date_utc).localeCompare(String(a.start_date_utc)))[0] ?? null;
     starts = (data ?? []).map((m) => m.start_date_utc as string).sort();
   }
   const joins = (subs ?? []).map((s) => s.activation_date as string).filter(Boolean).sort();
-  return { memberships: joins.length, firstJoinedAt: joins[0] ?? null, matchesPlayed: starts.length, lastPlayedAt: starts[starts.length - 1] ?? null };
+  return { memberships: joins.length, firstJoinedAt: joins[0] ?? null, matchesPlayed: starts.length, lastPlayedAt: starts[starts.length - 1] ?? null,
+    lastField: (lastM?.field_title as string | null) ?? null, lastCity: (lastM?.city_name as string | null) ?? null };
 }
 
 /** A change_log row for a view or a copy: who and which dispute. Never the evidence, never an IP. */
