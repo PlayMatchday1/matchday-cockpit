@@ -10324,3 +10324,11 @@ until confirmed.
   five open fraudulent disputes read 2026-12-17 (three Mastercard, two Visa). Not offered there; nothing sent for it.
 - **Fields.** Stripe has no cancellation_rebuttal answer for this reason; the rebuttal goes in `uncategorized_text`,
   the signup IP in `customer_purchase_ip`, signup/payments/play in `access_activity_log`.
+
+### Unauthorized match fees: later attempts and booking IPs (2026-12-17, Nelson Reyes, player 96669)
+
+- **A declined attempt can be our own Radar block, not the bank.** `charges.list({customer, created:{gt}})` on cus of du_1Ubv3S… returned ch_3UdcwP… (Nov 19, $12.99) and ch_3Ug8ND…07iA (Nov 26, $25.98) on Mastercard 4804 with `outcome.reason: "rule"` (blocked by a Radar rule), then ch_3Ug8ND…00EW, $25.98 on Mastercard 3811, succeeded 36 s later on the same payment intent. Say "blocked by Stripe Radar", never "declined by their bank", when the reason is `rule` (`src/lib/disputesModel.ts`, BLOCKED).
+- **A blocked checkout leaves a WAITING roster row** (mdapi_match_players 363081, match 20909), followed in the request log by `PATCH /matches/:id/cancel-reservation` 200.
+- **The request log gives an IP per booking.** `POST /v3/matches/join` (201) lands ~3 s after the roster row's `created_at` (row 356262 at 21:14:03.4Z, join 21:14:06.0Z, IP 172.56.25.4). No user agent is stored (0257_app_request_log.sql has no such column), so the device is UNKNOWN from our side. The log starts 2026-11-06, so a booking before that has no IP.
+- **Stripe pre-fills `customer_purchase_ip`** on match-fee disputes (both of Nelson's: 172.58.49.31 before we staged). Staging fills only empty fields, so ours is not sent there; it is in the text.
+- A guest spot is a second roster row (`user_type: "GUEST"`, no payment_intent_id) on the same charge.
