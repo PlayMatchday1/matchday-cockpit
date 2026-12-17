@@ -33,6 +33,7 @@
  */
 
 import { localModeOn } from "@/lib/localMode";
+import { PALETTE_PNG_REFUSAL, isPalettePng } from "@/lib/fieldCovers";
 import { randomUUID } from "node:crypto";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { apiGet, apiWrite } from "@/lib/matchdayStageApi";
@@ -93,6 +94,10 @@ export async function POST(req: Request) {
   }
   if (file.size > MAX_BYTES) {
     return Response.json({ error: `That file is ${(file.size / 1048576).toFixed(1)} MB; the limit is 10 MB.` }, { status: 400 });
+  }
+  // THE 256-COLOUR GUARD (2026-12-16), as on the cover uploads: a palette PNG is refused before anything is sent.
+  if (isPalettePng(new Uint8Array(await file.slice(0, 32).arrayBuffer().catch(() => new ArrayBuffer(0))))) {
+    return Response.json({ error: PALETTE_PNG_REFUSAL }, { status: 400 });
   }
 
   const actor = { canEditMatches: true, email: auth.email, userId: auth.appUserId };

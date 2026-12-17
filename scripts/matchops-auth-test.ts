@@ -554,6 +554,9 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
     "covers/fields/[fieldId]/default/route.ts": "gated 1/1",
     // +1 (2026-12-16): the Default cover's row crop (coverFocusY), PUT only
     "covers/fields/[fieldId]/focus/route.ts": "gated 1/1",
+    // +2 (2026-12-16): the field map's walking steps (GET read-only for another city, PUT) and its map image (PUT)
+    "covers/fields/[fieldId]/map/image/route.ts": "gated 1/1",
+    "covers/fields/[fieldId]/map/route.ts": "gated 2/2",
     "covers/fields/[fieldId]/route.ts": "gated 2/2",
     "covers/matches/[matchId]/route.ts": "gated 2/2",
     "covers/matches/route.ts": "gated 1/1",

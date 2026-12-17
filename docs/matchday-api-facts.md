@@ -10301,3 +10301,20 @@ Source: `~/Code/backend-193` commits 260e71e6 (column and reads) and f47b9a9f (w
   show the same picture.
 - Local 3093 values read 2026-12-16: NEMP (field 1) 0.5, Crockett (2) 0.5, LBJ High School (3) 0.25; all three
   Default covers 1080 x 1080 PNG.
+
+## Field map and walking steps, field.mapSteps (local 1.93 backend only, 2026-12-16)
+
+Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT on production.
+
+- **Read:** `GET /fields/:id` (and every field in `GET /admin/fields`) carries `map` (image URL or null) and `mapSteps`:
+  `[{ title, detail | null }]` in order, or null. There is NO `GET /admin/fields/:id` (404 on 3093).
+- **Write steps:** `PUT /admin/fields/:id { mapSteps }` replaces the whole list; null or [] clears it (reads back null).
+  Trimmed; an empty detail is stored null. Probed on Crockett (field 2): add, edit, reorder, delete, 6 steps, clear
+  with null and with [], all read back as sent.
+- **Limits and refusals (400):** 6 steps (`MAP_STEPS_TOO_MANY`, no step named); title required (`MAP_STEP_TITLE_REQUIRED`);
+  title and detail 60 characters (`MAP_STEP_TITLE_TOO_LONG`, `MAP_STEP_DETAIL_TOO_LONG`), counted by `Array.from` after
+  trimming: CODE POINTS, so an emoji with a variation selector (🅿️) counts 2. A step refusal: message "Step 2: ...",
+  `errorData { step: 2 }`; the whole body is 124 to 143 characters, inside the 200 the write client keeps.
+- **Map image:** `PUT /admin/fields/:id/map/image { fileKey }` after `POST /files` (entity field, entityContent
+  extraCover); `DELETE /admin/fields/:id/map` removes it. Admin only (`field-covers.controller.ts`). Not exercised.
+- **Match fieldNumber is a STRING** on 3093 ("12"), or null.
