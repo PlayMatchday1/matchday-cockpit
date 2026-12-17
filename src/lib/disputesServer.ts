@@ -24,7 +24,7 @@ import {
   bucketOf, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
   type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite, type CancelClaim, type CancelRequest,
   type AccountTrace, type LinkedAccount, type MembershipHistory,
-  type RequestLogSummary, type MemberBooking,
+  type RequestLogSummary, type MemberBooking, type CustomerHistory, type PriorCharge,
 } from "@/lib/disputesModel";
 
 const CACHE_MS = 3 * 60_000;
@@ -262,6 +262,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   if (backend?.user.deleted && !row.member.deleted) row.member.deleted = true;
   if (!row.isMembershipCharge) {
     const mf = await readMatchFee(row);
+    if (isFraudReason(row.reason)) mf.customerHistory = await readCustomerHistory(row, row.member.userId);
     if (row.member.deleted) mf.account = await readAccountTrace(row, row.member.userId, null);
     return { row, evidence: null, matchFee: mf };
   }
@@ -341,6 +342,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
   const account = row.member.deleted ? await readAccountTrace(row, row.member.userId, period) : null;
   const history = row.chargedAt ? await readHistory(row.member.userId, row.chargedAt) : null;
   const requestLog = await readRequestLog(row.member.userId);
+  const customerHistory = isFraudReason(row.reason) ? await readCustomerHistory(row, row.member.userId) : null;
   const memberBookings = membership?.joinedAt && row.chargedAt ? await readMemberBookings(row.member.userId, membership.joinedAt, row.chargedAt) : null;
   const membershipStatus = membership ? await (async () => {
     const { data, error } = await sb.from("mdapi_subscriptions").select("status").eq("membership_id", membership!.id).limit(1);
@@ -352,7 +354,7 @@ async function readDetail(row: DisputeRow): Promise<DisputeDetail> {
       backendNote, membership, terms, cancel, period, billingReason: inv?.billing_reason ?? null,
       periodMatches, priorPaidCharges, refundsOnCharge, chats,
       customerName: who.name, customerEmail: who.email, subscriptionId: inv?.subscription_id ?? null, invoiceId: inv?.invoice_id ?? null, invoice: invoiceInfo,
-      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore, account, history, requestLog, memberBookings, membershipStatus,
+      refunds, credits, claim, cancelRequests, afterClaim, renewalsAfterClaim, unpaidBefore, account, history, requestLog, memberBookings, membershipStatus, customerHistory,
     },
     matchFee: null,
   };
@@ -658,6 +660,49 @@ async function readAccountTrace(row: DisputeRow, userId: number, period: { start
 }
 
 /** Every membership the player held before the charge, and the membership spots (FREE) they checked in at. */
+/**
+ * For "I did not authorize this" (Ryan, 2026-12-17): our account's age, the Stripe customer's age, the charges on the
+ * customer before the disputed one (same card by fingerprint), and Stripe's CE 3.0 eligibility. Four Stripe reads,
+ * this dispute only, no retries; a failed read leaves the rest null and says so.
+ */
+async function readCustomerHistory(row: DisputeRow, userId: number): Promise<CustomerHistory> {
+  const sb = makeServerClient();
+  const { data: u } = await sb.from("mdapi_users").select("created_at").eq("id", userId).limit(1);
+  const out: CustomerHistory = { accountCreatedAt: (u?.[0]?.created_at as string | undefined) ?? null, stripeCustomerSince: null, card: null,
+    priorCharges: null, priorChargesTruncated: false, ce3: null, readError: null };
+  const stripe = getStripe();
+  const opt = { maxNetworkRetries: 0 };
+  try {
+    const d = await stripe.disputes.retrieve(row.id, {}, opt);
+    const ce = (d.evidence_details as unknown as { enhanced_eligibility?: { visa_compelling_evidence_3?: { status?: string; required_actions?: string[] } } })?.enhanced_eligibility?.visa_compelling_evidence_3;
+    out.ce3 = ce ? { status: ce.status ?? null, requiredActions: ce.required_actions ?? [] } : null;
+    let fp: string | null = null;
+    if (row.chargeId) {
+      const ch = await stripe.charges.retrieve(row.chargeId, {}, opt);
+      const c = ch.payment_method_details?.card;
+      fp = c?.fingerprint ?? null;
+      out.card = c ? { brand: c.brand ?? null, last4: c.last4 ?? null } : null;
+    }
+    if (row.customerId) {
+      const cu = await stripe.customers.retrieve(row.customerId, {}, opt);
+      if (!("deleted" in cu && cu.deleted)) out.stripeCustomerSince = new Date(cu.created * 1000).toISOString();
+      const before = row.chargedAt ? Math.floor(new Date(row.chargedAt).getTime() / 1000) : undefined;
+      const list = await stripe.charges.list({ customer: row.customerId, limit: 100, ...(before ? { created: { lt: before } } : {}) }, opt);
+      out.priorChargesTruncated = list.has_more;
+      out.priorCharges = list.data.filter((c) => c.id !== row.chargeId && c.status === "succeeded" && c.paid).map((c): PriorCharge => {
+        const card = c.payment_method_details?.card;
+        return { id: c.id, at: new Date(c.created * 1000).toISOString(), cents: c.amount, refundedCents: c.amount_refunded ?? 0, last4: card?.last4 ?? null,
+          sameCard: fp && card?.fingerprint ? card.fingerprint === fp : null, disputed: !!c.disputed,
+          kind: c.metadata?.matchId || c.metadata?.userMatchId ? "match" : "membership" };
+      }).sort((a, b) => a.at.localeCompare(b.at));
+    }
+  } catch (e) {
+    out.readError = `Stripe could not be read for the customer's history${e instanceof Error && "statusCode" in e ? ` (HTTP ${(e as { statusCode?: number }).statusCode})` : ""}.`;
+  }
+  return out;
+}
+const isFraudReason = (r: string) => r === "fraudulent" || r === "unrecognized";
+
 /** Membership requests in our request log (Ryan, 2026-12-17): what the app asked about the membership, and any cancel. */
 const MEMBERSHIP_ROUTES: Record<string, string> = {
   "POST /subscriptions": "Started a membership",

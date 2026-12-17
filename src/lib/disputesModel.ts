@@ -308,7 +308,26 @@ export type DisputeEvidence = {
   memberBookings?: MemberBooking[] | null;
   /** The membership's status in our copy now (mdapi_subscriptions), e.g. ACTIVE; null = not read. */
   membershipStatus?: string | null;
+  /** Read for fraudulent / unrecognized disputes only. */
+  customerHistory?: CustomerHistory | null;
 };
+/**
+ * Who they are to us, for "I did not authorize this" (fraudulent / unrecognized; Ryan, 2026-12-17, Daniel Contreras):
+ * our account's age, the Stripe customer's age, and every successful charge on the customer before the disputed one,
+ * each marked same card (Stripe's card fingerprint) or not, disputed or not. null fields = not read.
+ */
+export type CustomerHistory = {
+  accountCreatedAt: string | null;
+  stripeCustomerSince: string | null;
+  card: { brand: string | null; last4: string | null } | null;
+  priorCharges: PriorCharge[] | null;
+  /** More than 100 earlier charges: the list is the newest 100. */
+  priorChargesTruncated: boolean;
+  /** Stripe's own Visa Compelling Evidence 3.0 eligibility for this dispute, raw: status and required actions. */
+  ce3: { status: string | null; requiredActions: string[] } | null;
+  readError: string | null;
+};
+export type PriorCharge = { id: string; at: string; cents: number; refundedCents: number; last4: string | null; sameCard: boolean | null; disputed: boolean; kind: "match" | "membership" };
 export type RequestLogSummary = { from: string | null; to: string | null; total: number;
   membership: { at: string; what: string; ok: boolean; status: number }[]; cancels: number };
 export type MemberBooking = { startUtc: string; field: string | null; city: string | null; bookedAt: string; userStatus: string | null };
@@ -342,6 +361,8 @@ export type MatchFeeEvidence = {
   chats: ChatSummary[] | null;
   customerName: string | null;
   customerEmail: string | null;
+  /** Read for fraudulent / unrecognized disputes only. */
+  customerHistory?: CustomerHistory | null;
 };
 
 const PLAYED = (s: string | null) => s === "ON_TIME" || s === "LATE";
@@ -589,9 +610,10 @@ export function retryLine(ev: DisputeEvidence, chargedAt: string | null, named?:
   const failed = inv.attempts.filter((a) => !a.ok && new Date(a.at).getTime() < okAt);
   if (!failed.length) return null;
   const days = [...new Set(failed.map((a) => centralDay(a.at)))];
-  const list = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days[days.length - 1]}` : days[0];
+  // Three or more declines: "every day from Dec 1 to Dec 6" (Daniel Contreras had six).
+  const list = days.length > 2 ? `every day from ${days[0]} to ${days[days.length - 1]}` : days.length > 1 ? `on ${days.join(" and ")}` : `on ${days[0]}`;
   const label = named ?? centralDay(inv.billedAt);
-  return `The ${label} renewal payment was declined on ${list} and collected on Stripe's automatic retry on ${centralDate(chargedAt)}. It is the same invoice${inv.number ? ` (${inv.number})` : ""}, not a second charge.`;
+  return `The ${label} renewal payment was declined ${list} and collected on Stripe's automatic retry on ${centralDate(chargedAt)}. It is the same invoice${inv.number ? ` (${inv.number})` : ""}, not a second charge.`;
 }
 
 export type CheckItem = { key: string; found: boolean; partial?: boolean; title: string; detail: string };
@@ -731,6 +753,8 @@ export function verdictOf(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
       body: `The MatchDay account was deleted on ${centralDate(deletedAt)}, before this charge. Whether deleting an account cancels its membership is UNKNOWN: check before fighting.` };
   }
   if (err) return { tone: "error", label: "Weak · charged in error", title: "Weak · charged in error: consider accepting", body: `${err} Our own records say this charge should not have happened.` };
+  // "I did not authorize this" is answered by authorization, not by the cancel checklist (Ryan, 2026-12-17).
+  if (isFraud(row)) return fraudVerdict(row, ev);
   // A claimed cancel date answered by play: they checked in at a match after the date they say they cancelled,
   // and we hold no cancel request from them on or before that date.
   if (ev.claim && ev.afterClaim && ev.cancelRequests) {
@@ -760,6 +784,94 @@ export function verdictOf(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
   if (!cancelOutcome && !used) why.push(ev.periodMatches === null ? "usage in the charged period could not be read" : "no confirmed cancel outcome and no matches in the charged period");
   return { tone: "weak", label: "Weak", title: "Weak case", body: `Weak because there is ${why.join(", and ")}.` };
 }
+
+// ---- Fraudulent / unrecognized (Ryan, 2026-12-17, Daniel Contreras) --------------------------------------------
+// Judged on whether the cardholder authorized it: they signed up in the app themselves (signup record with their
+// device and IP), the same card was charged before and not disputed, they have history with us, they played, and
+// they never cancelled. Not on cancels or usage in the charged period.
+export const isFraud = (row: DisputeRow) => row.reason === "fraudulent" || row.reason === "unrecognized";
+
+type Authorization = {
+  signup: TermsAcceptance | null;
+  sameCardBefore: PriorCharge[];     // earlier successful charges on the same card, not disputed
+  otherBefore: PriorCharge[];        // earlier successful charges on another card, not disputed
+  disputedBefore: PriorCharge[];     // earlier charges that were disputed
+  played: { startUtc: string; field: string | null; city: string | null }[]; // membership matches checked in before the charge
+  cancelledBefore: string | null;    // the membership was cancelled before the charge
+};
+function authorizationOf(row: DisputeRow, ev: DisputeEvidence): Authorization {
+  const ch = ev.customerHistory;
+  const prior = ch?.priorCharges ?? [];
+  const played = (ev.history?.matches ?? []).filter((m) => !row.chargedAt || m.startUtc < row.chargedAt)
+    .map((m) => ({ startUtc: m.startUtc, field: m.field ?? null, city: m.city ?? null }));
+  const m = ev.membership;
+  return {
+    signup: ev.terms && ev.terms.ipAddress ? ev.terms : null,
+    sameCardBefore: prior.filter((c) => c.sameCard === true && !c.disputed),
+    otherBefore: prior.filter((c) => c.sameCard !== true && !c.disputed),
+    disputedBefore: prior.filter((c) => c.disputed),
+    played,
+    cancelledBefore: m?.canceledAt && row.chargedAt && m.canceledAt < row.chargedAt ? m.canceledAt : ev.cancel && row.chargedAt && ev.cancel.confirmedAt < row.chargedAt ? ev.cancel.confirmedAt : null,
+  };
+}
+function fraudVerdict(row: DisputeRow, ev: DisputeEvidence): Verdict {
+  const a = authorizationOf(row, ev);
+  const ch = ev.customerHistory;
+  const has: string[] = [];
+  if (a.signup) has.push("they joined in the app themselves (signup record with their device and IP)");
+  if (a.sameCardBefore.length) has.push(`the same card was charged ${a.sameCardBefore.length === 1 ? "once" : `${a.sameCardBefore.length} times`} before, not disputed`);
+  if (a.played.length) has.push(`they played ${a.played.length} membership ${a.played.length === 1 ? "match" : "matches"}`);
+  if (!a.cancelledBefore) has.push("they never cancelled");
+  const gaps: string[] = [];
+  if (!a.signup) gaps.push("no signup record with their device and IP");
+  if (!a.sameCardBefore.length) gaps.push(ch?.priorCharges == null ? "the earlier charges could not be read" : "no earlier undisputed charge on the same card");
+  if (!a.played.length) gaps.push("no match played with the membership");
+  if (a.cancelledBefore) gaps.push(`they cancelled on ${centralDate(a.cancelledBefore)}, before this charge`);
+  if (a.disputedBefore.length) gaps.push(`${a.disputedBefore.length} earlier ${a.disputedBefore.length === 1 ? "charge was" : "charges were"} disputed too`);
+  const strong = !!a.signup && (a.sameCardBefore.length > 0 || a.played.length > 0) && !a.cancelledBefore && !a.disputedBefore.length;
+  if (strong) return { tone: "strong", label: "Strong", title: "Strong case: fight it", body: `Authorized: ${has.join("; ")}.${gaps.length ? ` Gap: ${gaps.join("; ")}.` : ""}` };
+  return { tone: "weak", label: "Weak", title: "Weak case", body: `Weak because ${gaps.join(", and ")}.${has.length ? ` On file: ${has.join("; ")}.` : ""}` };
+}
+/** The authorization checklist (fraudulent / unrecognized) in place of the cancel checklist. */
+export function fraudChecklist(row: DisputeRow, ev: DisputeEvidence): CheckItem[] {
+  const a = authorizationOf(row, ev);
+  const ch = ev.customerHistory;
+  const t = a.signup;
+  return [
+    { key: "signup", found: !!t, title: "Signed up in the app themselves", detail: t ? `${centralDateTime(t.acceptedAt)}, app ${t.appVersion ?? "?"}, IP ${t.ipAddress}` : ev.terms ? "Signup record without an IP address" : "No signup record" },
+    { key: "samecard", found: a.sameCardBefore.length > 0, title: "Same card charged before, not disputed",
+      detail: ch?.priorCharges == null ? (ch?.readError ?? "Not read") : a.sameCardBefore.length ? a.sameCardBefore.map((c) => `${money(c.cents)} ${centralDate(c.at)}`).join(", ") : "None" },
+    { key: "history", found: !!ch?.priorCharges?.length || !!ch?.accountCreatedAt, title: "History with us",
+      detail: [ch?.accountCreatedAt && `Account since ${centralDate(ch.accountCreatedAt)}`, ch?.priorCharges && `${ch.priorCharges.length} earlier ${ch.priorCharges.length === 1 ? "payment" : "payments"}${a.disputedBefore.length ? `, ${a.disputedBefore.length} disputed` : ", none disputed"}`].filter(Boolean).join(" · ") || "Not read" },
+    { key: "played", found: a.played.length > 0, title: "Played with the membership", detail: a.played.length ? a.played.map((m) => `${matchDay(m.startUtc, m.city)}${m.field ? ` · ${m.field}` : ""}`).join(", ") : "No check-in before the charge" },
+    { key: "nocancel", found: !a.cancelledBefore, title: "Never cancelled", detail: a.cancelledBefore ? `Cancelled ${centralDate(a.cancelledBefore)}` : ev.membershipStatus ? `Membership ${ev.membershipStatus.toLowerCase()}` : "No cancel on file" },
+    { key: "ce3", found: ch?.ce3?.status === "qualified", partial: ch?.ce3?.status === "requires_action", title: "Visa Compelling Evidence 3.0 (Stripe)", detail: ch?.ce3 ? `${ch.ce3.status ?? "unknown"}${ch.ce3.requiredActions.length ? `: ${ch.ce3.requiredActions.join(", ")}` : ""}` : "Not offered for this dispute" },
+  ];
+}
+/** The short rebuttal for an unauthorized-charge claim. */
+export function fraudRebuttal(row: DisputeRow, ev: DisputeEvidence): string {
+  const a = authorizationOf(row, ev);
+  const ch = ev.customerHistory;
+  const card = ch?.card?.last4 ? `${cardBrand(ch.card.brand)} •••• ${ch.card.last4}` : "card";
+  const b: string[] = [];
+  const t = a.signup;
+  const signupCharge = t ? a.sameCardBefore.find((c) => Math.abs(new Date(c.at).getTime() - new Date(t.acceptedAt).getTime()) < 15 * 60_000) : null;
+  if (t) b.push(`On ${centralDate(t.acceptedAt)} they joined the membership in the MatchDay app on their own account (app ${t.appVersion ?? "?"}, from their phone, IP ${t.ipAddress})${t.chargeText && !isOlderAppTerms(t) ? ` and agreed to: "${t.chargeText.replace(/\n/g, " / ")}"` : ""}.${signupCharge ? ` The same ${card} was saved and charged ${money(signupCharge.cents)} at that signup. That charge was not disputed.` : ""}`);
+  const others = a.sameCardBefore.filter((c) => c !== signupCharge);
+  if (others.length) b.push(`The same ${card} paid ${others.length} earlier MatchDay ${others.length === 1 ? "charge" : "charges"} (${others.map((c) => centralDay(c.at)).join(", ")}), none disputed.`);
+  if (a.played.length) {
+    const p = a.played;
+    const sameDay = t && p.length === 1 && matchDay(p[0].startUtc, p[0].city) === matchDay(t.acceptedAt, p[0].city);
+    b.push(p.length === 1
+      ? `They played a match with the membership ${sameDay ? "that evening" : `on ${matchDay(p[0].startUtc, p[0].city)}`}${p[0].field ? ` at ${p[0].field}${p[0].city ? `, ${p[0].city}` : ""}` : ""}, marked present by the match manager.`
+      : `They played ${p.length} matches with the membership (${dayList(p.map((m) => matchDay(m.startUtc, m.city)))}), marked present by the match manager.`);
+  }
+  if (ch?.accountCreatedAt) b.push(`Their MatchDay account dates from ${centralDate(ch.accountCreatedAt)}.`);
+  const tail = retryLine(ev, row.chargedAt, null);
+  if (!a.cancelledBefore) b.push(`They never cancelled; the membership is ${(ev.membershipStatus ?? "").toUpperCase() === "ACTIVE" ? "still active" : "on file"}. The disputed ${money(row.amountCents)} is the ${ev.billingReason === "subscription_create" ? "first membership charge" : `${ev.invoice?.billedAt ? centralDay(ev.invoice.billedAt) : "monthly"} renewal`}.${tail ? ` ${tail.replace(/^The .*? renewal payment was declined/, "It was declined by their bank")}` : ""}`);
+  return ["The cardholder says they did not authorize this charge. Our records show they did:", ...b.map((x) => `- ${x}`)].join("\n");
+}
+const cardBrand = (b: string | null) => !b ? "card" : b === "amex" ? "American Express" : b.charAt(0).toUpperCase() + b.slice(1);
 
 /** Matches played (checked in) in the charged period, on this account and on any other account of theirs. */
 function playedInPeriod(ev: DisputeEvidence): { own: PeriodMatch[]; linked: { userId: number; via: string[]; ms: PeriodMatch[] }[] } {
@@ -855,6 +967,23 @@ export function evidenceFields(row: DisputeRow, ev: DisputeEvidence | null, mf: 
       h && h.matchesPlayed > 0 && `Membership matches played before this charge: ${h.matchesPlayed}, over ${h.memberships} ${h.memberships === 1 ? "membership" : "memberships"} since ${centralDate(h.firstJoinedAt ?? "")}${h.lastPlayedAt ? `. Last: ${centralDate(h.lastPlayedAt)}${h.lastField ? ` at ${h.lastField}` : ""}` : ""}.`,
     ]);
     put("uncategorized_text", [refunded, notDescribedRebuttal(row, ev, chatsAttached)]);
+  } else if (ev && row.isMembershipCharge && isFraud(row)) {
+    // Unauthorized (Ryan, 2026-12-17): Stripe's fraud fields. The rebuttal goes in uncategorized_text (Stripe has
+    // no cancellation_rebuttal for this reason); the activity log carries the signup, the requests and the play.
+    const t = ev.terms;
+    const a = authorizationOf(row, ev);
+    const ch = ev.customerHistory;
+    put("product_description", [membershipLine(row, ev)]);
+    put("customer_purchase_ip", [t?.ipAddress]);
+    put("service_date", [ev.period && `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(lastInstant(ev.period.end))}`]);
+    const log = [
+      t && `${centralDateTime(t.acceptedAt).replace(" Central", "")} · Joined the membership in the MatchDay app (app ${t.appVersion ?? "?"}, IP ${t.ipAddress ?? "not saved"}${t.userAgent ? `, device ${t.userAgent}` : ""}). Times Central.`,
+      ...(ch?.priorCharges ?? []).map((c) => `${centralDateTime(c.at).replace(" Central", "")} · Paid ${money(c.cents)} (${c.kind === "match" ? "match spot" : "membership"}) with ${c.last4 ? `card •••• ${c.last4}` : "a card"}${c.sameCard ? " (the same card)" : ""}${c.disputed ? ", disputed" : ", not disputed"}${c.refundedCents ? `, ${money(c.refundedCents)} refunded` : ""}`),
+      ...a.played.map((m) => `${matchTime(m.startUtc, m.city)} · Played a membership match${m.field ? ` at ${m.field}${m.city ? `, ${m.city}` : ""}` : ""} (marked present by the match manager)`),
+      ev.requestLog?.from && ev.requestLog.cancels === 0 && `No request to cancel the membership in our server's log of their app requests (${centralDay(ev.requestLog.from)} to ${centralDate(ev.requestLog.to ?? ev.requestLog.from)}).`,
+    ];
+    put("access_activity_log", log);
+    put("uncategorized_text", [refunded, fraudRebuttal(row, ev)]);
   } else if (ev && row.isMembershipCharge) {
     const t = ev.terms;
     put("product_description", ["A monthly MatchDay membership, billed in the MatchDay app, for pickup soccer matches booked in the app."]);

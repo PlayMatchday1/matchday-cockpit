@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   memberTitle, otherEmail, cardLabel, stripePaymentUrl, type AccountTrace,
-  checklist, matchFeeChecklist, verdictOf, adviceOf, evidenceText, reasonLabel, money, centralDay, daysUntil, ymdLabel, STATUS_LABEL, CLAIM_CHANNELS,
+  checklist, matchFeeChecklist, fraudChecklist, isFraud, verdictOf, adviceOf, evidenceText, reasonLabel, money, centralDay, daysUntil, ymdLabel, STATUS_LABEL, CLAIM_CHANNELS,
   type DisputeRow, type DisputeEvidence, type DisputeBucket, type Verdict, type MatchFeeEvidence, type CheckItem,
 } from "@/lib/disputesModel";
 import { authFetch } from "@/lib/disputesClient";
@@ -364,9 +364,9 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
   const verdict = detail ? verdictOf(r, ev, mf) : null;
   const notes = detail?.screenNotes;
   const items = useMemo((): CheckItem[] => [
-    ...(ev ? checklist(ev) : mf ? matchFeeChecklist(mf) : []),
+    ...(ev ? (isFraud(r) && r.isMembershipCharge ? fraudChecklist(r, ev) : checklist(ev)) : mf ? matchFeeChecklist(mf) : []),
     ...(notes ?? []).map((n) => ({ key: `screen-${n.kind}`, found: n.found, title: n.kind === "signup" ? "App screen at signup" : "App screen at cancel", detail: n.text })),
-  ], [ev, mf, notes]);
+  ], [ev, mf, notes, r]);
   const hasPacket = !!(ev || mf);
   const found = items.filter((i) => i.found).length;
   const due = r.dueBy && r.bucket === "needs_response" ? `Due ${centralDay(r.dueBy)}` : STATUS_LABEL[r.status] ?? r.status;
