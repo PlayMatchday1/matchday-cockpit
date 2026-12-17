@@ -10306,3 +10306,9 @@ until confirmed.
 - **Roster, membership and invoice rows survive deletion.** 41256 still has 120 mdapi_match_players rows, 6 mdapi_subscriptions rows and 9 stripe_member_invoices rows, all on user_id 41256.
 - **Stripe charge search by card fingerprint works.** Query `payment_method_details.card.fingerprint:"<fp>"` on the live key returned 16 charges for 41256's Mastercard (all on his own customer). Source: docs.stripe.com/search, charges query fields.
 - **`mdapi_subscriptions.price` does not reproduce the charge.** Membership 42446 has price 66, and its renewal charged $71.99. $66 at 8.25% is $71.45; $71.99 implies $66.50. Price before tax is UNKNOWN from the mirror, so packets state the charged amount.
+
+## Renewal retries are the same invoice (2026-12-17)
+
+- A membership renewal that is declined is retried by Stripe on the SAME invoice and the SAME PaymentIntent; each attempt is a charge on that PaymentIntent, so `charges.list({payment_intent})` lists every attempt. Proven on du_1UjnabD8rM0p4Ya4tlhBdBP5 (invoice in_1Uhk8vD8rM0p4Ya4ayIgUTrF, MAY0EUUV-0002): finalized 2026-12-01T07:02:45Z, declined (insufficient_funds) 07:02:47Z Dec 1, 06:02:49Z, 11:19:43Z and 18:02:51Z Dec 2, succeeded 12:02:54Z Dec 3; `stripe_member_invoices.attempt_count` = 4 and `paid_at_utc` is the Dec 3 success. Source: `GET /api/admin/disputes/{id}` evidence.invoice (src/lib/disputesServer.ts readDetail).
+- The 11:19:43Z attempt sits off the :02 cadence of the others; whether it was Stripe's own retry or one the customer triggered is UNKNOWN.
+- So a disputed charge's date is NOT the renewal date. The dispute rule compares the cancel sheet with the invoice's period (src/lib/disputesModel.ts chargedInError). Of 112 disputed membership charges in fin_txn, 16 were collected on a retry; only mbappë's verdict changed under the invoice rule.
