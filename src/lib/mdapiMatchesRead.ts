@@ -28,6 +28,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectAll, selectAllParallel } from "./supabasePagination";
+import { membershipEndIso, STRIPE_END_COLUMNS, type StripeEndForEnd } from "./membershipEnd";
 import { cityFromAbbr } from "./cityMap";
 import { canonicalVenueName } from "./venueResolver";
 import { isFakePlayerRow } from "./mdapiFakePlayer";
@@ -293,6 +294,8 @@ function dateToLocalIso(d: Date): string {
 // format (date-only or full timestamp).
 export type MembershipWindow = {
   activation_date: string;
+  /** When the membership STOPS COVERING a match, null while it still does: membershipEnd.membershipEndIso
+   *  (Stripe's end or scheduled end, else MatchDay's canceled_at). Named for the column it used to copy. */
   canceled_at: string | null;
 };
 
@@ -326,14 +329,27 @@ export type MembershipWindowsByUserId = Map<string, MembershipWindow[]>;
 //
 // ONLY A PAYING MEMBERSHIP OPENS A WINDOW (2026-10-14). A subscription that fails the shared rule
 // — membershipStats.isPaidMemberSubscription: a $0 plan, a staff email, an INCOMPLETE checkout —
-// creates no window, so a $0 comp's FREE spot reads FREE_NON_MEMBER, not MEMBER. (A $1 a month plan
-// opens a window again since 2026-10-21.) Status is still NOT filtered, for reason 1 above: the rule
-// tests price, email and INCOMPLETE, never ACTIVE vs CANCELED.
+// creates no window, so a $0 comp's FREE spot reads FREE_NON_MEMBER, not MEMBER. Since 2026-10-27 the
+// rule is a plan above $5 (PAID_MEMBER_MIN_PRICE_CENTS = 501), so a $1 a month plan opens NO window
+// either. Status is still NOT filtered, for reason 1 above: the rule tests price, email and
+// INCOMPLETE, never ACTIVE vs CANCELED.
+//
+// THE WINDOW ENDS WHEN THE PAID PERIOD ENDS, not when the member pressed cancel (Ryan, 2026-12-17):
+// membershipEnd.membershipEndIso over Stripe's dates (mdapi_subscription_stripe_end, readable by
+// signed-in staff from 0287). If that table cannot be read (0287 not yet applied, on a browser
+// client), the rule runs on MatchDay's own status alone, which still keeps an ACTIVE cancelling
+// member a member, and says so in the console.
 // Partner payouts read these windows too (approved 2026-10-14), so there is no unfiltered variant.
+//
+// opts.anyPlan (Slate Review's Free column, 2026-12-17): every plan opens a window, $0 staff memberships
+// and $1 a month plans included; only an INCOMPLETE checkout does not. For "is this spot a member's",
+// never for valuing members, which stays on the paying rule.
 export async function loadMembershipWindowsByUserId(
   supabase: SupabaseClient,
+  opts?: { anyPlan?: boolean },
 ): Promise<MembershipWindowsByUserId> {
   const rows = await selectAll<{
+    membership_id: number;
     user_id: number | null;
     activation_date: string | null;
     canceled_at: string | null;
@@ -343,28 +359,45 @@ export async function loadMembershipWindowsByUserId(
   }>(() =>
     supabase
       .from("mdapi_subscriptions")
-      .select("user_id, activation_date, canceled_at, status, price, member_email")
+      .select("membership_id, user_id, activation_date, canceled_at, status, price, member_email")
       .order("membership_id"),
   );
+  const stripeEnds = await loadStripeEnds(supabase);
   const map: MembershipWindowsByUserId = new Map();
   for (const r of rows) {
     if (r.user_id == null || !r.activation_date) continue;
-    if (!isPaidMemberSubscription(r)) continue;
+    if (opts?.anyPlan ? String(r.status ?? "").toUpperCase().startsWith("INCOMPLETE") : !isPaidMemberSubscription(r)) continue;
     const key = String(r.user_id);
     const list = map.get(key) ?? [];
     list.push({
       activation_date: r.activation_date,
-      canceled_at: r.canceled_at,
+      canceled_at: membershipEndIso(r, stripeEnds.get(Number(r.membership_id))),
     });
     map.set(key, list);
   }
   return map;
 }
 
+/** Stripe's end dates by membership_id. An unreadable table (0287 not applied, browser client) is an
+ *  empty map, so the rule falls back to MatchDay's status; the error is printed, never swallowed silent. */
+export async function loadStripeEnds(supabase: SupabaseClient): Promise<Map<number, StripeEndForEnd>> {
+  const out = new Map<number, StripeEndForEnd>();
+  try {
+    const rows = await selectAll<StripeEndForEnd & { membership_id: number }>(() =>
+      supabase.from("mdapi_subscription_stripe_end").select(STRIPE_END_COLUMNS).order("membership_id"),
+    );
+    for (const r of rows) out.set(Number(r.membership_id), r);
+  } catch (e) {
+    console.warn(`membership windows: Stripe end dates not readable, MatchDay status only (${e instanceof Error ? e.message : String(e)})`);
+  }
+  return out;
+}
+
 // True if at least one subscription for this user was activated at or
-// before the match AND had not yet been cancelled when it kicked off.
-// Cancel-window semantics: a cancellation strictly after the match
-// means the member was still active at match time.
+// before the match AND had not yet ENDED when it kicked off. The window's
+// end is the paid period's end (membershipEndIso), not the day the member
+// pressed cancel: an end strictly after the match means the member was
+// still covered at match time.
 //
 // `matchStartUtcIso` MUST be the true instant (mdapi_matches
 // .start_date_utc), NOT start_date — the latter is wall-clock wearing

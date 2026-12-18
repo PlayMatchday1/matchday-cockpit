@@ -15,6 +15,8 @@ import { readFileSync } from "node:fs";
 import {
   PAID_MEMBER_MIN_PRICE_CENTS, PAID_MEMBER_RULE_LABEL, isPaidMemberSubscription, isPaidExternalMember,
 } from "../src/lib/membershipStats";
+import { membershipEndIso, STRIPE_END_COLUMNS, type StripeEndForEnd } from "../src/lib/membershipEnd";
+import { hasMembershipAtMatchTime, type MembershipWindowsByUserId } from "../src/lib/mdapiMatchesRead";
 
 let pass = 0; const fails: string[] = [];
 const is = (name: string, got: unknown, want: unknown) => {
@@ -75,6 +77,54 @@ console.log("\nthe SQL mirror (0235) carries the same floor, and no other");
   const fn = sql0223.match(/CREATE OR REPLACE FUNCTION public\.fin_member_spots_by_venue_month[\s\S]*?\$\$;/)?.[0] ?? "";
   is("member spots read the rule, not the raw table",
     [fn.includes("from paid_member_subscription s"), /from mdapi_subscriptions/.test(fn)], [true, false]);
+}
+
+console.log("\na cancelling member stays a member until the paid period ends (membershipEnd, 2026-12-17)");
+{
+  const sm = "stripe_metadata";
+  const st = (o: Partial<StripeEndForEnd>): StripeEndForEnd => ({ match_method: sm, stripe_ended_at: null, stripe_cancel_at: null,
+    stripe_cancel_at_period_end: null, stripe_current_period_end: null, ...o });
+  // Gil Flores, membership 43420: pressed cancel 43 s after joining, Stripe ends it 2027-01-01.
+  const gil = { status: "ACTIVE", canceled_at: "2026-11-27T20:09:11.63+00:00" };
+  const gilStripe = st({ stripe_cancel_at: "2027-01-01T05:59:59+00:00", stripe_current_period_end: "2027-01-01T05:59:59+00:00" });
+  is("Gil: the end is Stripe's scheduled end, not the day he pressed cancel", membershipEndIso(gil, gilStripe), "2027-01-01T05:59:59+00:00");
+  const w: MembershipWindowsByUserId = new Map([["72153", [{ activation_date: "2026-11-27T20:08:28.833+00:00", canceled_at: membershipEndIso(gil, gilStripe) }]]]);
+  is("Gil is a member at his Dec 9 match", hasMembershipAtMatchTime(72153, "2026-12-10T01:00:00.000Z", w), true);
+  const old: MembershipWindowsByUserId = new Map([["72153", [{ activation_date: "2026-11-27T20:08:28.833+00:00", canceled_at: gil.canceled_at }]]]);
+  is("control: the old window (canceled_at) said he was not", hasMembershipAtMatchTime(72153, "2026-12-10T01:00:00.000Z", old), false);
+  is("Gil is not a member after Stripe's end", hasMembershipAtMatchTime(72153, "2027-01-02T01:00:00.000Z", w), false);
+  is("ended beats scheduled", membershipEndIso({ status: "CANCELED", canceled_at: "2026-10-12T13:47:00Z" },
+    st({ stripe_ended_at: "2026-12-01T04:59:59Z", stripe_cancel_at: "2026-12-05T00:00:00Z" })), "2026-12-01T04:59:59Z");
+  is("period end counts only when cancel_at_period_end", membershipEndIso({ status: "CANCELED", canceled_at: "2026-10-01T00:00:00Z" },
+    st({ stripe_cancel_at_period_end: true, stripe_current_period_end: "2026-11-01T04:59:59Z" })), "2026-11-01T04:59:59Z");
+  is("control: a period end without cancel_at_period_end is not an end", membershipEndIso({ status: "CANCELED", canceled_at: "2026-10-01T00:00:00Z" },
+    st({ stripe_cancel_at_period_end: false, stripe_current_period_end: "2026-11-01T04:59:59Z" })), "2026-10-01T00:00:00Z");
+  is("an unmatched Stripe row is not trusted", membershipEndIso({ status: "CANCELED", canceled_at: "2026-10-01T00:00:00Z" },
+    st({ match_method: "unmatched", stripe_ended_at: "2027-06-01T00:00:00Z" })), "2026-10-01T00:00:00Z");
+  is("ACTIVE with no Stripe row has no end yet", membershipEndIso({ status: "ACTIVE", canceled_at: "2026-11-27T20:09:11Z" }, null), null);
+  is("CANCELED with no Stripe row ends at canceled_at, as before", membershipEndIso({ status: "CANCELED", canceled_at: "2026-10-01T00:00:00Z" }, undefined), "2026-10-01T00:00:00Z");
+  is("a never-cancelled ACTIVE membership has no end", membershipEndIso({ status: "ACTIVE", canceled_at: null }, null), null);
+  is("the loader selects exactly the columns 0287 grants", STRIPE_END_COLUMNS.split(",").map((c) => c.trim()),
+    ["membership_id", "match_method", "stripe_ended_at", "stripe_cancel_at", "stripe_cancel_at_period_end", "stripe_current_period_end"]);
+}
+
+console.log("\nthe SQL mirror of the end (0287) is the same rule, and member spots use it");
+{
+  const sql = readFileSync("supabase/migrations/0287_membership_window_end.sql", "utf8");
+  const rule = sql.match(/CREATE OR REPLACE FUNCTION public\.membership_window_end[\s\S]*?\$\$;/)?.[0] ?? "";
+  is("the rule body was found (positive control)", rule.length > 0, true);
+  const branches = [...rule.matchAll(/-- MEMBERSHIP_END: ([a-z ]+)/g)].map((m) => m[1].trim());
+  is("the SQL branches are the TS branches, in order", branches, ["stripe ended", "stripe scheduled", "period end", "still active", "fallback"]);
+  is("SQL trusts only a metadata-matched Stripe row", (rule.match(/p_match_method = 'stripe_metadata'/g) ?? []).length, 3);
+  const fn = sql.match(/CREATE OR REPLACE FUNCTION public\.fin_member_spots_by_venue_month[\s\S]*?\$\$;/)?.[0] ?? "";
+  is("the member-spots body was found (positive control)", fn.length > 0, true);
+  is("member spots end the window at membership_window_end, never at canceled_at",
+    [fn.includes("public.membership_window_end(s.status, s.canceled_at"), /s\.canceled_at is null or s\.canceled_at >/.test(fn)], [true, false]);
+  is("member spots still read the paying rule", [fn.includes("from paid_member_subscription s"), /from mdapi_subscriptions/.test(fn)], [true, false]);
+  const grant = sql.match(/GRANT SELECT \(([^)]*)\)\s+ON public\.mdapi_subscription_stripe_end TO authenticated/)?.[1] ?? "";
+  const granted = grant.split(",").map((c) => c.trim());
+  is("every column the loader selects is granted", STRIPE_END_COLUMNS.split(",").map((c) => c.trim()).every((c) => granted.includes(c)), true);
+  is("the Stripe subscription id is not granted", granted.includes("stripe_subscription_id"), false);
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

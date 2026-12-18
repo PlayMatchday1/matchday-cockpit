@@ -10340,3 +10340,45 @@ until confirmed.
 - $34.83 on Oct 16 is the `subscription_create` invoice of membership 42047 (stripe_member_invoices in_1URIMl…, paid 21:22Z, 14 min after the membership's activation 21:08Z): the first charge of a re-join. His first membership 39636 (Aug 27) is `CANCELED` in mdapi_subscriptions with no `canceledAt` from the backend, so "never cancelled" is said of the current membership only.
 - Request log: `POST /subscriptions/:id/payment-methods/setup-intent` then three `PATCH /subscriptions/:id/payment-methods` 200 on 2026-12-09 03:44–03:46Z, three days before both disputes opened (2026-12-12): he changed the membership's card in the app.
 - Stripe pre-fills `customer_purchase_ip` (67.226.73.118) and `customer_name` ("Jeremiah Jjuuko") on both; ours are not sent over them.
+
+## Free spots, offers, check-ins and the membership window (2026-12-17)
+
+Evidence: our copy (`mdapi_match_players`, `mdapi_subscriptions`, `mdapi_subscription_stripe_end`, `fin_txn`,
+`change_log`), production backend `heroku-prod/master` 4a932750 (local ref, fetched 2026-12-09), and five read-only
+production GETs 2.5 s apart (`/admin/offers/page`; `/matches/{id}/check-in/list` for 22057, 22053, 20882, 20795).
+
+- **Attendance is readable from one endpoint: `GET /matches/{id}/check-in/list`** (admin, `check-in.controller.ts:67`).
+  Every booked spot with `checkedInAt`, `status` (ON_TIME / LATE), `method` (SCAN / MANAGER), `isMember`,
+  `isFirstMatch`, guests as their own rows. Our copy never has check-ins (see 2026-12-03). `isMember` here is the
+  backend's own answer at read time. On 20882 and 20795 (Nov 18 and 19) nobody was checked in at all (0 of 8, 0 of
+  13): check-in was not in use there, so an absence from the list proves nothing on those dates.
+- **A FREE row is booked by `joinFreeMatch`**: a member on an `isFreeMember` match (`pricing.freeJoin`), a staff add
+  (`joinMatchByAdmin`, `POST /admin/matches/{id}/players/{pid}`), or a fake. A PLAYER row PAID with own amount $0 and
+  no promo or credit is an Offer, or a member host who paid only for guests (`joinPaidMatchV2`: `amount` = subtotal,
+  guest rows $0). (`matches.service.ts` on heroku-prod/master.)
+- **Staff adds are logged only on the backend**: `userMatchChangeLog`, action `STAFF_ADD`, with `actorUserId`,
+  `staffEmail`, reason and the player's membership at the time (`matches.service.ts logStaffAdd`, since 2026-12-02).
+  No admin endpoint reads that table. A staff add made in Retool cannot be attributed from the Clubhouse.
+- **Starting 11 December at Scissortail is offer 429** ("12/01 Scissortail Park - Starting 11 December", FREE_MATCH,
+  30 named players, field 1090, Dec 1 to 31, created and launched by mavendano@playmatchday.com 2026-12-01 18:23Z,
+  13 uses on Dec 17). It was the reason for 3 of Scissortail's 7 "Free" spots in the week of Dec 7 (jhason; Ramsen
+  and Jahir Galvez, who each paid $9.78 for one guest).
+- **A cancelling member's `canceled_at` is when they pressed cancel, not when the membership ends.** Gil Flores
+  (membership 43420): `canceled_at` 2026-11-27 20:09Z, 43 s after activation; Stripe `active`, `cancel_at`
+  2027-01-01 05:59:59Z (`mdapi_subscription_stripe_end`, fetched 2026-12-16). The backend booked his Dec 9 spot as a
+  member's (`isMember: true` on the check-in list); every Clubhouse window closed at `canceled_at` and called it a
+  non-member's. Fixed 2026-12-17: `src/lib/membershipEnd.ts` (TS) and `membership_window_end()` (SQL, 0287).
+  Measured on Nov 17 to Dec 16 FREE spots: member 2,121 to 2,600, free non-member 750 to 271; 1,767 users' windows
+  moved. Partner payouts: only Hattrick (hattrick-yx4sur4t) moved, November (past due, not paid) $2,633.15 to
+  $2,696.35 and December (open) member spots 79 to 92; no paid period moved at any partner.
+- **The Dec 1 lapse.** 7 FREE spots on Dec 1 matches belong to members whose cancelled membership ended Dec 1
+  04:59:59Z (Stripe `ended_at`); each booked before the end (Nov 27 to Dec 1 04:10Z) for a match that evening. The
+  backend refuses that booking since commit 144b8741 "no free spot on a match after a cancelled membership ends",
+  first on heroku-prod/master in the push of 2026-12-01 11:52 CST (local reflog). None after it in Nov 17 to Dec 16.
+- **US paid spots all have a Stripe charge.** Nov 17 to Dec 16, 447 played matches, 11,633 real spots: every PAID row
+  with a payment intent outside Warsaw has a `fin_txn` charge, none fully reversed while still counted. Warsaw's 139
+  are not checkable: `fin_txn` is the US Stripe account only (Warsaw is stripeAccountId 2).
+- **Abandoned checkouts**: 110 rows WAITING at kickoff with no other row for the player on a played match (98 PLAYER,
+  12 GUEST). `_count.players` does not count them. Only user 98174 did it on two played matches: on 20882 he then paid
+  $12.99 (charge ch_3UdK2m..., not refunded) and cancelled 53 min before kickoff; on 20795 no charge, not on the
+  check-in list, not marked by the manager.

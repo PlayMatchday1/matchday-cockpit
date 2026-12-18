@@ -11,13 +11,35 @@ export type LwCity = {
   bars: number[]; cancels: { place: string; n: number; when: string; slots: { when: string; n: number; of: number }[] }[]; reviewLines: { place: string; when: string; issue: string }[]; reviewNote: string; watch: { place: string; issue: string }[];
 };
 export type FieldMoney = { place: string; rateLabel: string; launched: string | null; liveWeeks: number | null; total: number; made: number; cxl: number;
-  cash: number; members: number; memberRate: number; memberRateFromCity: boolean; memberValue: number; revenue: number; cost: number; net: number; free: number; paid: number; spots: number; fresh: number; credits: number };
+  cash: number; members: number; memberRate: number; memberRateFromCity: boolean; memberValue: number; revenue: number; cost: number; net: number; free: number; paid: number; spots: number; fresh: number; credits: number;
+  /** Free split by why (slateFree.classifySpot), biggest first; the counts sum to free. Absent on a report cached before 2026-12-17. */
+  freeBy?: FreeCount[];
+  /** The field's offers that week, one Notes line each ("Offer: Starting 11 December, 30 players, 4 used this week"). */
+  offers?: string[] };
+/** Why a Free spot cost nothing (slateFree.ts decides). */
+export type FreeKind = "offer" | "firstMatch" | "promo" | "credits" | "staff" | "other";
+/** One reason a Free spot cost nothing, and how many. label carries the offer name or promo code. */
+export type FreeCount = { kind: FreeKind; label: string; n: number };
+const KIND_ORDER: FreeKind[] = ["offer", "firstMatch", "promo", "credits", "staff", "other"];
+/** Biggest first, then by kind, then by label: a stable order for the hover and the PDF line. */
+export const sortFreeBy = (xs: FreeCount[]): FreeCount[] =>
+  [...xs].sort((a, b) => b.n - a.n || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.label.localeCompare(b.label));
+/** The city total's split: the rows' splits added up by label. */
+export function mergeFreeBy(lists: (FreeCount[] | undefined)[]): FreeCount[] {
+  const m = new Map<string, FreeCount>();
+  for (const l of lists) for (const f of l ?? []) { const t = m.get(f.label) ?? m.set(f.label, { ...f, n: 0 }).get(f.label)!; t.n += f.n; }
+  return sortFreeBy([...m.values()]);
+}
+/** "Offer Starting 11 December 4, First match 1, Staff 2": the hover text and the PDF's small line. */
+export const freeByText = (xs: FreeCount[] | undefined): string => (xs ?? []).map((f) => `${f.label} ${f.n}`).join(", ");
 export type CityMoney = { key: string; label: string; memberRate: number; rows: FieldMoney[]; total: FieldMoney; financeCharged: number; financeWithFee: number; venmo: number };
 export type LwReport = {
   weekStart: string; weekEnd: string; range: string; weeks: string[];
   cities: LwCity[]; money: CityMoney[];
   /** The script's console report, line for line (freshness, partner math, mismatches). Not drawn on the page. */
   log: string[];
+  /** Why the Offers campaigns could not be read for this build (no offer names, no offer lines), or null. Absent on old caches. */
+  offersError?: string | null;
   builtAt: string;
 };
 export type LwNote = { city: string; weekStart: string; body: string; updatedBy: string; updatedAt: string };
@@ -44,11 +66,26 @@ export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 export const usd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
 const fmtLaunch = (ymd: string | null) => (ymd ? `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10))}/${ymd.slice(2, 4)}` : "");
 
+/** How the Free cell shows its split (2026-12-17): "hover" (the page: a title on the number), "line" (the PDF,
+ *  which has no hover: a small line under it), or nothing (the script's file, unchanged). */
+export type FreeDetail = "hover" | "line" | undefined;
+const freeCell = (r: FieldMoney, d: FreeDetail) => {
+  const t = freeByText(r.freeBy);
+  if (!t || !d) return `<td>${r.free}</td>`;
+  return d === "hover" ? `<td class="fr" title="${esc(`Free: ${t}`)}">${r.free}</td>` : `<td class="fr">${r.free}<div class="fb">${esc(t)}</div></td>`;
+};
+
+/** The field's offer lines for the Notes row: the field in bold, then "Offer: ..." (as Watch draws a field). */
+export const offerLines = (cm: CityMoney | undefined): { place: string; line: string }[] =>
+  (cm?.rows ?? []).flatMap((r) => (r.offers ?? []).map((line) => ({ place: r.place, line })));
+export const offerLinesHtml = (lines: { place: string; line: string }[]) =>
+  lines.length ? `<ul class="nl ol">${lines.map((x) => `<li><b>${esc(x.place)}</b> ${esc(x.line)}</li>`).join("")}</ul>` : "";
+
 /** The city's Money by Field table, for the bottom of its card. Scrolls sideways inside the card. */
-export const moneyTableHtml = (cm: CityMoney) => {
+export const moneyTableHtml = (cm: CityMoney, freeDetail?: FreeDetail) => {
   const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
     + `<td class="d">${total ? "" : r.launched ? fmtLaunch(r.launched) : "Not launched"}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.cash)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td><td>${usd(r.revenue)}</td>`
-    + `<td>${usd(r.cost)}</td><td class="nt${Math.round(r.net) < 0 ? " neg" : Math.round(r.net) > 0 ? " pos" : ""}">${usd(r.net)}</td><td>${r.free}</td><td>${r.paid}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
+    + `<td>${usd(r.cost)}</td><td class="nt${Math.round(r.net) < 0 ? " neg" : Math.round(r.net) > 0 ? " pos" : ""}">${usd(r.net)}</td>${freeCell(r, freeDetail)}<td>${r.paid}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
   return `<div class="money"><div class="k">Money by Field</div><div class="tw"><table>
 <thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Cash</th><th>Members</th><th>Member<br>value</th><th>Total<br>revenue</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>Paid</th><th>New</th><th>Credits</th></tr></thead>
 <tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></div>`;
@@ -79,9 +116,11 @@ export const cardRowsHtml = (c: LwCity) => [
   `<div class="row"><div class="k">Player Reviews</div><div class="v">${c.reviewLines.length ? `<ul>${c.reviewLines.map((x) => `<li><b>${esc(x.place)}</b> <span class="t">${esc(x.when)}</span> ${esc(x.issue)}</li>`).join("")}</ul>` : esc(c.reviewNote)}</div></div>`,
 ].join("");
 
-/** The Notes row (lines as a bullet list since 2026-12-14). Empty when there is no note. */
-export const noteRowHtml = (body: string | null | undefined) =>
-  body && body.trim() ? `<div class="row note"><div class="k">Notes</div><div class="v">${noteBodyHtml(body)}</div></div>` : "";
+/** The Notes row (lines as a bullet list since 2026-12-14). The field's offer lines (2026-12-17) come first,
+ *  then the note. Empty when there is neither. */
+export const noteRowHtml = (body: string | null | undefined, offers: { place: string; line: string }[] = []) =>
+  (body && body.trim()) || offers.length
+    ? `<div class="row note"><div class="k">Notes</div><div class="v">${offerLinesHtml(offers)}${body && body.trim() ? noteBodyHtml(body) : ""}</div></div>` : "";
 
 /** A note's text as markup (Ryan, 2026-12-14). One line with no leading "-" is plain text. Several lines,
  *  or any line starting with "-", is a tight bullet list: one item per non-empty line, the "-" dropped. */
@@ -91,8 +130,8 @@ export function noteBodyHtml(body: string): string {
   return `<ul class="nl">${lines.map((l) => `<li>${esc(l.replace(/^[-•]\s*/, ""))}</li>`).join("")}</ul>`;
 }
 
-export const cardHtml = (c: LwCity, cm: CityMoney | undefined, note?: string | null) => `<section class="card ${c.colour}">
-${cardTopHtml(c)}${noteRowHtml(note)}${cardRowsHtml(c)}${cm ? moneyTableHtml(cm) : ""}</section>`;
+export const cardHtml = (c: LwCity, cm: CityMoney | undefined, note?: string | null, withOffers = false, freeDetail?: FreeDetail) => `<section class="card ${c.colour}">
+${cardTopHtml(c)}${noteRowHtml(note, withOffers ? offerLines(cm) : [])}${cardRowsHtml(c)}${cm ? moneyTableHtml(cm, freeDetail) : ""}</section>`;
 
 /** The page CSS. `s` scopes every rule under a wrapper (".lwbc ") for the Clubhouse page; "" is the
  *  standalone file, byte for byte the script's. */
@@ -145,6 +184,8 @@ ${s}.money th{font-size:9px;padding:2px 3px} ${s}.money td{padding:2px 3px} ${s}
 /** The Notes row's look and the notes page's print rules. Since 2026-12-14 (Ryan) a note reads like the
  *  Watch and Cancels rows: regular weight, same size, normal text colour; lines become a tight bullet list. */
 export const lwNotesCss = (s = "") => `${s}.row.note .v{font-weight:400}
+${s}.row.note .v ul.ol{list-style:none;padding-left:0;margin:0 0 2px} ${s}.money td.fr .fb{font-size:8px;color:#6b7a75;line-height:1.15;white-space:normal;max-width:120px;margin-left:auto}
+${s}.money td.fr[title]{text-decoration:underline dotted #9aa6a1;text-underline-offset:2px;cursor:help}
 ${s}.row.note .v ul.nl{list-style:disc;padding-left:18px;margin:0} ${s}.row.note .v ul.nl li{margin:0}
 @media print{@page{size:Letter landscape;margin:0.35in}
 body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -167,7 +208,7 @@ export function lwPageHtml(r: Pick<LwReport, "range" | "cities" | "money">, opts
 ${lwCss()}
 </style>${extra ? "\n" + extra.trimEnd() : ""}</head><body><div class="wrap">
 <header><h1>${esc(title)}</h1><p>${r.range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
-${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key])).join("")}
+${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key], !!opts?.notes, opts?.notes ? "line" : undefined)).join("")}
 </div></body></html>
 `;
 }

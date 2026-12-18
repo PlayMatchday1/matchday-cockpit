@@ -4,7 +4,8 @@
  * tiles cost no extra API call. Those embedded rows have NO `user` object — no fake flag, no email —
  * so fakes are identified by user id from mdapi_users (is_fake_player, or an @matchday.com email:
  * excluded whether or not MatchDay flags the account). Membership is the subscription active at
- * kickoff (mdapi_subscriptions), the rule mdapiMatchesRead.hasMembershipAtMatchTime implements.
+ * kickoff (mdapi_subscriptions), the rule mdapiMatchesRead.hasMembershipAtMatchTime implements, ending when
+ * the paid period ends (membershipEnd.ts).
  *
  * A SPOT IS a roster row that rosterRowCounts() keeps (not cancelled, not refunded, not WAITING —
  * the population _count.players counts) on a match that was not cancelled, held by a real account.
@@ -24,6 +25,7 @@
 import { rosterRowCounts } from "./gamedayModel";
 import { isFakePlayerEmail } from "./mdapiFakePlayer";
 import { isPaidMemberSubscription } from "./membershipStats";
+import { membershipEndIso, STRIPE_END_COLUMNS, type StripeEndForEnd } from "./membershipEnd";
 
 export type RosterApiRow = {
   id: number; userId: number; paidStatus?: string | null; userType?: string | null;
@@ -139,17 +141,28 @@ export async function spotLookups(
     const chunk = userIds.slice(i, i + 200);
     const [u, s] = await Promise.all([
       sb.from("mdapi_users").select("id,email,is_fake_player").in("id", chunk),
-      sb.from("mdapi_subscriptions").select("user_id,activation_date,canceled_at,status,price,member_email").in("user_id", chunk),
+      sb.from("mdapi_subscriptions").select("membership_id,user_id,activation_date,canceled_at,status,price,member_email").in("user_id", chunk),
     ]);
     if (u.error) throw new Error(`mdapi_users: ${u.error.message}`);
     if (s.error) throw new Error(`mdapi_subscriptions: ${s.error.message}`);
     for (const r of u.data ?? []) if (r.is_fake_player === true || isFakePlayerEmail(r.email)) fakeUsers.add(Number(r.id));
+    // Stripe's end dates for these memberships (membershipEnd.ts). Unreadable (0287 not applied) reads as
+    // none, so the rule falls back to MatchDay's status, as loadMembershipWindowsByUserId does.
+    const ends = new Map<number, StripeEndForEnd>();
+    const mids = (s.data ?? []).map((r: { membership_id: number }) => Number(r.membership_id));
+    if (mids.length) {
+      const e = await sb.from("mdapi_subscription_stripe_end").select(STRIPE_END_COLUMNS).in("membership_id", mids);
+      if (e.error) console.warn(`gameday spots: Stripe end dates not readable, MatchDay status only (${e.error.message})`);
+      for (const r of e.data ?? []) ends.set(Number(r.membership_id), r);
+    }
     for (const r of s.data ?? []) {
       // Only a paying membership covers a spot — the shared rule, as loadMembershipWindowsByUserId.
       if (!isPaidMemberSubscription(r)) continue;
       const a = Date.parse(String(r.activation_date ?? ""));
       if (!Number.isFinite(a)) continue;
-      const c = r.canceled_at ? Date.parse(String(r.canceled_at)) : null;
+      // Covered until the paid period ends, not until the member pressed cancel (membershipEnd.ts).
+      const end = membershipEndIso(r, ends.get(Number(r.membership_id)));
+      const c = end ? Date.parse(end) : null;
       const l = subs.get(Number(r.user_id)) ?? [];
       l.push({ a, c: c != null && Number.isFinite(c) ? c : null });
       subs.set(Number(r.user_id), l);
@@ -163,7 +176,7 @@ export async function spotLookups(
   }
   return {
     fakeUsers,
-    // Active at kickoff: activated at or before it, and not cancelled at or before it (the
+    // Active at kickoff: activated at or before it, and not ended at or before it (the
     // hasMembershipAtMatchTime rule), compared as instants — startDateUtc is true UTC.
     memberAt: (uid, iso) => {
       const t = Date.parse(iso);

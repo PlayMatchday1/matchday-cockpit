@@ -20,7 +20,7 @@ import { useAuth, isCityManager } from "@/lib/useAuth";
 import { normalizeCity } from "@/lib/cityMap";
 import { shortWho } from "@/lib/notes";
 import {
-  addDaysYmd, cardRowsHtml, noteBodyHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, moneyTableHtml, rangeLabel,
+  addDaysYmd, cardRowsHtml, noteBodyHtml, offerLines, offerLinesHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, moneyTableHtml, rangeLabel,
   type LwCity, type LwNote, type LwReport,
 } from "@/lib/lastWeekByCityView";
 import CancelPatterns from "./CancelPatterns";
@@ -166,7 +166,8 @@ export default function LastWeekByCityView() {
         {!error && !report && <div className="empty">{loading ? "Building the report for this week. The first load of a week takes about 15 seconds." : "No report."}</div>}
         {report && shown.length === 0 && <div className="empty">No city had a match this week.</div>}
         {report && shown.map((c) => (
-          <CityCard key={c.key} c={c} money={moneyBy.get(c.key) ? moneyTableHtml(moneyBy.get(c.key)!) : ""} week={week}
+          <CityCard key={c.key} c={c} money={moneyBy.get(c.key) ? moneyTableHtml(moneyBy.get(c.key)!, "hover") : ""} week={week}
+            offers={offerLines(moneyBy.get(c.key))} offersError={data?.report.offersError ?? null}
             note={notesBy.get(c.key) ?? null} notesAvailable={data?.notesAvailable ?? false} onSaved={(n) => setNote(c.key, n)} />
         ))}
 
@@ -176,13 +177,14 @@ export default function LastWeekByCityView() {
   );
 }
 
-function CityCard({ c, money, week, note, notesAvailable, onSaved }: {
+function CityCard({ c, money, week, note, notesAvailable, onSaved, offers, offersError }: {
   c: LwCity; money: string; week: string; note: LwNote | null; notesAvailable: boolean; onSaved: (n: LwNote | null) => void;
+  offers: { place: string; line: string }[]; offersError: string | null;
 }) {
   return (
     <section className={`card ${c.colour}`} data-city={c.key}>
       <div style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: cardTopHtml(c) }} />
-      <NotesRow city={c.key} week={week} note={note} available={notesAvailable} onSaved={onSaved} />
+      <NotesRow city={c.key} week={week} note={note} available={notesAvailable} onSaved={onSaved} offers={offers} offersError={offersError} />
       <div style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: cardRowsHtml(c) + money }} />
     </section>
   );
@@ -190,7 +192,8 @@ function CityCard({ c, money, week, note, notesAvailable, onSaved }: {
 
 /** Notes: the first row of the card, regular weight. Shows the note as text (lines as bullets); a click
  *  opens the box. Saves on blur; shows who saved it and when. */
-function NotesRow({ city, week, note, available, onSaved }: { city: string; week: string; note: LwNote | null; available: boolean; onSaved: (n: LwNote | null) => void }) {
+function NotesRow({ city, week, note, available, onSaved, offers, offersError }: { city: string; week: string; note: LwNote | null; available: boolean; onSaved: (n: LwNote | null) => void;
+  offers: { place: string; line: string }[]; offersError: string | null }) {
   const [text, setText] = useState(note?.body ?? "");
   const [state, setState] = useState<{ saving: boolean; err: string | null }>({ saving: false, err: null });
   const [editing, setEditing] = useState(false);
@@ -220,6 +223,9 @@ function NotesRow({ city, week, note, available, onSaved }: { city: string; week
     <div className="row note">
       <div className="k">Notes</div>
       <div className="v" style={{ flex: 1, minWidth: 0 }}>
+        {/* The field's offers that week (2026-12-17): drawn from the report, not part of the note, not editable. */}
+        {offers.length > 0 && <div dangerouslySetInnerHTML={{ __html: offerLinesHtml(offers) }} />}
+        {offersError && <div className="who err">Offers could not be read for this report, so none are listed and Free shows no offer names ({offersError}).</div>}
         {!editing && text.trim()
           ? <div className="shown" role="button" tabIndex={available ? 0 : -1} aria-label={`Edit notes for ${city}, week of ${week}`}
               onClick={open} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); open(); } }}

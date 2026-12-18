@@ -1,7 +1,8 @@
 // LAST WEEK BY CITY, THE READ (Ryan, 2026-12-14): /match-ops/slate-review (Slate Review).
 //
 // GET ?week=YYYY-MM-DD (a Monday) -> the week's report (lastWeekByCity.ts, the script's numbers) and the
-// week's Notes (city_week_notes, 0283). Read only; no MatchDay API calls, only our Supabase copies.
+// week's Notes (city_week_notes, 0283). Read only. Our Supabase copies, plus ONE MatchDay read per report
+// build: GET /admin/offers/page, for the Free column's offer names and the Notes' offer lines (2026-12-17).
 //
 // ACCESS: the Match Ops gate, as Slate Review always had. A city manager (a confined account) gets their own
 // city's card only, Money by Field included, and only their city's note. The report is built for all cities
@@ -16,6 +17,8 @@ import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { lwScopeOf, notesTableMissing, NOTES_TABLE } from "@/lib/lastWeekByCityAccess";
 import { buildLastWeekByCity } from "@/lib/lastWeekByCity";
+import { readPage } from "@/lib/offersServer";
+import { toOfferLite, type OfferLite } from "@/lib/slateFree";
 import { dowOfYmd, type LwNote, type LwReport } from "@/lib/lastWeekByCityView";
 
 export const runtime = "nodejs";
@@ -25,9 +28,24 @@ export const maxDuration = 120;
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const tag = (week: string) => `last-week-by-city:${week}`;
 
+/** The Offers campaigns, one GET /admin/offers/page per report build (cached with the report). A failed read
+ *  is not retried; the report says so instead of naming offers. */
+async function readOffers(): Promise<{ offers: OfferLite[] | null; offersError: string | null }> {
+  try {
+    const { campaigns } = await readPage();
+    return { offers: campaigns.map(toOfferLite), offersError: null };
+  } catch (e) {
+    return { offers: null, offersError: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 const cachedReport = (week: string) => unstable_cache(
-  () => buildLastWeekByCity(makeServerClient(), week),
-  ["last-week-by-city-v3", week],
+  async () => {
+    const o = await readOffers();
+    const report = await buildLastWeekByCity(makeServerClient(), week, o);
+    return { ...report, offersError: o.offersError };
+  },
+  ["last-week-by-city-v4", week],
   { revalidate: 3600, tags: [tag(week)] },
 )();
 
