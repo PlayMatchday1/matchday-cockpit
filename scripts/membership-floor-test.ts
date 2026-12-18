@@ -125,6 +125,14 @@ console.log("\nthe SQL mirror of the end (0287) is the same rule, and member spo
   const granted = grant.split(",").map((c) => c.trim());
   is("every column the loader selects is granted", STRIPE_END_COLUMNS.split(",").map((c) => c.trim()).every((c) => granted.includes(c)), true);
   is("the Stripe subscription id is not granted", granted.includes("stripe_subscription_id"), false);
+  // A source assertion because the policy lives behind the database boundary (CLAUDE.md, source-text
+  // rule): the pairing is "the select policy on this table names admins and refuses city managers",
+  // and the negative is that no policy on it is open to every signed-in user.
+  const policies = [...sql.matchAll(/CREATE POLICY \w+\s+ON public\.mdapi_subscription_stripe_end[\s\S]*?;/g)].map((m) => m[0]);
+  is("one select policy on Stripe's dates (positive control)", policies.length, 1);
+  is("it admits admins and refuses city managers, keyed on email",
+    [/u\.is_admin = true/.test(policies[0] ?? ""), /u\.is_city_manager IS NOT TRUE/.test(policies[0] ?? ""), /lower\(auth\.jwt\(\) ->> 'email'\)/.test(policies[0] ?? "")], [true, true, true]);
+  is("no policy on Stripe's dates is open to every signed-in user", policies.some((p) => /USING \(true\)/i.test(p)), false);
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

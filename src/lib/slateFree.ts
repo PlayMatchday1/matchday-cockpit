@@ -8,11 +8,11 @@
  *               match. With campaigns readable and none fitting, the spot is "other".
  *   firstMatch  promo FIRST-MATCH-AUTO, the automatic free first match.
  *   promo       any other promo code that took the spot to $0, by code.
- *   credits     credits paid the whole price.
  *   staff       a FREE spot with no membership behind it: a staff or manager account, or a player staff
  *               added free (MatchDay books both through joinFreeMatch).
  *   other       a $0 spot none of the above explains (a $0 match, or an offer-shaped spot no campaign fits).
- * Paid: cash, partial credits, guests (their host pays), members. Free + Paid = spots, as before.
+ * Paid: cash, credits (whole or part; the Credits column shows them, Ryan 2026-12-17), guests (their host
+ * pays), members. Free + Paid = spots, as before.
  *
  * THE OFFERS come from GET /admin/offers/page (one read per report build). "N used this week" is counted
  * here from our rows, the one split the backend does not give (facts doc, 2026-11-25). */
@@ -20,7 +20,7 @@
 import type { FreeKind } from "./lastWeekByCityView";
 export type { FreeKind };
 export const FREE_KIND_LABEL: Record<FreeKind, string> = {
-  offer: "Offer", firstMatch: "First match", promo: "Promo", credits: "Credits", staff: "Staff", other: "Other",
+  offer: "Offer", firstMatch: "First match", promo: "Promo", staff: "Staff", other: "Other",
 };
 export const FIRST_MATCH_CODE = "FIRST-MATCH-AUTO";
 
@@ -87,7 +87,7 @@ export type SpotVerdict = { free: false } | { free: true; kind: FreeKind; label:
 export function classifySpot(r: SpotRow, m: SpotMatch, offers: OfferLite[] | null): SpotVerdict {
   if (r.userType !== "PLAYER") return { free: false };               // guests (paid by the host) and additional spots
   if (r.paidStatus === "FREE") return r.isMember ? { free: false } : { free: true, kind: "staff", label: FREE_KIND_LABEL.staff };
-  if (r.creditAmount > 0) return r.creditAmount >= r.amount ? { free: true, kind: "credits", label: FREE_KIND_LABEL.credits } : { free: false };
+  if (r.creditAmount > 0) return { free: false };                     // credits are paid (the Credits column), not Free
   const own = r.amount - r.guestsTimesPrice;
   if (own > 0) return { free: false };
   if (r.promoCode) return r.promoCode === FIRST_MATCH_CODE

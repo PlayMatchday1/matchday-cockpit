@@ -143,7 +143,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
   // Rosters, then the fake accounts among their users.
   const roster: Row[] = [];
   for (const part of chunks(ids)) roster.push(...await all("mdapi_match_players", () => sb.from("mdapi_match_players")
-    .select("api_id, match_api_id, user_id, user_email, user_is_fake_player, paid_status, user_type, is_first_match, amount, credit_amount, payment_intent_id, promocode_id, is_cancelled, canceled_at, refunded, deleted_at, synced_at")
+    .select("api_id, match_api_id, user_id, user_email, user_is_fake_player, paid_status, user_type, is_first_match, amount, credit_amount, payment_intent_id, promocode_id, is_cancelled, canceled_at, refunded, deleted_at, synced_at, created_at")
     .in("match_api_id", part) as never, "api_id"));
   const userIds = [...new Set(roster.map((r) => Number(r.user_id)).filter(Number.isFinite))];
   const fakeUsers = new Set<number>();
@@ -331,11 +331,12 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
    *              dashboard's payout (buildPartnerPayoutsByVenueMonth) run on this week's rows only.
    *   Free/Paid  (Ryan, 2026-12-09; split 2026-12-17) every kept, real spot is one or the other, so
    *              Free + Paid = spots. Free is a player's own spot that took no cash, split by why
-   *              (slateFree.classifySpot): Offer (by name), First match, Promo (by code), Credits (the
-   *              whole price), Staff (a FREE spot with no membership behind it), Other. Own amount =
+   *              (slateFree.classifySpot): Offer (by name), First match, Promo (by code), Staff (a FREE spot with no membership behind it), Other. Own amount =
    *              amount minus GUEST rows x price: a GUEST row carries $0 and its price sits on the host's
-   *              row; an ADDITIONAL_SPOT row carries its own price and payment.
-   *              Paid: cash drop-ins, partial credits, guests (GUEST and ADDITIONAL_SPOT) paid by their
+   *              row when bought in the same checkout (guestsWith, within 60 s); a guest added later is
+   *              bought on its own ADDITIONAL_SPOT row; an ADDITIONAL_SPOT row carries its own price and payment.
+   *              Paid: cash drop-ins, credits (whole or part, Ryan 2026-12-17: the Credits column
+   *              shows them, so they are not Free too), guests (GUEST and ADDITIONAL_SPOT) paid by their
    *              host, and MEMBERS ON ANY PLAN ($0 staff and $1 a month plans included, Ryan 2026-12-17),
    *              their window ending when the paid period ends (membershipEnd.ts).
    *   Offers     each field's offers live that week (or used there), one Notes line each, with the week's
@@ -512,11 +513,23 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
     for (const p of data ?? []) promoCode.set(Number(p.api_id), String(p.code));
   }
   let freeUnclassified = 0;
-  const guestRows = new Map<string, number>();
+  const otherSpots: string[] = [];      // "Other" spots, by match and user id, for the log: each one is a question
+  /* A GUEST row's price sits on the row of the checkout that bought it. Bought with the host's own spot,
+   * that is the host's PLAYER row (created in the same second). Added later, it is an ADDITIONAL_SPOT
+   * row that carries its own price, and the host's own row owes nothing for it (Ryan, 2026-12-17: 21798,
+   * user 18714 paid $10.80 for his spot, added a guest the next day for $24, and read as a free spot).
+   * Nov 16 to Dec 20: 305 of 310 guests within 5 s of the host's PLAYER row, 5 within 5 s of an
+   * ADDITIONAL_SPOT row and over 60 s from the PLAYER row, none between. Paired here within 60 s. */
+  const GUEST_SAME_CHECKOUT_MS = 60_000;
+  const guestTimes = new Map<string, number[]>();
   for (const r of roster) {
     if (r.user_type !== "GUEST" || !weekMadeIds.has(Number(r.match_api_id)) || !kept(r) || !isReal(r)) continue;
-    const k = `${r.match_api_id}|${r.user_id}`; guestRows.set(k, (guestRows.get(k) ?? 0) + 1);
+    const k = `${r.match_api_id}|${r.user_id}`; guestTimes.set(k, [...(guestTimes.get(k) ?? []), Date.parse(String(r.created_at))]);
   }
+  const guestsWith = (r: Record<string, unknown>) => {
+    const at = Date.parse(String(r.created_at));
+    return (guestTimes.get(`${r.match_api_id}|${r.user_id}`) ?? []).filter((t) => Number.isFinite(at) && Math.abs(t - at) <= GUEST_SAME_CHECKOUT_MS).length;
+  };
   const listPrice = new Map(matchRows.map((r) => [Number(r.api_id), Number(r.registration_price ?? 0) || 0]));
   for (const r of roster) {
     const mid = Number(r.match_api_id);
@@ -529,13 +542,14 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
       amount: Number(r.amount ?? 0) || 0, creditAmount: Number(r.credit_amount ?? 0) || 0,
       promoCode: r.promocode_id == null ? null : promoCode.get(Number(r.promocode_id)) ?? `#${r.promocode_id}`,
       isMember: hasMembershipAtMatchTime(Number(r.user_id), m.startUtc, anyPlanWindows) || payTypeOf.get(`${mid}|${r.user_id}|FREE`) === "MEMBER",
-      guestsTimesPrice: (guestRows.get(`${mid}|${r.user_id}`) ?? 0) * (listPrice.get(mid) ?? 0),
+      guestsTimesPrice: guestsWith(r) * (listPrice.get(mid) ?? 0),
     }, { id: mid, fieldId: m.fieldId, local: `${m.day} ${m.time}`, listPrice: listPrice.get(mid) ?? 0, freeForMembers: rawById.get(mid)?.is_free_member === true }, offers);
     if (!verdict.free) s.paid += 1;
     else {
       s.free += 1;
       const f = s.freeBy.get(verdict.label) ?? s.freeBy.set(verdict.label, { kind: verdict.kind, label: verdict.label, n: 0 }).get(verdict.label)!;
       f.n += 1;
+      if (verdict.kind === "other") otherSpots.push(`match ${mid} user ${r.user_id} row ${r.api_id} ${r.paid_status} amount ${r.amount ?? 0} credit ${r.credit_amount ?? 0} promo ${r.promocode_id ?? "none"}: ${verdict.label}`);
       if (verdict.offerId != null) s.offerUses.set(verdict.offerId, (s.offerUses.get(verdict.offerId) ?? 0) + 1);
     }
     if (r.is_first_match === true) s.fresh += 1;
@@ -698,6 +712,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
   }
   log.push(`\nMONEY BY FIELD. Revenue joins ${piMatch.size} payment intents to ${txns.size} fin_txn rows (${[...typesSeen].map(([k, n]) => `${k} ${n}`).join(", ")}); ${usd(chargedInWeek / 100)} of it was charged inside the week.`);
   log.push(`Cancel one-offs table ${overridesAvailable ? "read" : "NOT PRESENT (0280 not applied)"}; FREE rows with no Finance payment type: ${freeUnclassified}.`);
+  log.push(`Free spots nothing explains ("Other"): ${otherSpots.length}.`); for (const x of otherSpots) log.push(`  ${x}`);
   log.push(offers ? `Offers: ${offers.length} campaigns read.` : `Offers NOT READ (${opts?.offersError ?? "this caller did not read them"}): no offer names, no offer lines.`);
   for (const [vid, t] of partnerTerms) log.push(`Partner ${fvById.get(vid)?.raw_venue_name}: ${t.label}. Cost: ${t.math}.`);
   log.push(`Launch date from the first played match (no fin_venues.launch_date): ${launchFallbacks.join(", ") || "none"}`);

@@ -17,10 +17,10 @@ export type FieldMoney = { place: string; rateLabel: string; launched: string | 
   /** The field's offers that week, one Notes line each ("Offer: Starting 11 December, 30 players, 4 used this week"). */
   offers?: string[] };
 /** Why a Free spot cost nothing (slateFree.ts decides). */
-export type FreeKind = "offer" | "firstMatch" | "promo" | "credits" | "staff" | "other";
+export type FreeKind = "offer" | "firstMatch" | "promo" | "staff" | "other";
 /** One reason a Free spot cost nothing, and how many. label carries the offer name or promo code. */
 export type FreeCount = { kind: FreeKind; label: string; n: number };
-const KIND_ORDER: FreeKind[] = ["offer", "firstMatch", "promo", "credits", "staff", "other"];
+const KIND_ORDER: FreeKind[] = ["offer", "firstMatch", "promo", "staff", "other"];
 /** Biggest first, then by kind, then by label: a stable order for the hover and the PDF line. */
 export const sortFreeBy = (xs: FreeCount[]): FreeCount[] =>
   [...xs].sort((a, b) => b.n - a.n || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.label.localeCompare(b.label));

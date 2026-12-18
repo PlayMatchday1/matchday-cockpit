@@ -45,7 +45,7 @@ const cachedReport = (week: string) => unstable_cache(
     const report = await buildLastWeekByCity(makeServerClient(), week, o);
     return { ...report, offersError: o.offersError };
   },
-  ["last-week-by-city-v4", week],
+  ["last-week-by-city-v5", week],
   { revalidate: 3600, tags: [tag(week)] },
 )();
 

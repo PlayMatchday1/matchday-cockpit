@@ -36,15 +36,25 @@ $$;
 GRANT EXECUTE ON FUNCTION public.membership_window_end(text, timestamptz, text, timestamptz, timestamptz, boolean, timestamptz)
   TO authenticated, service_role;
 
--- ── 2. STRIPE'S DATES, READABLE BY SIGNED-IN STAFF ─────────────────────────────────────────────
+-- ── 2. STRIPE'S DATES, READABLE BY ADMINS ONLY ─────────────────────────────────────────────────
 -- Column grant: the columns membershipEnd.STRIPE_END_COLUMNS selects, plus user_id. Not
--- stripe_subscription_id, not lookup_error.
+-- stripe_subscription_id, not lookup_error. The table has no Stripe customer id.
+-- ROWS (Ryan, 2026-12-17): admins only, keyed on the signed-in email, the same pattern as 0277.
+-- City managers are refused (they are never admins under 0256's constraint; the second test says
+-- so again here). The E2E service account is not an admin, so it is refused too. Everyone else
+-- reading a membership window in the browser (a non-admin on a page using useMatchData) gets no
+-- rows, and the loader falls back to MatchDay's status for the end, with a console warning.
+-- The service role bypasses RLS; the server routes (Slate Review, partner pages) read through it.
 GRANT SELECT (membership_id, user_id, match_method, stripe_status, stripe_ended_at, stripe_cancel_at,
               stripe_cancel_at_period_end, stripe_current_period_end)
   ON public.mdapi_subscription_stripe_end TO authenticated;
 DROP POLICY IF EXISTS mdapi_subscription_stripe_end_auth_select ON public.mdapi_subscription_stripe_end;
 CREATE POLICY mdapi_subscription_stripe_end_auth_select
-  ON public.mdapi_subscription_stripe_end FOR SELECT TO authenticated USING (true);
+  ON public.mdapi_subscription_stripe_end FOR SELECT TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.app_users u
+    WHERE lower(u.email) = lower(auth.jwt() ->> 'email')
+      AND u.is_admin = true
+      AND u.is_city_manager IS NOT TRUE));
 
 -- ── 3. MEMBER SPOTS PER VENUE PER MONTH: 0223 with the window ending at the paid period's end ───
 CREATE OR REPLACE FUNCTION public.fin_member_spots_by_venue_month(p_from date, p_to date)
