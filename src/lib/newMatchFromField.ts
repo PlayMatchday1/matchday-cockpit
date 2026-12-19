@@ -41,6 +41,7 @@
  * built here. */
 
 import { EDITABLE_KEYS } from "./matchEditModel";
+import { FIELD_NUMBER_KEY, NOT_TOURNAMENT_KEY, cleanFieldNumber, hasFieldNumber, hasNotTournament, notTournamentShown } from "./match193Fields";
 
 /* THE AUTO-CANCEL DEFAULT IS 60 MINUTES BEFORE KICKOFF (1.93, Ryan 2026-12-13). The player sees the
  * minimum as "by 6:00 PM" for a 7:00 PM match (backend-193 docs/1.93-plan.md §19.1; the backend's own
@@ -125,5 +126,13 @@ export function newMatchBody(state: Data, startAt: string, endAt: string): Data 
   out.startDate = `${startAt}:00.000Z`;
   out.endDate = `${endAt}:00.000Z`;
   out.teamNumbers = NEW_MATCH_TEAMS;
+  /* 1.93, only where the template carried them (the API has them; template route). A new match has
+   * 2 teams, so Not a tournament is shown, and sent, only with auto bump on; off is the default and
+   * is not sent. A field number is sent when one was typed. */
+  if (hasNotTournament(state) && state[NOT_TOURNAMENT_KEY] === true && notTournamentShown(NEW_MATCH_TEAMS, state.isAutoBump)) out[NOT_TOURNAMENT_KEY] = true;
+  if (hasFieldNumber(state)) {
+    const c = cleanFieldNumber(state[FIELD_NUMBER_KEY]);
+    if (c.ok && c.value) out[FIELD_NUMBER_KEY] = c.value;
+  }
   return out;
 }

@@ -10189,3 +10189,23 @@ is on the production API; every 1.93 key below is ABSENT there today.
 - **Auto-cancel:** the per-match `auto_canceled_minutes` is whatever the creator sends (database
   default 0), so the 60-minute default is the Clubhouse's (`newMatchFromField.ts`). Mirror: 298 of
   302 upcoming matches carry 75, 4 carry 0.
+
+### 1.93 additions read on 2026-12-19 (local 3093, backend-193 `feature/1.93-waitlists` at 3bbdf10a)
+
+- **Keep today's payments, per city:** `cities.use_holds` (default true). `GET /admin/cities` carries
+  `useHolds` beside `holdRulesEnabled` (3093: Austin `{holdRulesEnabled: true, useHolds: true}`).
+  Written by `PUT /admin/cities/:id { useHolds }`, admins only (`docs/1.93-fail-credit.md`). Copied to
+  each match at create and at the stamp, so a flip moves no existing match by itself.
+- **The stamp answer** (`POST /admin/cities/1/hold-rules/stamp?dryRun=true` on 3093, 201):
+  `{cityId, dryRun, stamped[], keptOnTodaysRules[], fakeBookingsRemoved, useHolds, modeChanged[]}`,
+  each match `{id, name, startDateUtc}` (TRUE UTC; `hold-rules.service.ts` StampResult). Austin had
+  nothing to move. Refused 403 `HOLD_RULES_CITY_IS_OFF` while the city's 1.93 switch is off.
+  The real run (`dryRun=false`) has NOT been run from the Clubhouse.
+- **Not a tournament and field number on a match:** `GET /admin/matches/:id` and the admin match list
+  carry `notTournament` (boolean), `isTournament` (boolean, worked out on read) and `fieldNumber`
+  (string, or null when none; the key is present either way). 3093 match 109:
+  `{notTournament: false, isTournament: true, fieldNumber: "11"}`. Written on `PUT /admin/matches/:id`
+  and `POST /admin/matches` (`create-match.dto.ts:125`, `:141`: fieldNumber trimmed, max 20, "" or
+  null clears). Neither has been written from the Clubhouse yet.
+- **Category TOURNAMENT is retired on 1.93:** a create or edit that sends it is saved as OPEN, and a
+  stored one is sent as OPEN (`docs/1.93-tournament-flag.md`). The enum value stays.

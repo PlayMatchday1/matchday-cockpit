@@ -4,6 +4,10 @@
  * ACADEMY, CO_ED, FEMINE, TOURNAMENT (backend-193 apps/api/prisma/schema.prisma; FEMINE is the
  * API's spelling).
  *
+ * TOURNAMENT IS NO LONGER OFFERED by either picker (Ryan, 2026-12-19). On 1.93 a match is a
+ * tournament by its setup, and the backend saves a sent TOURNAMENT as OPEN and sends a stored one as
+ * OPEN (backend-193 docs/1.93-tournament-flag.md). The value stays in the enum, so nothing breaks.
+ *
  * SOCIAL AND BEGINNER ARE NOT IN THE BACKEND YET. backend-193 docs/1.93-plan.md §19.12 and §19.14
  * (2026-12-13): "SOCIAL and BEGINNER: on hold" — Ryan is deciding whether Beginner is Academy
  * renamed and how member-free applies. Until two `ALTER TYPE "MatchCategory" ADD VALUE` statements

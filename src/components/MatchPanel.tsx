@@ -38,6 +38,8 @@ import MatchCoverField from "@/components/covers/MatchCoverField";
 import { DRAWER_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
 import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
+import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
+  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown } from "@/lib/match193Fields";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
   parseWall, buildWall, movePair, moveEnd, durationLabel, whenError, wallInputsReady,
@@ -72,11 +74,13 @@ const MARKS = [36, 24, 12, 6, 3] as const;
 // 6 to 12 a side, the one list every team size control draws from (rosterEditModel.teamSizes).
 const SIZES = TEAM_SIZES;
 
-/* THE SAME SEVEN THE FULL EDITOR OFFERS, in the same order and with the same labels. FEMINE is the
+/* THE SAME SIX THE FULL EDITOR OFFERS, in the same order and with the same labels. FEMINE is the
  * API's spelling, not a typo here — the stored value must match what the platform stores. */
 const CATEGORIES: [string, string][] = [
   ["OPEN", "Open"], ["PREMIER", "Premier"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"],
-  ["CO_ED", "Co-ed"], ["FEMINE", "Women\u2019s"], ["TOURNAMENT", "Tournament"],
+  ["CO_ED", "Co-ed"], ["FEMINE", "Women\u2019s"],
+  // NOT TOURNAMENT (Ryan, 2026-12-19; src/lib/matchCategories.ts). A match still stored as it keeps its
+  // own option below until changed.
   // SOCIAL and BEGINNER, once the backend has them (src/lib/matchCategories.ts)
   ...newCategoryOptions(),
 ];
@@ -96,6 +100,9 @@ const STAGED_KEYS = [
    * such field; the seed then holds null against an undefined original, normValue makes those the
    * same absence, and the control is not rendered — so it can never enter the diff or the body. */
   "firstMatchFreeEnabled",
+  /* 1.93, ABSENT ON PRODUCTION, the same way (match193Fields.ts): Not a tournament and the field number.
+   * Seeded null when the API has none, equal to the absent original, and their controls not rendered. */
+  "notTournament", "fieldNumber",
   "maxPlayerCount",
   "fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h",
   "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", "maxTeamSize2Team", "maxTeamSize4Team",
@@ -106,6 +113,7 @@ const STAGED_KEYS = [
 const LABELS: Record<string, string> = {
   name: "Match name", type: "Type", category: "Category", managerId: "Manager", secondManagerId: "Second manager", fieldId: "Field",
   registrationPrice: "Price", additionalSpotPrice: "Spot price", guestCount: "Guest count", isFreeMember: "Free to member", firstMatchFreeEnabled: "Free first match",
+  notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL,
   maxPlayerCount: "Max players", fakeSpotLeft36h: "Shown-left 36 H", fakeSpotLeft24h: "Shown-left 24 H",
   fakeSpotLeft12h: "Shown-left 12 H", fakeSpotLeft6h: "Shown-left 6 H", fakeSpotLeft3h: "Shown-left 3 H",
   autoCanceled: "Auto-cancel", autoCanceledMinutes: "Auto-cancel minutes", minPlayerCount: "Min players",
@@ -883,7 +891,13 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
 
   const setField = (k: string, v: unknown) => setCur((c) => ({ ...c, [k]: v }));
 
-  const changed = useMemo(() => (orig ? diffKeys(STAGED_KEYS, orig, cur) : []), [orig, cur]);
+  /* Not a tournament counts only while it is shown (4 teams staged or stored, or auto bump on), so a
+   * switch the operator can no longer see is never sent. */
+  const changed = useMemo(() => {
+    if (!orig) return [];
+    const teams = norm.teamCount ?? (Array.isArray(orig.teams) ? orig.teams.length : 0);
+    return diffKeys(STAGED_KEYS, orig, cur).filter((k) => k !== NOT_TOURNAMENT_KEY || notTournamentShown(teams, cur.isAutoBump));
+  }, [orig, cur, norm.teamCount]);
   // EVERYTHING UNSAVED, in one number: staged match fields AND pending roster edits. Batching is
   // what created the risk — while roster actions fired on click there was nothing to lose, so the
   // host's close/step guard only had to know about match fields. Now a close or a ‹ / › with a
@@ -1365,7 +1379,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
         <fieldset className="mp-fs" disabled={!mayWrite} data-testid="mp-fieldset">
         <div className="mp-body">
           {/* MATCH */}
-          <Section title="MATCH" dirty={secDirty(["name", "type", "category", "managerId", "secondManagerId", "fieldId"])}>
+          <Section title="MATCH" dirty={secDirty(["name", "type", "category", "managerId", "secondManagerId", "fieldId", FIELD_NUMBER_KEY])}>
             <label className="mp-f"><span className="mp-lb">MATCH NAME</span>
               <input data-testid="mp-name" value={String(cur.name ?? "")} className={isDirty("name") ? "mp-chg" : ""} onChange={(e) => setField("name", e.target.value)} /></label>
             {/* CATEGORY. Staged like every other field here — it enters the diff, shows the dirty
@@ -1404,6 +1418,13 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                 ) : (
                   <span className="mp-ro" data-testid="mp-type-readonly">{String(orig.type)}: read-only (not Regular or Special event)</span>
                 )}</label>
+              {/* 1.93 FIELD NUMBER, only when the API has it (match193Fields.ts). Empty clears it. */}
+              {hasFieldNumber(orig) && (
+                <label className="mp-f"><span className="mp-lb">FIELD NUMBER <em>e.g. 11 or 3A</em></span>
+                  <input data-testid="mp-field-number" value={String(cur[FIELD_NUMBER_KEY] ?? "")} maxLength={FIELD_NUMBER_MAX}
+                    placeholder="none" title={FIELD_NUMBER_HINT}
+                    className={isDirty(FIELD_NUMBER_KEY) ? "mp-chg" : ""} onChange={(e) => setField(FIELD_NUMBER_KEY, e.target.value)} /></label>
+              )}
             </div>
             {/* COVER PHOTO (feature/field-covers): its own commit, outside this panel's staged diff. Keyed on the
                 SAVED field, so a landed field change (which puts the match back on Default) reloads it. Renders
@@ -1559,7 +1580,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
           <Section title="SPOTS · SHOWN · AUTOMATION" dirty={secDirty([
             "maxPlayerCount", "maxTeamSize2Team", "maxTeamSize4Team",
             ...MARKS.map((h) => `fakeSpotLeft${h}h`),
-            "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump",
+            "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", NOT_TOURNAMENT_KEY,
           ])}>
             {/* NOBODY DECIDES "36". They decide how many teams and how many a side; the capacity
                 falls out. So the two controls are TEAMS and SPOTS PER TEAM, and the total is derived
@@ -1715,6 +1736,11 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
 
             <Toggle id="mp-bump" on={!!cur.isAutoBump} dirty={isDirty("isAutoBump")} onToggle={(v) => setField("isAutoBump", v)}
               title="Auto bump to tournament" sub="Grow the match to a tournament if it fills" />
+            {/* 1.93 NOT A TOURNAMENT: on a 4-team or auto-bump match, where the API has it (match193Fields.ts). */}
+            {hasNotTournament(orig) && notTournamentShown(teamCount, cur.isAutoBump) && (
+              <Toggle id="mp-not-tournament" on={cur[NOT_TOURNAMENT_KEY] === true} dirty={isDirty(NOT_TOURNAMENT_KEY)}
+                onToggle={(v) => setField(NOT_TOURNAMENT_KEY, v)} title={NOT_TOURNAMENT_LABEL} sub={NOT_TOURNAMENT_HINT} />
+            )}
             <div className="mp-grid">
               <label className="mp-f"><span className="mp-lb">MAX SPOTS, 2 TEAMS <em>total</em></span>
                 {/* 0 IS "NOT AVAILABLE AS THIS FORMAT", and it needs an option or the select cannot
@@ -2761,7 +2787,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
 function shownVal(k: string, v: unknown, managers: Manager[]): string {
   if (MONEY_KEYS.has(k)) return v == null || v === "" ? "—" : "$" + centsToDollars(v);
   if (k === "managerId" || k === "secondManagerId") return v == null || v === "" ? "none" : (managers.find((m) => m.id === Number(v))?.name ?? `id ${v}`);
-  if (TOGGLE_KEYS.has(k) || k === FIRST_MATCH_FREE_KEY) return v ? "on" : "off";
+  if (TOGGLE_KEYS.has(k) || k === FIRST_MATCH_FREE_KEY || k === NOT_TOURNAMENT_KEY) return v ? "on" : "off";
   if (k === "maxTeamSize2Team") return `${Number(v) / 2} v ${Number(v) / 2} (${v})`;
   if (k === "maxTeamSize4Team") return `${Number(v) / 4} each (${v})`;
   if (k === "type") return EXPOSED_TYPES[String(v)] ?? String(v);

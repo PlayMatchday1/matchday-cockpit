@@ -14,6 +14,7 @@ import { fieldCityInScope } from "@/lib/fieldScope";
 import { CONFINED_CITY_ERROR } from "@/lib/cityConfinement";
 import { newMatchTemplate } from "@/lib/newMatchFromField";
 import { rosterOptions } from "@/lib/managerAssign";
+import { FIELD_NUMBER_KEY, NOT_TOURNAMENT_KEY, hasFieldNumber, hasNotTournament } from "@/lib/match193Fields";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,6 +61,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
     const match = newMatchTemplate({
       id: fieldId, title: (field.title ?? "").trim() || `Field ${fieldId}`, cityName: field.city?.name ?? null,
     });
+    /* 1.93's Not a tournament and field number, offered on a new match only when this API has them
+     * (match193Fields.ts): one match row is read to see. Absent keys mean no control and nothing sent. */
+    const probe = await apiGet<{ data?: Record<string, unknown>[] }>(env, "/admin/matches", { page: 1, limit: 1 }).catch(() => null);
+    const row = probe ? ((Array.isArray(probe) ? probe : (probe.data ?? [])) as Record<string, unknown>[])[0] ?? null : null;
+    if (hasNotTournament(row)) match[NOT_TOURNAMENT_KEY] = false;
+    if (hasFieldNumber(row)) match[FIELD_NUMBER_KEY] = null;
     return Response.json({ match, fields: fieldList, players: [], managers, managersAllCities },
       { headers: { "Cache-Control": "no-store" } });
   } catch (e) {

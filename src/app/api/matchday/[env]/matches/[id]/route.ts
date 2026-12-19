@@ -13,6 +13,7 @@ import { fieldCityInScope } from "@/lib/fieldScope";
 import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth"; // GET is a Match Ops READ (Part D round 2); PUT stays admin + EDIT MATCHES
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuardError, StageConfigError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
+import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
 import { trimNameIn } from "@/lib/matchName";
 import { realOccupancyFromRoster, rosterRowCounts, type RosterRow } from "@/lib/gamedayModel";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
@@ -32,7 +33,7 @@ export const maxDuration = 120; // was 30: see fixed-ladder/[id]/route.ts — a 
 const EDITABLE = new Set<string>(EDITABLE_KEYS);
 const DATE_PAIR = new Set<string>(["startDate", "endDate"]);
 const WRITE_ONLY = new Set<string>(["teamNumbers"]); // accepted on write, absent from GET
-const WRITABLE = new Set<string>([...EDITABLE, ...DATE_PAIR, ...WRITE_ONLY, FIRST_MATCH_FREE_KEY]);
+const WRITABLE = new Set<string>([...EDITABLE, ...DATE_PAIR, ...WRITE_ONLY, FIRST_MATCH_FREE_KEY, ...MATCH_193_KEYS]);
 const READONLY = ["id", "startDate", "endDate", "isCancelled", "teams"];
 
 // "local" only while local mode is on (src/lib/localMode.ts pathEnv); staging/production unchanged.
@@ -61,6 +62,9 @@ function pickMatch(m: Record<string, unknown>) {
    * backend" rather than showing an empty holds list that reads as "nobody is holding a spot".
    * Read-only: none is in EDITABLE, so the PUT refuses them. (src/lib/release193.ts) */
   for (const k of RELEASE_193_KEYS) if (k in m) out[k] = m[k];
+  /* The two 1.93 settings staff edit, Not a tournament and the field number, by the same rule:
+   * present only when this API sends them (match193Fields.ts). isTournament is read-only. */
+  for (const k of [...MATCH_193_KEYS, "isTournament"]) if (k in m) out[k] = m[k];
   // The match's own zone, for the hold times (true UTC instants). Null for a city not in the table.
   out.cityTz = timezoneFor(normalizeCityName(String(city.name ?? ""))) ?? null;
   return out;
@@ -245,6 +249,11 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
     // cached so a name lookup does not add a fourth. Logging is best-effort and never
     // throws over the write.
     let cached = await apiGet<Record<string, unknown>>(env, `/admin/matches/${id}`); // before + name
+    // 1.93's Not a tournament and field number: checked, trimmed, and refused on an API without them.
+    {
+      const bad = check193Writes(changes, cached);
+      if (bad) return Response.json({ error: bad.error, field: bad.field }, { status: bad.status });
+    }
     // A backend without the column would 400 the whole save (forbidNonWhitelisted). Refuse it
     // here, naming the field, before anything is written.
     if (keys.includes(FIRST_MATCH_FREE_KEY) && !hasFirstMatchFree(cached)) {

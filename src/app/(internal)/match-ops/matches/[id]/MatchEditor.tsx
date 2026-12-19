@@ -19,6 +19,8 @@ import CreditTextBox from "@/components/CreditTextBox";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
+  NOT_TOURNAMENT_LABEL, notTournamentShown, present193 } from "@/lib/match193Fields";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, MONEY_KEYS as MONEY, TOGGLE_KEYS as TOGGLE, NULLABLE_NUM, fieldChanged, diffKeys, hasFirstMatchFree, pick } from "@/lib/matchEditModel";
 /* THE SAME MODEL MATCH PANEL USES. Two surfaces can open the same match and both write managerId;
  * giving each its own picker rule and its own confirmation wording is the two-paths-one-question
@@ -184,7 +186,10 @@ type Spec = {
 
 const LADDER = ["fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h"];
 // SOCIAL and BEGINNER join this list only once the backend has them (src/lib/matchCategories.ts).
-const CATS: [string, string][] = [["OPEN", "Open — Open to all"], ["PREMIER", "Premier — four stars and up"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"], ["CO_ED", "Co-ed"], ["FEMINE", "Women’s"], ["TOURNAMENT", "Tournament"], ...newCategoryOptions()];
+// TOURNAMENT IS NOT OFFERED (Ryan, 2026-12-19): on 1.93 a match is a tournament by its setup (4 teams, or
+// auto bump with its list open), and the backend saves a sent TOURNAMENT as OPEN. A match still stored as
+// TOURNAMENT keeps its label in the select (renderField's current-value option) until it is changed.
+const CATS: [string, string][] = [["OPEN", "Open — Open to all"], ["PREMIER", "Premier — four stars and up"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"], ["CO_ED", "Co-ed"], ["FEMINE", "Women’s"], ...newCategoryOptions()];
 const TYPES: [string, string][] = [["REGULAR", "Regular"], ["EVENT", "Special event"], ["BRACKET", "Bracket"], ["GROUP", "Group"]];
 
 function specs(fields: FieldRow[], managers: { id: number; name: string; offCity?: boolean }[] = [],
@@ -200,6 +205,8 @@ function specs(fields: FieldRow[], managers: { id: number; name: string; offCity
   return [
     { key: "name", group: "match", kind: "text", label: "Name", wide: true },
     { key: "fieldId", group: "match", kind: "select", label: "Field", opts: fieldOpts },
+    // 1.93, only when the API sends it (match193Fields.ts): absent, there is no box and nothing is sent.
+    { key: FIELD_NUMBER_KEY, group: "match", kind: "text", label: FIELD_NUMBER_LABEL, hint: FIELD_NUMBER_HINT, cond: (s) => FIELD_NUMBER_KEY in s },
     { key: "category", group: "match", kind: "select", label: "Category", opts: CATS },
     { key: "type", group: "match", kind: "select", label: "Type", opts: TYPES },
     // A NAMED DROPDOWN, as the drawer had — not a raw id box. A currently-selected id that is NOT
@@ -218,6 +225,8 @@ function specs(fields: FieldRow[], managers: { id: number; name: string; offCity
     { key: "minPlayerCount", group: "auto", kind: "number", label: "Min players", hint: "Below this, it cancels" },
     { key: "isFreeMember", group: "auto", kind: "toggle", label: "Free to member", hint: "Members join special events at no charge" },
     { key: "isAutoBump", group: "auto", kind: "toggle", label: "Auto bump to tourney", hint: "Grow the match to a tournament if it fills" },
+    // 1.93, rendered below Auto bump only on a 4-team or auto-bump match that the API has it for.
+    { key: NOT_TOURNAMENT_KEY, group: "auto", kind: "toggle", label: NOT_TOURNAMENT_LABEL, hint: NOT_TOURNAMENT_HINT },
     // These are TOTAL SPOTS for each format, not team sizes, and not three ways of
     // stating one number: maxPlayerCount is what the match holds NOW; the two
     // maxTeamSize fields are what it would hold if it became a 2- or 4-team match
@@ -358,6 +367,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
   const ingest = useCallback((m: Data) => {
     const ed: Data = {};
     for (const k of EDITABLE_KEYS) ed[k] = m[k] ?? (TOGGLE.has(k) ? false : null);
+    // 1.93's Not a tournament and field number: only when the API sent them (present or absent, never seeded)
+    for (const k of present193(m)) ed[k] = m[k];
     setLoaded(ed); setState(JSON.parse(JSON.stringify(ed)));
     setMeta({ id: m.id, startDate: m.startDate, endDate: m.endDate, isCancelled: m.isCancelled, teams: m.teams, fieldTitle: m.fieldTitle, cityName: m.cityName, occupancy: m.occupancy, maxPlayerCount: m.maxPlayerCount,
       // The free first match switch, read-only here; a Copy match carries it (matchEditModel.ts firstMatchFreeOnCreate).
@@ -442,6 +453,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
               const v = src[k];
               next[k] = v ?? (TOGGLE.has(k) ? false : null);
             }
+            for (const k of present193(src)) if (k in next) next[k] = src[k];
             return next;
           });
           /* THE FREE FIRST MATCH SWITCH travelled with the create (step one); a copy that did not keep it is said. */
@@ -525,12 +537,16 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
 
   const changedKeys = useMemo(() => {
     if (!state || !loaded) return [];
-    const keys = diffKeys(EDITABLE_KEYS, loaded, state);
+    /* Plus the 1.93 keys this match carries. Not a tournament counts only while it is shown (4 teams,
+     * or auto bump on), so the diff never sends a switch the operator can no longer see. */
+    const stagedTeams = state.teamNumbers == null ? (Array.isArray(meta?.teams) ? (meta!.teams as unknown[]).length : 0) : Number(state.teamNumbers);
+    const extra = present193(loaded).filter((k) => k !== NOT_TOURNAMENT_KEY || notTournamentShown(stagedTeams, state.isAutoBump));
+    const keys = diffKeys([...EDITABLE_KEYS, ...extra], loaded, state);
     // THE PAIR IS ONE CHANGE TO A READER AND TWO KEYS TO THE API. Both are listed so the diff the
     // user reads is the request that is sent — the route refuses one without the other.
     const withDate = dateMoved ? [...keys, "startDate", "endDate"] : keys;
     return teamsMoved ? [...withDate, "teamNumbers"] : withDate;
-  }, [state, loaded, dateMoved, teamsMoved]);
+  }, [state, loaded, meta, dateMoved, teamsMoved]);
 
   // THE PAYLOAD — the same key set the diff shows. Shared pick() with the drawer.
   const payload = useMemo(() => {
@@ -548,7 +564,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
   // THE DRAWER BLOCKS week-nav and card-switching while edits pend, so dirtiness is reported up.
   useEffect(() => { onDirtyChange?.(changedKeys.length > 0); }, [changedKeys.length, onDirtyChange]);
 
-  const fmt = (k: string, v: unknown) => TOGGLE.has(k) ? (v ? "on" : "off")
+  const fmt = (k: string, v: unknown) => TOGGLE.has(k) || k === NOT_TOURNAMENT_KEY ? (v ? "on" : "off")
     : MONEY.has(k) ? money(v)
     : k === "category" ? (CATS.find((c) => c[0] === v)?.[1] ?? String(v))
     : k === "type" ? (TYPES.find((c) => c[0] === v)?.[1] ?? String(v))
@@ -724,6 +740,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     : "not set";
   const sumMatch = [
     fields.find((f) => f.id === Number(state.fieldId))?.title,
+    typeof state[FIELD_NUMBER_KEY] === "string" && String(state[FIELD_NUMBER_KEY]).trim() ? `field ${String(state[FIELD_NUMBER_KEY]).trim()}` : null,
     CATS.find((c) => c[0] === state.category)?.[1],
     mgrPick.find((m) => m.id === Number(state.managerId))?.name,
   ].filter(Boolean).join(" · ") || "not set";
@@ -740,6 +757,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       : "No auto-cancel",
     state.isFreeMember ? "free to members" : null,
     state.isAutoBump ? "bumps to tourney" : null,
+    state[NOT_TOURNAMENT_KEY] === true ? "not a tournament" : null,
   ].filter(Boolean).join(" · ");
   const sumCapacity = [
     `${Number(state.maxPlayerCount ?? 0)} total`,
@@ -803,7 +821,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
         </div>
       );
     }
-    else ctl = <input type="text" data-testid={`in-${f.key}`} value={String(state[f.key] ?? "")} onChange={(e) => set(f.key, e.target.value)} />;
+    else ctl = <input type="text" data-testid={`in-${f.key}`} value={String(state[f.key] ?? "")}
+      maxLength={f.key === FIELD_NUMBER_KEY ? FIELD_NUMBER_MAX : undefined} onChange={(e) => set(f.key, e.target.value)} />;
     return <div className={cls} key={f.key} data-f={f.key}>{lbl}{ctl}</div>;
   };
   const renderToggle = (f: Spec) => {
@@ -887,6 +906,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       // Absent stays absent; the route sends only what it is given.
       if (v !== undefined) copied[k] = v;
     }
+    // 1.93: a copy keeps the source's Not a tournament and field number, where the API has them.
+    for (const k of present193(state)) copied[k] = state![k];
     const body = {
       match: {
         ...copied,
@@ -1257,6 +1278,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
               <div className="grid">{["autoCanceledMinutes", "minPlayerCount"].map((k) => renderField(inGroup("auto").find((f) => f.key === k)!))}</div>
               {renderToggle(inGroup("auto").find((f) => f.key === "isFreeMember")!)}
               {renderToggle(inGroup("auto").find((f) => f.key === "isAutoBump")!)}
+              {NOT_TOURNAMENT_KEY in state && notTournamentShown(teamCount, state.isAutoBump)
+                ? renderToggle(inGroup("auto").find((f) => f.key === NOT_TOURNAMENT_KEY)!) : null}
             </div>
           </Section>
 

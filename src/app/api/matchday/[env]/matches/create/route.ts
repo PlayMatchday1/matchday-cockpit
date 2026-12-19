@@ -21,6 +21,7 @@ import { authenticateCapability } from "@/lib/capabilityAuth";
 import { apiGet, apiWrite, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { insertMatchMirror } from "@/lib/mirrorWriteThrough";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, firstMatchFreeOnCreate, hasFirstMatchFree } from "@/lib/matchEditModel";
+import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
 import { trimNameIn } from "@/lib/matchName";
 import { supabaseLogStore } from "@/lib/changeLog";
 import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
@@ -77,7 +78,7 @@ const CREATE_FIELDS = [
  * not in CREATE_FIELDS; a create may carry it on its own rule (matchEditModel.ts
  * firstMatchFreeOnCreate): any boolean from an admin, `true` (the backend default) from anyone, and
  * `false` from a non-admin only when `copiedFrom` names a match that is off, read live. */
-const CREATE_KEYS: readonly string[] = [...CREATE_FIELDS, FIRST_MATCH_FREE_KEY];
+const CREATE_KEYS: readonly string[] = [...CREATE_FIELDS, FIRST_MATCH_FREE_KEY, ...MATCH_193_KEYS];
 
 const MATCH_TYPES = new Set(["EVENT", "REGULAR", "BRACKET", "GROUP"]);
 
@@ -128,7 +129,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
     return Response.json({ error: `missing required field(s): ${missing.join(", ")}`, field: missing[0] }, { status: 400 });
   }
   // CREATE_FIELDS, plus the one key a copy may carry on its own rule (CREATE_KEYS above).
-  const extra = Object.keys(match).filter((k) => !(CREATE_FIELDS as readonly string[]).includes(k) && k !== FIRST_MATCH_FREE_KEY);
+  // And the two 1.93 settings (match193Fields.ts), checked against the API below.
+  const extra = Object.keys(match).filter((k) => !(CREATE_FIELDS as readonly string[]).includes(k) && k !== FIRST_MATCH_FREE_KEY
+    && !(MATCH_193_KEYS as readonly string[]).includes(k));
   if (extra.length) {
     // The endpoint itself refuses these by name; refusing here too means the failure is ours and
     // legible rather than a 400 from somebody else's validator.
@@ -195,6 +198,17 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
       }
       const ok = firstMatchFreeOnCreate(match[FIRST_MATCH_FREE_KEY], auth.isAdmin, sourceValue);
       if (!ok.ok) return Response.json({ error: ok.error, field: FIRST_MATCH_FREE_KEY }, { status: ok.status });
+    }
+
+    /* ── 1.93: NOT A TOURNAMENT AND THE FIELD NUMBER (match193Fields.ts) ──────────────────────
+     * Only on an API that has them. A create has no match of its own to look at, so one match row is
+     * read to see whether this API carries the keys; without them the create is refused, naming the
+     * setting, rather than sent and refused whole by the backend's validator. */
+    if (MATCH_193_KEYS.some((k) => k in match)) {
+      const probe = await apiGet<{ data?: Record<string, unknown>[] }>(env, "/admin/matches", { page: 1, limit: 1 }).catch(() => null);
+      const row = probe ? ((Array.isArray(probe) ? probe : (probe.data ?? [])) as Record<string, unknown>[])[0] ?? null : null;
+      const bad = check193Writes(match, row);
+      if (bad) return Response.json({ error: bad.error, field: bad.field }, { status: bad.status });
     }
 
     // ── THE DUPLICATE GUARD ───────────────────────────────────────────────────────────────────
