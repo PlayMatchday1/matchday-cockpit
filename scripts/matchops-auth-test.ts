@@ -220,6 +220,9 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", imp
   // the gate; the writes need admin or EDIT MATCHES, and assertMatchInScope bounds a confined account.
   // It also takes the city-manager tier (the census below), scoped to the manager's city.
   "matchday/[env]/cut-short/route.ts",
+  // The match categories the API accepts (2026-12-20), for both category pickers. READ-ONLY: the API's
+  // public description, no player or city data, so nothing to confine.
+  "matchday/[env]/categories/route.ts",
   // A blank match on a field, for the editor (2026-10-28). READ-ONLY: the write is matches/create,
   // which stays on EDIT MATCHES. Confinement is applied to the fieldId inside the route.
   "matchday/[env]/matches/template/route.ts",

@@ -501,6 +501,20 @@ export async function apiGet<T = unknown>(env: ClientEnv, path: string, query?: 
   return JSON.parse(text) as T;
 }
 
+// THE API'S OWN DESCRIPTION — GET {origin}/api-docs-json, the public Swagger document the API serves
+// (backend apps/api/src/main.ts SwaggerModule.setup('/api-docs')). No token: it is public. Read only
+// for lists the API defines in code and offers no endpoint for, such as the match categories
+// (src/lib/matchCategories.ts). Same environment rules as apiGet: the creds lookup throws for an
+// environment with no base URL, and the host guard runs on the URL it produces.
+export async function apiDocsJson(env: ClientEnv): Promise<unknown> {
+  const { baseUrl } = getCreds(env);
+  const url = new URL(baseUrl).origin + "/api-docs-json";
+  assertAllowedHost(env, url);
+  const res = await mdapiFetch(url, {});
+  if (!res.ok) throw new WriteFailedError(res.status, `GET ${url}: HTTP ${res.status}`, res.text.slice(0, 200));
+  return JSON.parse(res.text) as unknown;
+}
+
 // WRITES — env-explicit, single-shot, host-allowlisted, deny-listed, prod-bolted.
 // `actingStaffEmail`: X-Acting-Staff-Email (src/lib/staffIdentity.ts), the signed-in person behind the
 // shared service account. Only the Offers proxy (offersApiWrite) passes it.

@@ -50,7 +50,7 @@ import { can } from "@/lib/capabilities";
 import { wallDate, wallTime, buildStartDate, shiftedEndDate, isInvertedPair } from "@/lib/matchWallClock";
 import { tzShift, tzLabelOfCity } from "@/lib/matchTimezone";
 import { missingForNewMatch, newMatchBody, autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES } from "@/lib/newMatchFromField";
-import { newCategoryOptions } from "@/lib/matchCategories";
+import { useMatchCategories } from "@/lib/useMatchCategories";
 import { tournamentLine, holdRows, holdTimeFormatter, type TournamentCheck, type AdminHold } from "@/lib/release193";
 
 // MatchDay startDate/endDate are WALL-CLOCK strings mislabelled "…Z" (the true instant is
@@ -185,15 +185,17 @@ type Spec = {
 };
 
 const LADDER = ["fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h"];
-// SOCIAL and BEGINNER join this list only once the backend has them (src/lib/matchCategories.ts).
+// THE CATEGORY LIST IS READ FROM THE SERVER (useMatchCategories; src/lib/matchCategories.ts says how),
+// so a category the API gains (Social, Beginner) appears with no change here. These are only this
+// editor's longer labels for two of them.
 // TOURNAMENT IS NOT OFFERED (Ryan, 2026-12-19): on 1.93 a match is a tournament by its setup (4 teams, or
 // auto bump with its list open), and the backend saves a sent TOURNAMENT as OPEN. A match still stored as
 // TOURNAMENT keeps its label in the select (renderField's current-value option) until it is changed.
-const CATS: [string, string][] = [["OPEN", "Open — Open to all"], ["PREMIER", "Premier — four stars and up"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"], ["CO_ED", "Co-ed"], ["FEMINE", "Women’s"], ...newCategoryOptions()];
+const CAT_LABELS: Record<string, string> = { OPEN: "Open — Open to all", PREMIER: "Premier — four stars and up" };
 const TYPES: [string, string][] = [["REGULAR", "Regular"], ["EVENT", "Special event"], ["BRACKET", "Bracket"], ["GROUP", "Group"]];
 
 function specs(fields: FieldRow[], managers: { id: number; name: string; offCity?: boolean }[] = [],
-               managers2: { id: number; name: string; offCity?: boolean }[] = managers): Spec[] {
+               managers2: { id: number; name: string; offCity?: boolean }[] = managers, CATS: [string, string][] = []): Spec[] {
   const fieldOpts: [number, string][] = fields.map((f) => [f.id, `${f.city ? f.city + " — " : ""}${f.title}`]);
   // An off-city person is LABELLED, never mixed in unmarked — the operator should be able to see
   // that the picker has been widened.
@@ -362,7 +364,10 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     state?.secondManagerId == null ? null
       : { id: Number(state.secondManagerId), name: managerNameIn([...managers, ...managersAll], state.secondManagerId) }),
     [managers, managersAll, state?.secondManagerId]);
-  const FIELDS = useMemo(() => specs(fields, mgrPick, mgrPick2), [fields, mgrPick, mgrPick2]);
+  const CATS = useMatchCategories(FULL_EDITOR_ENV, CAT_LABELS);
+  const catsKey = CATS.map(([v]) => v).join(",");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const FIELDS = useMemo(() => specs(fields, mgrPick, mgrPick2, CATS), [fields, mgrPick, mgrPick2, catsKey]);
 
   const ingest = useCallback((m: Data) => {
     const ed: Data = {};

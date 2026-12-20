@@ -59,7 +59,7 @@ import { TEMPLATE_LABELS, buildTemplateBody, smsSegments, unfilledTokens } from 
 import { defaultLadder } from "@/lib/fakeLadder";
 import { bibFixMoves, overflowFakes, SIZE_MAX, SIZE_MIN } from "@/lib/appMatchV2";
 import { shrinkSaveOrder } from "@/lib/sizeShrinkSave";
-import { newCategoryOptions } from "@/lib/matchCategories";
+import { useMatchCategories } from "@/lib/useMatchCategories";
 import { autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES } from "@/lib/newMatchFromField";
 
 // Only these two `type` values are exposed. The known enum also has BRACKET and GROUP and the full
@@ -74,16 +74,9 @@ const MARKS = [36, 24, 12, 6, 3] as const;
 // 6 to 12 a side, the one list every team size control draws from (rosterEditModel.teamSizes).
 const SIZES = TEAM_SIZES;
 
-/* THE SAME SIX THE FULL EDITOR OFFERS, in the same order and with the same labels. FEMINE is the
- * API's spelling, not a typo here — the stored value must match what the platform stores. */
-const CATEGORIES: [string, string][] = [
-  ["OPEN", "Open"], ["PREMIER", "Premier"], ["LEGENDS", "Legends"], ["ACADEMY", "Academy"],
-  ["CO_ED", "Co-ed"], ["FEMINE", "Women\u2019s"],
-  // NOT TOURNAMENT (Ryan, 2026-12-19; src/lib/matchCategories.ts). A match still stored as it keeps its
-  // own option below until changed.
-  // SOCIAL and BEGINNER, once the backend has them (src/lib/matchCategories.ts)
-  ...newCategoryOptions(),
-];
+/* CATEGORIES: the same list the full editor offers, read from the server for this panel's
+ * environment (useMatchCategories; src/lib/matchCategories.ts). NOT TOURNAMENT (Ryan, 2026-12-19): a
+ * match still stored as it keeps its own option in the select until changed. */
 
 /* The API keys this panel stages. startDate/endDate are derived from the WHEN date+time and go as
  * a duration-preserving PAIR.
@@ -197,6 +190,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
   // THE SAME RULE THE ROUTE ENFORCES. Not a guess and not a second copy — matchEditAccess() is
   // pinned to adminGate + deriveMatchOpsFlags by an equivalence assertion in matchops-auth-test.
   const { appUser } = useAuth();
+  const CATEGORIES = useMatchCategories(env);
   const access = matchEditAccess(appUser);
   const mayWrite = access.ok;
   /* FREE FIRST MATCH IS ADMIN-ONLY (the PUT route refuses anyone else). A city manager sees the
