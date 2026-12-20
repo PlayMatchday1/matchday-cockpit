@@ -2,35 +2,36 @@
 
 // Disputes: Match Ops › Daily Ops › Disputes (Ryan, 2026-11-18; Figma "Disputes · open dispute selected").
 // Stripe chargebacks on the US account, matched to members, with the evidence we hold for the SELECTED
-// dispute only. Read only: nothing here writes to Stripe. "Copy evidence" puts a plain-text packet on the
-// clipboard and records the copy in the change log; "Open in Stripe" is where staff submit.
+// dispute only. "Copy evidence" puts a plain-text packet on the clipboard and records the copy in the change
+// log. The Packet panel (DisputePacketPanel, 2026-12-16) adds files and STAGES a draft in Stripe (submit false);
+// "Open in Stripe" is where staff submit. Nothing in the Clubhouse submits evidence to the bank.
 //
 // THE EVIDENCE COLUMN IS FILLED ONLY FOR DISPUTES OPENED IN THIS VISIT. The design shows a verdict on
 // every row, but a verdict needs the backend evidence read, and that read is made for the selected dispute
 // alone (no fan-out per row). Rows not yet opened say "Open to check", not a guess.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { supabase } from "@/lib/supabase";
 import {
-  checklist, verdictOf, evidenceText, reasonLabel, money, centralDay, daysUntil, STATUS_LABEL,
-  type DisputeRow, type DisputeEvidence, type DisputeBucket, type Verdict,
+  checklist, matchFeeChecklist, verdictOf, adviceOf, evidenceText, reasonLabel, money, centralDay, daysUntil, ymdLabel, STATUS_LABEL, CLAIM_CHANNELS,
+  type DisputeRow, type DisputeEvidence, type DisputeBucket, type Verdict, type MatchFeeEvidence, type CheckItem,
 } from "@/lib/disputesModel";
+import { authFetch } from "@/lib/disputesClient";
+import DisputeAppScreens from "@/components/DisputeAppScreens";
+import DisputePacketPanel from "@/components/DisputePacketPanel";
+import { postJson } from "@/lib/disputesClient";
+import { submissionNote } from "@/lib/disputePacketModel";
 
 type ListResp = {
   readAt: string;
   tabs: Record<DisputeBucket, DisputeRow[]>;
-  cards: { needsResponse: number; nextDueBy: string | null; underReview: number; won90: { count: number; cents: number }; lost90: { count: number; cents: number } };
+  cards: { needsResponse: number; nextDueBy: string | null; urgent?: number; underReview: number; won90: { count: number; cents: number }; lost90: { count: number; cents: number } };
 };
-type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; logged: boolean };
+type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; matchFee: MatchFeeEvidence | null; screenNotes?: { kind: "signup" | "cancel"; found: boolean; text: string }[];
+  alert?: { provider: boolean; rows: { dueBy: string; outcome: string; at: string }[] } | null; logged: boolean };
 
 const C = { ink: "#0f2a22", muted: "#6b7d74", line: "#e3e9e5", dark: "#0f3d2e", green: "#1f7a4d", red: "#b42318", amber: "#9a6b00" };
 const STRIPE = "https://dashboard.stripe.com";
 
-async function authFetch(path: string, init?: RequestInit): Promise<Response> {
-  const { data } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-  return fetch(path, { ...init, headers: { ...(init?.headers ?? {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, cache: "no-store" });
-}
 
 const TABS: { key: DisputeBucket; label: string }[] = [
   { key: "needs_response", label: "Needs response" },
@@ -63,6 +64,7 @@ export default function DisputesView() {
   const [detailErr, setDetailErr] = useState<string | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [copyState, setCopyState] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const load = useCallback(async (fresh = false) => {
     setListErr(null);
@@ -102,15 +104,15 @@ export default function DisputesView() {
       finally { if (!gone) setLoadingDetail(false); }
     })();
     return () => { gone = true; };
-  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selected, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = list?.tabs[tab] ?? [];
   const detail = selected ? details[selected] : undefined;
   const selRow = detail?.row ?? (selected && list ? [...list.tabs.needs_response, ...list.tabs.under_review, ...list.tabs.closed].find((r) => r.id === selected) : undefined);
 
   const copy = async () => {
-    if (!detail?.evidence) return;
-    const text = evidenceText(detail.row, detail.evidence);
+    if (!detail?.evidence && !detail?.matchFee) return;
+    const text = evidenceText(detail.row, detail.evidence, detail.matchFee);
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -134,11 +136,14 @@ export default function DisputesView() {
           </button>
         </div>
 
+        <DisputeAppScreens />
+
         {listErr && <div className="mb-[14px] rounded-[10px] border px-[14px] py-[10px] text-[13px]" style={{ borderColor: "#f3c1bc", background: "#fdf1f0", color: C.red }}>Could not read disputes from Stripe: {listErr}</div>}
 
-        <div className="mb-[16px] grid grid-cols-2 gap-[16px] rounded-[12px] border bg-white px-[16px] py-[14px] sm:grid-cols-4" style={{ borderColor: C.line }}>
+        <div className="mb-[16px] grid grid-cols-2 gap-[16px] rounded-[12px] border bg-white px-[16px] py-[14px] sm:grid-cols-5" style={{ borderColor: C.line }}>
           {[
-            { k: "Needs a response", v: list?.cards.needsResponse, s: list?.cards.nextDueBy ? `next due ${(() => { const n = daysUntil(list.cards.nextDueBy); return n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`; })()}` : list ? "none due" : "", c: C.red },
+            { k: "Urgent · 3 days or less", v: list?.cards.urgent, s: list ? (list.cards.urgent ? "due in 3 days or less" : "none") : "", c: list?.cards.urgent ? C.red : C.ink },
+            { k: "Needs a response", v: list?.cards.needsResponse, s: list?.cards.nextDueBy ? `next due ${(() => { const n = daysUntil(list.cards.nextDueBy); return n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`; })()}` : list ? "none due" : "", c: C.ink },
             { k: "Under review", v: list?.cards.underReview, s: "bank deciding", c: C.ink },
             { k: "Won · 90 days", v: list?.cards.won90.count, s: list ? money(list.cards.won90.cents) : "", c: C.green },
             { k: "Lost · 90 days", v: list?.cards.lost90.count, s: list ? money(list.cards.lost90.cents) : "", c: C.muted },
@@ -181,10 +186,15 @@ export default function DisputesView() {
                 const on = r.id === selected;
                 const d = dueText(r);
                 const seen = details[r.id];
-                const v = seen ? verdictOf(seen.row, seen.evidence) : null;
+                const v = seen ? verdictOf(seen.row, seen.evidence, seen.matchFee) : null;
+                const adv = v && r.bucket === "needs_response" ? adviceOf(r, v) : null;
                 return (
                   <tr key={r.id} onClick={() => setSelected(r.id)} className="cursor-pointer border-t" style={{ borderColor: C.line, background: on ? "#eef8f1" : undefined, boxShadow: on ? "inset 3px 0 0 #35c77f" : undefined }}>
-                    <td className="px-[16px] py-[10px]"><div className="font-semibold" style={{ color: d.color }}>{d.main}</div><div className="text-[12px]" style={{ color: C.muted }}>{d.sub}</div></td>
+                    <td className="px-[16px] py-[10px]"><div className="font-semibold" style={{ color: d.color }}>{d.main}</div><div className="text-[12px]" style={{ color: C.muted }}>{d.sub}</div>
+                      {r.cameBack && <div className="mt-[2px]"><Pill tone="error">Came back</Pill></div>}
+                      {r.stagedAt && <div className="mt-[2px]"><Pill tone="strong">Staged</Pill></div>}
+                      {r.bucket !== "closed" && (r.submissionMethod === "smart_disputes" || r.submissionMethod === "prefer_smart_disputes") && <div className="mt-[2px]"><Pill tone="muted">Stripe auto-submits</Pill></div>}
+                    </td>
                     <td className="px-[12px] py-[10px]">
                       {r.member
                         ? <><div className="font-semibold">{r.member.name ?? `Player ${r.member.userId}`}</div><div className="text-[12px]" style={{ color: C.muted }}>{r.member.city ?? ""}</div></>
@@ -192,7 +202,7 @@ export default function DisputesView() {
                     </td>
                     <td className="px-[12px] py-[10px]"><div className="tabular-nums">{money(r.amountCents)}</div><div className="text-[12px]" style={{ color: C.muted }}>{r.chargedAt ? `charged ${centralDay(r.chargedAt)}` : ""}</div></td>
                     <td className="px-[12px] py-[10px]">{reasonLabel(r.reason)}</td>
-                    <td className="px-[12px] py-[10px]">{v ? <Pill tone={v.tone}>{v.label}</Pill> : <span className="text-[12px]" style={{ color: C.muted }}>Open to check</span>}</td>
+                    <td className="px-[12px] py-[10px]">{v ? <><Pill tone={v.tone}>{v.label}</Pill>{adv && adv.action !== "consider" && <div className="mt-[2px] text-[11.5px] font-semibold" style={{ color: adv.action === "fight" ? C.green : C.red }}>{adv.label}</div>}</> : <span className="text-[12px]" style={{ color: C.muted }}>Open to check</span>}</td>
                   </tr>
                 );
               })}
@@ -201,24 +211,70 @@ export default function DisputesView() {
         </div>
       </div>
 
-      <aside className="w-full rounded-[14px] border bg-white lg:sticky lg:top-[16px] lg:w-[400px] lg:flex-none" style={{ borderColor: C.line }}>
+      <aside className="w-full rounded-[14px] border bg-white lg:sticky lg:top-[16px] lg:w-[460px] lg:flex-none" style={{ borderColor: C.line }}>
         {!selRow ? (
           <div className="p-[20px] text-[13.5px]" style={{ color: C.muted }}>{list ? "Pick a dispute." : "…"}</div>
         ) : (
-          <DetailPanel row={selRow} detail={detail} loading={loadingDetail && !detail} err={detail ? null : detailErr} onCopy={copy} copyState={copyState} />
+          <DetailPanel row={selRow} detail={detail} loading={loadingDetail && !detail} err={detail ? null : detailErr} onCopy={copy} copyState={copyState}
+            onReload={() => { if (selected) { setDetails((d) => { const n = { ...d }; delete n[selected]; return n; }); setReloadKey((k) => k + 1); } }} />
         )}
       </aside>
     </div>
   );
 }
 
-function DetailPanel({ row, detail, loading, err, onCopy, copyState }: {
-  row: DisputeRow; detail: Detail | undefined; loading: boolean; err: string | null; onCopy: () => void; copyState: string | null;
+function ClaimBox({ disputeId, claim, onSaved }: { disputeId: string; claim: { date: string; channel: string; note: string | null; setBy: string | null; setAt: string | null } | null; onSaved: () => void }) {
+  const [edit, setEdit] = useState(false);
+  const [date, setDate] = useState(claim?.date ?? "");
+  const [channel, setChannel] = useState(claim?.channel ?? "");
+  const [note, setNote] = useState(claim?.note ?? "");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setDate(claim?.date ?? ""); setChannel(claim?.channel ?? ""); setNote(claim?.note ?? ""); setEdit(false); setMsg(null); }, [disputeId, claim?.date, claim?.channel, claim?.note]);
+  const save = async () => {
+    setBusy(true); setMsg(null);
+    const res = await postJson(`/api/admin/disputes/${encodeURIComponent(disputeId)}/claim`, { date, channel, note });
+    setBusy(false);
+    if (!res.ok) { setMsg(res.j.error ?? "Not saved."); return; }
+    if (res.j.logged === false) setMsg("Saved, but NOT recorded in the change log.");
+    setEdit(false); onSaved();
+  };
+  return (
+    <div className="mt-[10px] rounded-[10px] border px-[12px] py-[9px] text-[12.5px]" style={{ borderColor: claim ? C.line : "#f0d9a8", background: claim ? undefined : "#fdf8ec" }}>
+      <div className="font-semibold">Cardholder says they cancelled on</div>
+      {!edit && (claim
+        ? <div>{ymdLabel(claim.date)} · {CLAIM_CHANNELS[claim.channel] ?? claim.channel}{claim.note ? ` · ${claim.note}` : ""} <span style={{ color: C.muted }}>({claim.setBy ?? "staff"}{claim.setAt ? `, ${centralDay(claim.setAt)}` : ""})</span> <button className="underline" onClick={() => setEdit(true)}>Change</button></div>
+        : <div style={{ color: C.muted }}>Not filled in. Read it off the bank&apos;s claim in Stripe; we keep it because Stripe deletes those documents later. <button className="underline" style={{ color: C.ink }} onClick={() => setEdit(true)}>Fill in</button></div>)}
+      {edit && (
+        <div className="mt-[6px] flex flex-wrap items-center gap-[6px]">
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="rounded-[6px] border px-[6px] py-[3px]" style={{ borderColor: C.line }} />
+          <select value={channel} onChange={(e) => setChannel(e.target.value)} className="rounded-[6px] border px-[4px] py-[4px]" style={{ borderColor: C.line }}>
+            <option value="">How?</option>
+            {Object.entries(CLAIM_CHANNELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="Note (optional)" className="min-w-[140px] flex-1 rounded-[6px] border px-[6px] py-[3px]" style={{ borderColor: C.line }} />
+          <button disabled={busy || !date || !channel} onClick={() => void save()} className="rounded-[8px] px-[10px] py-[4px] font-semibold text-white disabled:opacity-45" style={{ background: C.dark }}>{busy ? "Saving…" : "Save"}</button>
+          <button onClick={() => setEdit(false)} className="underline" style={{ color: C.muted }}>Cancel</button>
+        </div>
+      )}
+      {msg && <div className="mt-[4px]" style={{ color: C.red }}>{msg}</div>}
+    </div>
+  );
+}
+
+function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }: {
+  row: DisputeRow; detail: Detail | undefined; loading: boolean; err: string | null; onCopy: () => void; copyState: string | null; onReload: () => void;
 }) {
   const ev = detail?.evidence ?? null;
+  const mf = detail?.matchFee ?? null;
   const r = detail?.row ?? row;
-  const verdict = detail ? verdictOf(r, ev) : null;
-  const items = useMemo(() => (ev ? checklist(ev) : []), [ev]);
+  const verdict = detail ? verdictOf(r, ev, mf) : null;
+  const notes = detail?.screenNotes;
+  const items = useMemo((): CheckItem[] => [
+    ...(ev ? checklist(ev) : mf ? matchFeeChecklist(mf) : []),
+    ...(notes ?? []).map((n) => ({ key: `screen-${n.kind}`, found: n.found, title: n.kind === "signup" ? "App screen at signup" : "App screen at cancel", detail: n.text })),
+  ], [ev, mf, notes]);
+  const hasPacket = !!(ev || mf);
   const found = items.filter((i) => i.found).length;
   const due = r.dueBy && r.bucket === "needs_response" ? `Due ${centralDay(r.dueBy)}` : STATUS_LABEL[r.status] ?? r.status;
   const vStyle = verdict?.tone === "strong" ? { background: "#e3f4ea", color: C.green }
@@ -243,23 +299,36 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState }: {
             <div className="text-[12.5px]">{verdict.body}</div>
           </div>
         )}
+        {verdict && r.bucket === "needs_response" && (() => { const a = adviceOf(r, verdict); return (
+          <div className="mt-[8px] rounded-[10px] border px-[12px] py-[8px] text-[12.5px]" style={{ borderColor: C.line }}>
+            <span className="font-bold" style={{ color: a.action === "fight" ? C.green : a.action === "accept" ? C.red : C.ink }}>{a.label}</span>
+            <span style={{ color: C.muted }}>{a.action === "accept" ? " (accept in Stripe)" : ""} · {a.cost}</span>
+          </div>); })()}
+        {r.cameBack && <div className="mt-[8px] rounded-[10px] px-[12px] py-[8px] text-[12.5px]" style={{ background: "#fdf1f0", color: C.red }}>
+          The bank came back after our response{r.submissionCount ? ` (we responded ${r.submissionCount}×)` : ""}. This is not lost: it needs a new response{r.dueBy ? ` by ${centralDay(r.dueBy)}` : ""}. Read the bank&apos;s new claim in Stripe and update the claimed date below.
+        </div>}
+        {(() => { const n = r.bucket !== "closed" ? submissionNote(r.submissionMethod) : null; return n ? <div className="mt-[8px] text-[12px]" style={{ color: n.tone === "warn" ? C.amber : C.muted }}>{n.text}</div> : null; })()}
+        {detail?.alert && r.bucket === "needs_response" && <div className="mt-[6px] text-[11.5px]" style={{ color: C.muted }}>
+          3-day email: {detail.alert.rows[0] ? (detail.alert.rows[0].outcome === "sent" ? `sent ${centralDay(detail.alert.rows[0].at)}` : detail.alert.rows[0].outcome === "not_sent_no_provider" ? "due but NOT sent (SENDGRID_API_KEY is not set)" : "failed") : detail.alert.provider ? "not sent yet" : "off until SENDGRID_API_KEY is set"}
+        </div>}
         {ev?.backendNote && <div className="mt-[8px] text-[12px]" style={{ color: C.amber }}>{ev.backendNote}</div>}
+        {hasPacket && <ClaimBox disputeId={r.id} claim={ev?.claim ?? mf?.claim ?? null} onSaved={onReload} />}
       </div>
 
-      {ev && (
+      {hasPacket && (
         <div className="border-b p-[20px]" style={{ borderColor: C.line }}>
-          <div className="mb-[10px] text-[10.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: C.muted }}>Evidence <span className="ml-[10px] normal-case tracking-normal">{found} of {items.length} found</span></div>
+          <div className="mb-[10px] text-[10.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: C.muted }}>{mf ? "Match fee evidence" : "Evidence"} <span className="ml-[10px] normal-case tracking-normal">{found} of {items.length} found</span></div>
           <div className="flex flex-col gap-[8px]">
             {items.map((i) => (
               <div key={i.key} className="flex gap-[10px] rounded-[10px] px-[12px] py-[10px]" style={i.found ? { background: "#f3f6f4" } : { border: `1px solid ${C.line}` }}>
-                <span className="w-[12px] flex-none font-bold" style={{ color: i.found ? (i.partial ? C.amber : C.green) : C.muted }}>{i.found ? "✓" : "—"}</span>
+                <span className="w-[12px] flex-none font-bold" style={{ color: i.found ? (i.partial ? C.amber : C.green) : C.muted }}>{i.found ? "✓" : "○"}</span>
                 <div className="min-w-0">
                   <div className="text-[13.5px] font-semibold">{i.title}</div>
                   <div className="break-words text-[12.5px]" style={{ color: C.muted }}>{i.detail}</div>
-                  {i.key === "terms" && ev.terms && (ev.terms.ipAddress || ev.terms.userAgent) && (
+                  {i.key === "terms" && ev?.terms && (ev.terms.ipAddress || ev.terms.userAgent) && (
                     <div className="mt-[2px] break-all text-[11.5px]" style={{ color: C.muted }}>{[ev.terms.ipAddress && `IP ${ev.terms.ipAddress}`, ev.terms.userAgent].filter(Boolean).join(" · ")}</div>
                   )}
-                  {i.key === "cancel" && ev.cancel && (ev.cancel.ipAddress || ev.cancel.userAgent) && (
+                  {i.key === "cancel" && ev?.cancel && (ev.cancel.ipAddress || ev.cancel.userAgent) && (
                     <div className="mt-[2px] break-all text-[11.5px]" style={{ color: C.muted }}>{[ev.cancel.ipAddress && `IP ${ev.cancel.ipAddress}`, ev.cancel.userAgent].filter(Boolean).join(" · ")}</div>
                   )}
                 </div>
@@ -269,14 +338,16 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState }: {
         </div>
       )}
 
+      {hasPacket && <DisputePacketPanel disputeId={r.id} />}
+
       <div className="p-[20px]">
         <div className="mb-[6px] text-[10.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: C.muted }}>Respond</div>
         <div className="mb-[12px] text-[12.5px]" style={{ color: C.muted }}>
-          {ev ? "Builds the packet with each piece in its Stripe evidence field. You review it in Stripe and submit there."
-            : "No membership evidence to copy for this dispute. Respond from Stripe."}
+          {hasPacket ? "Copy evidence puts the text fields on the clipboard. Stage in Stripe (above) fills Stripe for you. Either way you submit in Stripe."
+            : "No evidence to copy for this dispute. Respond from Stripe."}
         </div>
         <div className="flex gap-[10px]">
-          <button onClick={onCopy} disabled={!ev} title={ev ? undefined : "Copy evidence needs a matched membership charge"}
+          <button onClick={onCopy} disabled={!hasPacket} title={hasPacket ? undefined : "Copy evidence needs a matched member and charge"}
             className="flex-1 rounded-[9px] border bg-white px-[12px] py-[9px] text-[13.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-45" style={{ borderColor: C.line }}>
             Copy evidence
           </button>

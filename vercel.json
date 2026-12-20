@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/api/sync/dispute-alerts",
+      "schedule": "0 14 * * *"
+    },
+    {
       "path": "/api/sync/job/subscriptions",
       "schedule": "40 10 * * *"
     },

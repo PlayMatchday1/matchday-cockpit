@@ -226,6 +226,13 @@ const nextConfig: NextConfig = {
         destination: "/membership",
         permanent: true,
       },
+      // The page lived at /match-ops/last-week-by-city for part of 2026-12-14, then went back to Slate
+      // Review at its old URL (Ryan). Links to the short-lived URL land here. The query is passed through.
+      {
+        source: "/match-ops/last-week-by-city",
+        destination: "/match-ops/slate-review",
+        permanent: true,
+      },
       // Slate Review moved out of Finance into Match Ops on 2026-08-02, and the
       // standalone Match P&L tab was absorbed into it. Both old Finance deep
       // links redirect to the new page.

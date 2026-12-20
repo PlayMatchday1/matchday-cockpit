@@ -29,7 +29,7 @@ import { readOffersConfig } from "@/lib/offersConfig";
 import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
 import { staffEmailOf, WHO_ARE_YOU } from "@/lib/staffIdentity";
 import { S3_HOSTS, presignedPutHeaders, fieldUploadTag } from "@/lib/fieldPhotos";
-import { COVERS_UNAVAILABLE, coverFileProblem, type CoverVerdict } from "@/lib/fieldCovers";
+import { COVERS_UNAVAILABLE, PALETTE_PNG_REFUSAL, coverFileProblem, isPalettePng, type CoverVerdict } from "@/lib/fieldCovers";
 
 export type CoversCtx = { env: ClientEnv; baseUrl: string; email: string; actor: WriteActor; staff: string | null; canEdit: boolean;
   /** null = unconfined. Otherwise the city's code (ATX) and the name the API uses (Austin). */
@@ -138,6 +138,17 @@ export function upstreamMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** The backend's errorCode and errorData from a refusal, when its body could be read (MAP_STEP_* carry { step }). */
+export function upstreamDetail(e: unknown): { errorCode: string | null; errorData: unknown } {
+  if (e instanceof WriteFailedError) {
+    try {
+      const j = JSON.parse(e.bodySnippet) as { errorCode?: unknown; errorData?: unknown };
+      return { errorCode: typeof j.errorCode === "string" ? j.errorCode : null, errorData: j.errorData ?? null };
+    } catch { /* not JSON, or cut at 200 characters */ }
+  }
+  return { errorCode: null, errorData: null };
+}
+
 export function verdictForThrow(e: unknown): CoverVerdict {
   return e instanceof AmbiguousWriteError ? "UNKNOWN" : e instanceof WriteFailedError ? "FAILED" : (e instanceof Error && /Refusing/.test(e.message) ? "FAILED" : "UNKNOWN");
 }
@@ -148,7 +159,7 @@ export async function coverWrite<T>(ctx: CoversCtx, opts: {
   what: string; method: "POST" | "PUT" | "PATCH" | "DELETE"; path: string; body?: Record<string, unknown>;
   matchId?: number | null; logBody: Record<string, unknown>;
   readBack: () => Promise<Record<string, unknown>>; landed: (after: Record<string, unknown>, result: unknown) => boolean;
-}): Promise<{ verdict: CoverVerdict; result?: T; after?: Record<string, unknown>; error?: string; logRecorded: boolean }> {
+}): Promise<{ verdict: CoverVerdict; result?: T; after?: Record<string, unknown>; error?: string; errorCode?: string | null; errorData?: unknown; logRecorded: boolean }> {
   let result: unknown;
   let after: Record<string, unknown> | undefined;
   let reads = 0;
@@ -167,7 +178,7 @@ export async function coverWrite<T>(ctx: CoversCtx, opts: {
     },
     supabaseLogStore(),
   );
-  if (error) return { verdict: verdictForThrow(error), error: upstreamMessage(error), logRecorded: logged };
+  if (error) return { verdict: verdictForThrow(error), error: upstreamMessage(error), ...upstreamDetail(error), logRecorded: logged };
   return { verdict: outcome === "landed" ? "LANDED" : "NOT APPLIED", result: result as T, after, logRecorded: logged };
 }
 
@@ -202,6 +213,11 @@ export async function fileFrom(req: Request): Promise<{ ok: true; file: File; fo
 /* STEP ONE OF EVERY IMAGE: an upload link (POST /files: creates nothing), the host guard, one PUT of the bytes.
  * Returns the fileKey to register. The PUT is storage, not the write the verdict is about: the register call is. */
 export async function uploadCoverImage(ctx: CoversCtx, fieldId: number, kind: "extraCover" | "cover", file: File): Promise<{ ok: true; fileKey: string } | { ok: false; verdict: CoverVerdict; error: string }> {
+  // THE 256-COLOUR GUARD, before the upload link is even asked for: a palette PNG is refused and nothing is sent.
+  let head: Uint8Array;
+  try { head = new Uint8Array(await file.slice(0, 32).arrayBuffer()); }
+  catch { return { ok: false, verdict: "FAILED", error: "The file could not be read. Nothing was uploaded." }; }
+  if (isPalettePng(head)) return { ok: false, verdict: "FAILED", error: PALETTE_PNG_REFUSAL };
   let link: { uploadURL?: string; fileKey?: string; header?: unknown };
   try {
     link = await apiWrite(ctx.env, "POST", "/files", { contentType: file.type, entity: "field", entityContent: kind, entityId: fieldId }, ctx.actor, "edit", undefined, ctx.staff ?? undefined, ctx.baseUrl);

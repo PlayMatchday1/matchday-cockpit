@@ -1,7 +1,7 @@
 // MATCH P&L BY FIELD — one calculation, two pages (Ryan, 2026-10-08).
 //
-// Slate Review's "Match P&L by field" and Finance › Revenue's 4-week columns both call this module,
-// so a field reads the same numbers on both. It was the body of SlateFieldPnL.tsx; the grouping and
+// Finance › Revenue's 4-week columns call this module (Slate Review's "Match P&L by field" did too, until
+// that card was deleted on 2026-12-14). It was the body of SlateFieldPnL.tsx; the grouping and
 // the per-match arithmetic moved here unchanged except for the two rulings below.
 //
 // PER-MATCH economics: average revenue and cost of ONE match at each field, so a field that ran 54

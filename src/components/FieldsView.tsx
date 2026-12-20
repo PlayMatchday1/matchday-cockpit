@@ -21,6 +21,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuth, canAccess } from "@/lib/useAuth";
 import { hasTownAfterStreet, type FieldGeocodeHit } from "@/lib/fieldAddress";
 import { isConfined } from "@/lib/cityConfinement";
+import FieldMapSection from "@/components/covers/FieldMapSection";
 import FieldCoversSection from "@/components/covers/FieldCoversSection";
 import { useCoversStatus } from "@/components/covers/coversClient";
 import { FIELDS_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
@@ -1046,6 +1047,8 @@ export default function FieldsView() {
                   : <PhotoUpload fieldId={cur.id} kind="gallery" label="Add photo" headers={headers} onDone={() => void load()} />}
                 {photoMsg && <p className={"fv-hint" + (photoMsg.bad ? " fv-bad" : "")} data-testid="fv-photo-msg">{photoMsg.text}</p>}
               </Sect>
+              {/* FIELD MAP AND WALKING STEPS (1.93): renders nothing unless the covers backend sends field.mapSteps */}
+              <FieldMapSection key={`map-${cur.id}`} fieldId={cur.id} />
             </>
           ) : (
             <Sect title="Photos">

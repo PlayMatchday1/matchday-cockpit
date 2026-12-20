@@ -6,7 +6,8 @@
 //
 // THIS FILE IS A PURE MOVE. Every function below is byte-for-byte what Slate Review already ran,
 // and Slate Review now imports them back. Nothing about its behaviour changes, which is why the
-// move is its own commit and verify-slate-notes runs against it untouched.
+// move is its own commit. (Slate Review stopped using this on 2026-12-14, when it became Last Week by
+// City, and verify-slate-notes.mjs was removed with its UI; Match Promotion and CancelPatterns still use it.)
 
 /** One row of `slate_notes` (migration 0119), as the route hands it back. */
 export type SlateNote = {

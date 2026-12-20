@@ -186,6 +186,9 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", imp
   // LAPSED-MEMBER SPOTS — a read-only list of free future spots and their holders' membership
   // state. Same Match Ops gate as the rest: it names players and the matches they are on.
   "lapsed-spots/route.ts",
+  // Last Week by City (Slate Review since 2026-12-14): the report read and the Notes write, both scoped to the session's city in the route.
+  "last-week-by-city/notes/route.ts",
+  "last-week-by-city/route.ts",
   // Phase 26 — Manager Check-In. Marks/result are Clubhouse-only (no proven MatchDay write for
   // userStatus); the MOVE is a live MatchDay write and carries its own EDIT MATCHES check inside
   // the route, which is why the whole route sits on the read gate.
@@ -332,6 +335,19 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
     "admin/disputes/count/route.ts",
     "admin/disputes/[id]/route.ts",
     "admin/disputes/[id]/copy/route.ts",
+    // +6 admin/disputes (2026-12-16) — the evidence packet: the plan and PDF download, one generated record page,
+    // the staff files on a dispute, the Stage in Stripe draft write (submit false), the Stripe read-back, and the
+    // app screen library. Admins only, like the rest of the page.
+    "admin/disputes/[id]/packet/route.ts",
+    "admin/disputes/[id]/record/route.ts",
+    "admin/disputes/[id]/files/route.ts",
+    "admin/disputes/[id]/stage/route.ts",
+    "admin/disputes/[id]/stripe/route.ts",
+    "admin/disputes/screens/route.ts",
+    // +1 admin/disputes/[id]/claim (2026-12-16) — "Cardholder says they cancelled on", kept by us. Admins only.
+    "admin/disputes/[id]/claim/route.ts",
+    // +1 admin/disputes/[id]/withdraw (2026-12-16) — "Withdraw draft" clears our staged evidence in Stripe. Admins only.
+    "admin/disputes/[id]/withdraw/route.ts",
     "admin/users/all-tabs-preset/route.ts", "admin/users/auth-status/route.ts", "admin/users/city-manager-preset/route.ts", "admin/users/city-manager/route.ts", "admin/users/delete/route.ts",
     "admin/users/match-permissions/route.ts", "admin/users/permissions/route.ts",
     "admin/users/resend-invite/route.ts",
@@ -543,6 +559,11 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
   is("every /api/covers route, and every handler in it, goes through the covers gate", map, {
     "covers/covers/[coverId]/route.ts": "gated 4/4",
     "covers/fields/[fieldId]/default/route.ts": "gated 1/1",
+    // +1 (2026-12-16): the Default cover's row crop (coverFocusY), PUT only
+    "covers/fields/[fieldId]/focus/route.ts": "gated 1/1",
+    // +2 (2026-12-16): the field map's walking steps (GET read-only for another city, PUT) and its map image (PUT)
+    "covers/fields/[fieldId]/map/image/route.ts": "gated 1/1",
+    "covers/fields/[fieldId]/map/route.ts": "gated 2/2",
     "covers/fields/[fieldId]/route.ts": "gated 2/2",
     "covers/matches/[matchId]/route.ts": "gated 2/2",
     "covers/matches/route.ts": "gated 1/1",

@@ -30,6 +30,16 @@ export type RosterApiRow = {
   amount?: number | null; creditAmount?: number | null; promocodeId?: number | null;
   isCancelled?: boolean; canceledAt?: string | null; refunded?: boolean;
   isFakePlayer?: boolean; user?: { isFakePlayer?: boolean; email?: string | null };
+  team?: number | null; playerNumber?: number | null;
+};
+/* STRANDED ON A REMOVED TEAM (2026-12-14): a counted row on a team number the match no longer has.
+ * MatchDay leaves rows there when the team count drops (production 21868: 4 fakes on teams 3 and 4
+ * of a 2-team match). The player app counts them as taken; the backend fake cron cannot see them,
+ * so the match shows fewer spots left than its rung. Fakes carry their user-match id so the board
+ * can remove them; real rows carry only the seat, because the city route must not name anyone. */
+export type Stranded = {
+  fakes: { umId: number; team: number; playerNumber: number | null }[];
+  reals: { team: number; playerNumber: number | null }[];
 };
 export type SpotLookups = {
   fakeUsers: Set<number>;
@@ -44,10 +54,13 @@ export type MatchSpots = {
   codes: Record<string, number>; free: number; below: number;
   belowBookings: BelowBooking[];
   unclassified: number;
+  /** Absent on summaries built before 2026-12-14 fixtures; empty arrays when nothing is stranded. */
+  stranded?: Stranded;
 };
 
 export function classifyMatchSpots(
-  m: { id: number; registrationPrice?: number | null; additionalSpotPrice?: number | null; startDateUtc: string; players?: RosterApiRow[] | null },
+  m: { id: number; registrationPrice?: number | null; additionalSpotPrice?: number | null; startDateUtc: string; players?: RosterApiRow[] | null;
+    teams?: { teamNumber: number | null }[] | null },
   L: SpotLookups,
 ): MatchSpots {
   const out: MatchSpots = { real: 0, fake: 0, paid: 0, member: 0, promo: 0, codes: {}, free: 0, below: 0, belowBookings: [], unclassified: 0 };
@@ -57,6 +70,14 @@ export function classifyMatchSpots(
   const rows = held.filter((p) => !isFake(p));
   out.fake = held.length - rows.length;
   out.real = rows.length;
+  /* A match with no team list says nothing about stranding, so it is never flagged. */
+  const teamNos = new Set((m.teams ?? []).map((t) => t.teamNumber).filter((n): n is number => n != null));
+  out.stranded = { fakes: [], reals: [] };
+  if (teamNos.size > 0) for (const p of held) {
+    if (p.team == null || teamNos.has(p.team)) continue;
+    if (isFake(p)) out.stranded.fakes.push({ umId: p.id, team: p.team, playerNumber: p.playerNumber ?? null });
+    else out.stranded.reals.push({ team: p.team, playerNumber: p.playerNumber ?? null });
+  }
   // An additional spot is charged at the match's additional-spot price when it has one.
   const priceOf = (h: RosterApiRow) =>
     h.userType === "ADDITIONAL_SPOT" && m.additionalSpotPrice != null ? Number(m.additionalSpotPrice) : Number(m.registrationPrice ?? 0);

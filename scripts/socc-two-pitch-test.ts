@@ -114,7 +114,6 @@ console.log("\nthe event drop");
 // ── 6. THE MERGE IS PRESENTATION-ONLY, AND SOCCER CENTRAL ONLY ───────────────────────────────
 console.log("\none line for Soccer Central");
 {
-  const v = readFileSync("src/components/SlateFieldPnL.tsx", "utf8");
   /* ITEMISED (2026-10-08) — PATH EDIT ONLY. The grouping moved out of SlateFieldPnL.tsx into
    * src/lib/fieldPnL.ts (shared with Finance › Revenue). The five pairing assertions below read that
    * file now; their bodies are unchanged. The two testid checks still read the view (`v`). */
@@ -133,8 +132,9 @@ console.log("\none line for Soccer Central");
    * checks in section 8 prove the arithmetic (one two-pitch match costs $180 once). */
   is("…and the cost does not", /g\.cost = \(g\.cost \?\? 0\) \+ \(?r\.fieldCost/.test(code), true);
   is("  …no line that sets g.cost mentions matchUnits", code.split("\n").some((l) => /g\.cost\s*=/.test(l) && /matchUnits/.test(l)), false);
-  is("the split is on screen", /data-testid="fp-split"/.test(v), true);
-  is("…and beside the count", /data-testid="fp-matches"/.test(v), true);
+  /* REMOVED (2026-12-14): "the split is on screen" and "…and beside the count" read SlateFieldPnL.tsx,
+   * the Slate Review card deleted with the old page. The grouping they sat beside is still asserted above
+   * on src/lib/fieldPnL.ts, which Finance › Revenue uses. */
   // fin_venues 53 must stay a real row — the merge must not fold its rate into venue 11.
   is("nothing rewrites venue 11's rate", /venue_name: "Soccer Central"[\s\S]{0,80}per_match_rate/.test(code), false);
 }

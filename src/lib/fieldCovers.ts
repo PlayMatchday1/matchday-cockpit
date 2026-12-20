@@ -110,3 +110,15 @@ export function wallClockLabel(wall: string): string {
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/* 256-COLOUR GUARD (Ryan, 2026-12-16). Canva's "Compress file" exports a palette PNG (colour type 3: at most 256
+ * colours), which looks speckled in the app. Read off the file's own header, not its name or MIME type: the PNG
+ * signature, then the IHDR chunk, whose colour type byte is at offset 25. JPEG, WebP and full-colour PNG pass. */
+export const PALETTE_PNG_REFUSAL =
+  "This image has been reduced to 256 colors (Canva's Compress file option). Export it again without compression, or as JPG.";
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+export function isPalettePng(bytes: Uint8Array): boolean {
+  if (bytes.length < 26 || !PNG_SIGNATURE.every((b, i) => bytes[i] === b)) return false;
+  const ihdr = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+  return ihdr === "IHDR" && bytes[25] === 3;
+}

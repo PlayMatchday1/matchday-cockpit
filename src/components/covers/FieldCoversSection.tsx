@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { coverNameProblem, plural, COVER_NAME_MAX, type CoverView, type FieldCovers } from "@/lib/fieldCovers";
 import CoverUpload, { type UploadMode } from "./CoverUpload";
+import RowCrop from "./RowCrop";
 import { coversGetJson, coversWrite, useCoversStatus } from "./coversClient";
 import { COVER_CSS } from "./coverCss";
 
@@ -32,13 +33,16 @@ function removedSummary(upcoming: number, past: number): string {
 
 export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
   const status = useCoversStatus();
-  const [data, setData] = useState<FieldCovers | null>(null);
+  const [data, setData] = useState<(FieldCovers & { coverFocus?: { value: number | null } }) | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [upload, setUpload] = useState<{ mode: UploadMode; coverId?: number } | null>(null);
   const [renaming, setRenaming] = useState<{ id: number; name: string } | null>(null);
   const [confirm, setConfirm] = useState<{ cover: CoverView; upcoming: number | null; past?: number; error?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
+
+  // A write answers with the covers list only; the row crop's saved value is the field's, so it is kept.
+  const keepFocus = (covers: FieldCovers) => setData((prev) => ({ ...covers, ...(prev?.coverFocus ? { coverFocus: prev.coverFocus } : {}) }));
 
   const load = useCallback(async () => {
     const r = await coversGetJson<FieldCovers>(`/api/covers/fields/${fieldId}`);
@@ -64,7 +68,7 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
     } else {
       res = await coversWrite(`/api/covers/fields/${fieldId}/default`, { method: "PUT", form }, "the Default cover replaced");
     }
-    if (res.body.covers) setData(res.body.covers as FieldCovers);
+    if (res.body.covers) keepFocus(res.body.covers as FieldCovers);
     say(res.line, res.verdict === "LANDED");
     return res;
   }
@@ -75,7 +79,7 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
     setBusy(true);
     try {
       const res = await coversWrite(`/api/covers/covers/${renaming.id}`, { method: "PATCH", json: { name, fieldId } }, `renamed to "${name}"`);
-      if (res.body.covers) setData(res.body.covers as FieldCovers);
+      if (res.body.covers) keepFocus(res.body.covers as FieldCovers);
       say(res.line, res.verdict === "LANDED");
       if (res.verdict === "LANDED") setRenaming(null);
     } finally { setBusy(false); }
@@ -94,7 +98,7 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
     try {
       const res = await coversWrite(`/api/covers/covers/${confirm.cover.id}?fieldId=${fieldId}`, { method: "DELETE" }, `"${confirm.cover.name}" removed`);
       const reset = res.body.removed as { upcomingMatchesReset?: number; pastMatchesKept?: number } | null;
-      if (res.body.covers) setData(res.body.covers as FieldCovers);
+      if (res.body.covers) keepFocus(res.body.covers as FieldCovers);
       say(res.verdict === "LANDED" && reset ? `${res.line} ${removedSummary(reset.upcomingMatchesReset ?? 0, reset.pastMatchesKept ?? 0)}` : res.line, res.verdict === "LANDED");
       setConfirm(null);
     } finally { setBusy(false); }
@@ -103,7 +107,7 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
   return (
     <div className="fc fc-sec" data-testid="fc-field-covers" data-field-id={fieldId}>
       <style>{COVER_CSS}</style>
-      <div className="fc-lb">COVER PHOTOS <span className="fc-new">NEW</span></div>
+      <h3 className="fc-ph">Cover photos <span className="fc-new">NEW</span></h3>
       <p className="fc-note">The Default shows on every match here. Add a cover and choose it on a match (Gameday Ops, Cover photo) to show that match with a different photo.</p>
       {err && <p className="fc-verdict bad" data-testid="fc-load-error">Couldn&rsquo;t load covers: {err}</p>}
       {!data ? (!err && <p className="fc-note">Loading covers…</p>) : (
@@ -120,6 +124,12 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
               <p className="fc-why">JPEG, PNG or WebP · up to 10 MB</p>
             </div>
           </div>
+
+          {/* ROW CROP: Default cover only, and only on a backend that sends the field's coverFocusY */}
+          {data.coverFocus && data.default.url ? (
+            <RowCrop fieldId={fieldId} url={data.default.url} saved={data.coverFocus.value} canEdit={canEdit} noEditReason={NO_EDIT}
+              onSaved={(v) => setData((prev) => (prev ? { ...prev, coverFocus: { value: v } } : prev))} />
+          ) : null}
 
           <div className="fc-sub">OTHER COVERS</div>
           <div className="fc-grid">
