@@ -10419,6 +10419,8 @@ Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT
   back from the covers list: Default `fieldCard` {52.6, 50}, `card` {50, 49.8}, `row` {50, 56.5}. Before:
   all three {50, 53.5}, the row's matching the field's old `coverFocusY` 0.535 (the backend seeded the Default's
   framing from it). Named cover 35 "Tournament Nights": `fieldCard` {52.6, 50}, then Reset (`null`), back to all {50, 50}.
-- **The app's crop rule for framing is UNKNOWN**: frontend-193 at 9ec453da does not read `coverFraming` yet. The
-  Clubhouse previews use the row's existing rule (bandCrop.ts) on both axes: cover fit, focus point centered as far as
-  the photo's edges allow.
+- **The crop rule is DECIDED (Ryan, 2026-12-20), the same for row, card and fieldCard:** scale the photo to cover the
+  frame, then center it on the focus point (x, y as percentages of the photo), clamped so the photo never moves past
+  its own edges. The Clubhouse previews implement exactly this (`src/lib/coverFraming.ts` focusCrop); the app is to
+  match it. frontend-193 at 9ec453da does not read `coverFraming` yet: its THIS WEEK row (bandCrop.ts) is the same rule
+  with x fixed at the centre and y from `coverFocusY` (0 to 1, not 0 to 100).

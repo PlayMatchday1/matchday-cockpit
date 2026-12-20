@@ -10,9 +10,10 @@
 //   back to centered. Refusals: COVER_FRAMING_OUT_OF_RANGE, COVER_FRAMING_INVALID (errorData { placement }),
 //   COVER_FRAMING_NO_COVER. Replacing a cover's photo clears its framing on the backend.
 //
-// THE PREVIEWS' GEOMETRY. The app's 1.93 code read here (frontend-193 9ec453da) does not read coverFraming yet, so
-// the crop below is the rule the app already uses for the row (bandCrop.ts, src/lib/coverRowCrop.ts) applied on both
-// axes: the photo covers the box, and the focus point is put at the box's centre as far as the photo's edges allow.
+// THE CROP RULE, DECIDED (Ryan, 2026-12-20), the same for all three placements, and the app is to match it: scale the
+// photo to cover the frame, then center it on the focus point (x, y as percentages of the photo), clamped so the photo
+// never moves past its own edges (focusCrop below). The old THIS WEEK row crop (bandCrop.ts, src/lib/coverRowCrop.ts)
+// is this rule with x fixed at the centre.
 // No zoom. Sizes: the row 372 x 72 (ThisWeekSlate.tsx, radius 16, its gradient), the Home card 300 x 170 (Figma),
 // the field card 180 x 190 (FieldSection.tsx CARD, radius 18).
 
