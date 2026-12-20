@@ -54,9 +54,8 @@ export function notTournamentShown(teamCount: number, isAutoBump: unknown): bool
 export const NOT_TOURNAMENT_LABEL = "Not a tournament";
 export const NOT_TOURNAMENT_HINT =
   "This match shows as a tournament when its tournament list is open or it is playing as 4 teams. On: always show it as a normal match.";
-export const FEATURED_LABEL = "Featured on Home";
-export const FEATURED_HINT =
-  "Shows this match in the FEATURED carousel on the app's Home for its city until it starts. A copy is never featured.";
+// Just the label, no help text under the switch (Ryan, 2026-12-20).
+export const FEATURED_LABEL = "Featured";
 export const FIELD_NUMBER_LABEL = "Field number";
 export const FIELD_NUMBER_HINT = `Which pitch, as players see it ("FIELD 11"). Up to ${FIELD_NUMBER_MAX} characters, e.g. 11 or 3A. Empty clears it.`;
 

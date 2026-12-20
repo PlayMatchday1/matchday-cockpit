@@ -20,7 +20,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
-  NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL, FEATURED_HINT } from "@/lib/match193Fields";
+  NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL } from "@/lib/match193Fields";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, MONEY_KEYS as MONEY, TOGGLE_KEYS as TOGGLE, NULLABLE_NUM, fieldChanged, diffKeys, hasFirstMatchFree, pick } from "@/lib/matchEditModel";
 /* THE SAME MODEL MATCH PANEL USES. Two surfaces can open the same match and both write managerId;
  * giving each its own picker rule and its own confirmation wording is the two-paths-one-question
@@ -211,7 +211,7 @@ function specs(fields: FieldRow[], managers: { id: number; name: string; offCity
     { key: FIELD_NUMBER_KEY, group: "match", kind: "text", label: FIELD_NUMBER_LABEL, hint: FIELD_NUMBER_HINT, cond: (s) => FIELD_NUMBER_KEY in s },
     { key: "category", group: "match", kind: "select", label: "Category", opts: CATS },
     // 1.93, only when the API sends it: rendered as a switch under the Match grid, never inside it.
-    { key: FEATURED_KEY, group: "match", kind: "toggle", label: FEATURED_LABEL, hint: FEATURED_HINT, cond: (s) => FEATURED_KEY in s },
+    { key: FEATURED_KEY, group: "match", kind: "toggle", label: FEATURED_LABEL, cond: (s) => FEATURED_KEY in s },
     { key: "type", group: "match", kind: "select", label: "Type", opts: TYPES },
     // A NAMED DROPDOWN, as the drawer had — not a raw id box. A currently-selected id that is NOT
     // in the list stays selected and labelled; it is never blanked, because blanking would report
@@ -749,7 +749,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     fields.find((f) => f.id === Number(state.fieldId))?.title,
     typeof state[FIELD_NUMBER_KEY] === "string" && String(state[FIELD_NUMBER_KEY]).trim() ? `field ${String(state[FIELD_NUMBER_KEY]).trim()}` : null,
     CATS.find((c) => c[0] === state.category)?.[1],
-    state[FEATURED_KEY] === true ? "featured on Home" : null,
+    state[FEATURED_KEY] === true ? "featured" : null,
     mgrPick.find((m) => m.id === Number(state.managerId))?.name,
   ].filter(Boolean).join(" · ") || "not set";
   const sumMoney = [
@@ -842,7 +842,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
           // Auto-cancel switched on with no lead: the 60-minute default (newMatchFromField.ts)
           if (f.key === "autoCanceled") { const lead = autoCancelLeadOnSwitch(!state[f.key], state.autoCanceledMinutes); if (lead != null) set("autoCanceledMinutes", lead); }
         }}><i /></button>
-        <span><span className="tl">{f.label}</span><span className="th">{f.hint}</span></span>
+        <span><span className="tl">{f.label}</span>{f.hint ? <span className="th">{f.hint}</span> : null}</span>
       </div>
     );
   };

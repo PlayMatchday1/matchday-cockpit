@@ -39,7 +39,7 @@ import { DRAWER_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
 import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
-  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, FEATURED_HINT, hasFeatured } from "@/lib/match193Fields";
+  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured } from "@/lib/match193Fields";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
   parseWall, buildWall, movePair, moveEnd, durationLabel, whenError, wallInputsReady,
@@ -1420,10 +1420,10 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                     className={isDirty(FIELD_NUMBER_KEY) ? "mp-chg" : ""} onChange={(e) => setField(FIELD_NUMBER_KEY, e.target.value)} /></label>
               )}
             </div>
-            {/* 1.93 FEATURED ON HOME, only when the API has it (match193Fields.ts). */}
+            {/* 1.93 FEATURED, only when the API has it (match193Fields.ts). */}
             {hasFeatured(orig) && (
               <Toggle id="mp-featured" on={cur[FEATURED_KEY] === true} dirty={isDirty(FEATURED_KEY)}
-                onToggle={(v) => setField(FEATURED_KEY, v)} title={FEATURED_LABEL} sub={FEATURED_HINT} />
+                onToggle={(v) => setField(FEATURED_KEY, v)} title={FEATURED_LABEL} />
             )}
             {/* COVER PHOTO (feature/field-covers): its own commit, outside this panel's staged diff. Keyed on the
                 SAVED field, so a landed field change (which puts the match back on Default) reloads it. Renders
@@ -2833,14 +2833,14 @@ function Section({ title, dirty, children }: { title: string; dirty?: boolean; c
   );
 }
 
-function Toggle({ id, on, dirty, onToggle, title, sub, disabled }: { id: string; on: boolean; dirty?: boolean; onToggle: (v: boolean) => void; title: string; sub: string; disabled?: boolean }) {
+function Toggle({ id, on, dirty, onToggle, title, sub, disabled }: { id: string; on: boolean; dirty?: boolean; onToggle: (v: boolean) => void; title: string; sub?: string; disabled?: boolean }) {
   return (
     // NO INLINE marginTop. It was 14 here, 11 on two grids and 12 on MANAGER INTRO — three more
     // values for one gap. .mp-secbd > * + * now sets all of them.
     <label className={"mp-tog" + (on ? " on" : "") + (disabled ? " ro" : "")} aria-disabled={disabled || undefined}>
       <input type="checkbox" data-testid={id} checked={on} disabled={disabled} onChange={(e) => { if (!disabled) onToggle(e.target.checked); }} />
       <span className="mp-knob" />
-      <span className="mp-tt"><b>{title}{dirty ? " •" : ""}</b><em>{sub}</em></span>
+      <span className="mp-tt"><b>{title}{dirty ? " •" : ""}</b>{sub ? <em>{sub}</em> : null}</span>
     </label>
   );
 }
