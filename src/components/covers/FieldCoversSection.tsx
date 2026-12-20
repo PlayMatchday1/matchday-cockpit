@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { coverNameProblem, plural, COVER_NAME_MAX, type CoverView, type FieldCovers } from "@/lib/fieldCovers";
 import CoverUpload, { type UploadMode } from "./CoverUpload";
-import RowCrop from "./RowCrop";
+import CoverFramingPreviews from "./CoverFramingPreviews";
 import { coversGetJson, coversWrite, useCoversStatus } from "./coversClient";
 import { COVER_CSS } from "./coverCss";
 
@@ -33,7 +33,7 @@ function removedSummary(upcoming: number, past: number): string {
 
 export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
   const status = useCoversStatus();
-  const [data, setData] = useState<(FieldCovers & { coverFocus?: { value: number | null } }) | null>(null);
+  const [data, setData] = useState<FieldCovers | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [upload, setUpload] = useState<{ mode: UploadMode; coverId?: number } | null>(null);
   const [renaming, setRenaming] = useState<{ id: number; name: string } | null>(null);
@@ -41,8 +41,10 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
-  // A write answers with the covers list only; the row crop's saved value is the field's, so it is kept.
-  const keepFocus = (covers: FieldCovers) => setData((prev) => ({ ...covers, ...(prev?.coverFocus ? { coverFocus: prev.coverFocus } : {}) }));
+  // Every write answers with the covers list read back from the API; that is what the section shows next.
+  const keepFocus = (covers: FieldCovers) => setData(covers);
+  /* FRAMING (2026-12-20) is shown only when the backend sends coverFraming on the covers; older backends send none. */
+  const framed = (c: { coverFraming?: unknown }) => "coverFraming" in c;
 
   const load = useCallback(async () => {
     const r = await coversGetJson<FieldCovers>(`/api/covers/fields/${fieldId}`);
@@ -112,29 +114,30 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
       {err && <p className="fc-verdict bad" data-testid="fc-load-error">Couldn&rsquo;t load covers: {err}</p>}
       {!data ? (!err && <p className="fc-note">Loading covers…</p>) : (
         <>
-          <div className="fc-default" data-testid="fc-default">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            {data.default.url ? <img src={data.default.url} alt="" /> : <div className="fc-note">No Default cover on this field.</div>}
+          {/* EACH COVER WITH ITS FRAMING BESIDE IT (Figma 23198:2984): the photo and its controls on the left, the
+              app's three placements on the right. The Default first, then every named cover. */}
+          <div className={"fc-default" + (framed(data.default) && data.default.url ? " fc-framed" : "")} data-testid="fc-default">
             <div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              {data.default.url ? <img src={data.default.url} alt="" /> : <div className="fc-note">No Default cover on this field.</div>}
               <h4>Default <span className="fc-pill">ALL MATCHES</span></h4>
               <p>Used unless a match has its own cover. Also the photo on the Field Partners card.</p>
               <p data-testid="fc-default-count">{plural(data.default.upcomingMatches, "upcoming match", "upcoming matches")} on Default.</p>
               <button type="button" className="fc-btn pri" disabled={!canEdit} title={canEdit ? undefined : NO_EDIT}
-                onClick={() => { setMsg(null); setUpload({ mode: { kind: "default" } }); }} data-testid="fc-default-replace">Replace</button>
+                onClick={() => { setMsg(null); setUpload({ mode: { kind: "default" } }); }} data-testid="fc-default-replace">Replace cover</button>
               <p className="fc-why">JPEG, PNG or WebP · up to 10 MB</p>
             </div>
+            {framed(data.default) && data.default.url ? (
+              <CoverFramingPreviews fieldId={fieldId} coverId={null} coverName="Default" url={data.default.url} framing={data.default.coverFraming}
+                canEdit={canEdit} noEditReason={NO_EDIT} onCovers={keepFocus} />
+            ) : null}
           </div>
 
-          {/* ROW CROP: Default cover only, and only on a backend that sends the field's coverFocusY */}
-          {data.coverFocus && data.default.url ? (
-            <RowCrop fieldId={fieldId} url={data.default.url} saved={data.coverFocus.value} canEdit={canEdit} noEditReason={NO_EDIT}
-              onSaved={(v) => setData((prev) => (prev ? { ...prev, coverFocus: { value: v } } : prev))} />
-          ) : null}
-
           <div className="fc-sub">OTHER COVERS</div>
-          <div className="fc-grid">
+          <div className="fc-list">
             {data.covers.map((c) => (
-              <div key={c.id} className="fc-card" data-testid="fc-cover" data-cover-id={c.id}>
+              <div key={c.id} className={"fc-card" + (framed(c) && c.url ? " fc-framed" : "")} data-testid="fc-cover" data-cover-id={c.id}>
+                <div>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={c.url ?? ""} alt="" />
                 {renaming?.id === c.id ? (
@@ -175,6 +178,11 @@ export default function FieldCoversSection({ fieldId }: { fieldId: number }) {
                     </div>
                   </div>
                 )}
+                </div>
+                {framed(c) && c.url ? (
+                  <CoverFramingPreviews fieldId={fieldId} coverId={c.id} coverName={c.name} url={c.url} framing={c.coverFraming}
+                    canEdit={canEdit} noEditReason={NO_EDIT} onCovers={keepFocus} />
+                ) : null}
               </div>
             ))}
             <button type="button" className="fc-add" disabled={!canEdit} title={canEdit ? undefined : NO_EDIT} data-testid="fc-add"

@@ -10404,3 +10404,21 @@ Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT
 - **Left behind by that attempt:** the upload step ran before the refusal, so one unattached file sits in 3093's upload
   folder: `~/Code/backend-193/apps/api/uploads/images/3e3796d5-1cb1-4c5c-b5d4-1945414f2125` (a 1080 x 1080 test JPEG,
   269,345 bytes). No database row points at it; left in place on purpose (Ryan, 2026-12-16).
+
+## Cover framing, coverFraming (staging v945, 2026-12-20)
+
+- **Shape.** `coverFraming = { row, card, fieldCard }`, each `{ x, y }` from 0 to 100 (50/50 centered). Staging's
+  `/api-docs-json` (SetCoverFramingDto, AddFieldCoverDto). Read on `GET /admin/fields/{fieldId}/covers`
+  (`default.coverFraming`, `covers[].coverFraming`, all three placements always present) and on
+  `GET /admin/matches/{matchId}/cover`.
+- **Save.** `PUT /admin/fields/{fieldId}/covers/default/framing` (the Default) or `PUT /admin/field-covers/{coverId}/framing`
+  (a named cover), body `{ coverFraming }`. A placement left out stays as it is; `coverFraming: null` centers all three.
+  Refusals: `COVER_FRAMING_OUT_OF_RANGE`, `COVER_FRAMING_INVALID` (errorData `{ placement }`), `COVER_FRAMING_NO_COVER`
+  (none seen yet). Per the backend, replacing a cover's photo clears its framing (not exercised from the Clubhouse yet).
+- **LANDED on staging 2026-12-20, field 259 Crockett High School**, through the Clubhouse (localhost:3015), each read
+  back from the covers list: Default `fieldCard` {52.6, 50}, `card` {50, 49.8}, `row` {50, 56.5}. Before:
+  all three {50, 53.5}, the row's matching the field's old `coverFocusY` 0.535 (the backend seeded the Default's
+  framing from it). Named cover 35 "Tournament Nights": `fieldCard` {52.6, 50}, then Reset (`null`), back to all {50, 50}.
+- **The app's crop rule for framing is UNKNOWN**: frontend-193 at 9ec453da does not read `coverFraming` yet. The
+  Clubhouse previews use the row's existing rule (bandCrop.ts) on both axes: cover fit, focus point centered as far as
+  the photo's edges allow.

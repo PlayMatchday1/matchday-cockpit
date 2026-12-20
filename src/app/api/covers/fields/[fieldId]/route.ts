@@ -3,7 +3,6 @@
 //      verdict is the register's, read back from the list (the new id with that name and that file).
 import { scopeField, coversGate, coversGet, coverWrite, fileFrom, idParam, upstreamMessage, uploadCoverImage } from "@/lib/fieldCoversServer";
 import { coverNameProblem, type CoverView, type FieldCovers } from "@/lib/fieldCovers";
-import { readCoverFocus } from "@/lib/coverFocusServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +18,7 @@ export async function GET(req: Request, ctx: Ctx) {
   { const refused = await scopeField(g.ctx, fieldId); if (refused) return refused; }
   try {
     const covers = await coversGet<FieldCovers>(g.ctx, `/admin/fields/${fieldId}/covers`);
-    return Response.json({ ...covers, ...(await readCoverFocus(g.ctx, fieldId)) });
+    return Response.json(covers);
   } catch (e) {
     return Response.json({ error: upstreamMessage(e) }, { status: 502 });
   }

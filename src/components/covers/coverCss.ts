@@ -43,6 +43,25 @@ export const COVER_CSS = `
 .fc-add{border:1.5px dashed var(--line2);border-radius:14px;min-height:190px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#fbfdfc;color:var(--ink);font:inherit;font-weight:700;cursor:pointer}
 .fc-add:disabled{cursor:not-allowed;opacity:.55}
 .fc-add i{font-style:normal;width:34px;height:34px;border-radius:50%;background:#eef4f1;display:flex;align-items:center;justify-content:center;font-size:20px}
+/* COVER FRAMING (Figma 23198:2984): the cover on the left, its three placements at the app's real sizes on the right.
+ * The right column is the row's 372; the left takes what is left of the panel. */
+.fc-framed{display:grid;grid-template-columns:minmax(0,1fr) 372px;gap:20px;align-items:start}
+.fc-default:not(.fc-framed){grid-template-columns:minmax(0,420px)}
+.fc-list{display:flex;flex-direction:column;gap:12px}
+.fc-list .fc-add{min-height:64px;flex-direction:row}
+.fc-list .fc-card:not(.fc-framed){max-width:260px}
+.fc-fr{display:flex;flex-direction:column;gap:12px}
+.fc-fr-lbl{display:flex;align-items:baseline;gap:8px;margin-bottom:5px;font-size:13px}
+.fc-fr-lbl span{font-size:12px;color:var(--ink3)}
+.fc-fr-box{position:relative;overflow:hidden;background:#e9efec;touch-action:none;user-select:none;max-width:100%}
+.fc-fr-box.can{cursor:grab}
+.fc-fr-box.can:active{cursor:grabbing}
+.fc-fr-box.busy{opacity:.7}
+.fc-fr-box:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.fc-fr-box img{position:absolute;max-width:none;pointer-events:none;display:block}
+.fc-fr-grad{position:absolute;inset:0;pointer-events:none}
+.fc-fr-acts{display:flex;align-items:center;gap:10px}
+.fc-fr-acts .fc-why{margin:0}
 .fc-confirm{border:1px solid #f0c3bf;background:#fff8f7;border-radius:10px;padding:10px;margin-top:8px;font-size:12.5px}
 .fc-confirm .fc-acts{margin-top:8px}
 
@@ -83,19 +102,8 @@ export const COVER_CSS = `
 .fc-frame{width:100%;border-radius:10px;background-size:cover;background-position:center;background-color:#e9efec;border:1px solid var(--line)}
 .fc-shape figcaption{font-size:12px;margin-top:4px;display:flex;flex-direction:column}
 .fc-shape figcaption span{color:var(--ink3)}
-/* row crop (Default cover only) */
-.fc-rc{padding:14px 0 16px;border-bottom:1px solid var(--line)}
-.fc-rc .fc-note{margin-bottom:10px}
-.fc-rc-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}
-.fc-rc-photo{position:relative;border-radius:12px;overflow:hidden;background:#e9efec;cursor:ns-resize;touch-action:none;user-select:none}
-.fc-rc-photo img{width:100%;height:auto;display:block;pointer-events:none}
-.fc-rc-win{position:absolute;border:2px solid #fff;border-radius:6px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);cursor:grab}
-.fc-rc-win:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-.fc-rc-row{position:relative;width:100%;max-width:372px;aspect-ratio:372/72;overflow:hidden;background:#001a12}
-.fc-rc-row img{position:absolute;max-width:none;display:block}
-.fc-rc-grad{position:absolute;inset:0}
-.fc-rc-acts{display:flex;gap:8px;margin-top:12px}
-@media (max-width:640px){.fc-default,.fc-prev,.fc-rc-grid{grid-template-columns:1fr}.fc-shapes{grid-template-columns:1fr}}
+/* narrow screens: one column */
+@media (max-width:640px){.fc-default,.fc-prev,.fc-framed{grid-template-columns:1fr}.fc-shapes{grid-template-columns:1fr}}
 
 /* FIELD MAP AND WALKING STEPS (Figma 23077:44) */
 /* The real field panel is ~760 wide (Figma draws it at 960): the steps take the room, the preview keeps 270 */

@@ -8,13 +8,17 @@
 // WHERE IT RUNS. Wherever Offers runs: the /api/covers routes use the Offers config (OFFERS_ENV and its base URL,
 // src/lib/fieldCoversServer.ts coversTarget), and answer 503 when it is unset. The two components render nothing on a 503.
 
+import type { CoverFraming } from "./coverFraming";
+
 export type CoverView = {
   id: number; fieldId: number; name: string; url: string | null; upcomingMatches: number;
+  /** 1.93: where the photo sits in the app's three placements (src/lib/coverFraming.ts). Absent on older backends. */
+  coverFraming?: CoverFraming | null;
   createdAt: string; updatedAt: string; createdByStaffEmail: string | null; updatedByStaffEmail: string | null;
 };
 export type FieldCovers = {
   field: { id: number; title: string };
-  default: { url: string | null; upcomingMatches: number };
+  default: { url: string | null; upcomingMatches: number; coverFraming?: CoverFraming | null };
   covers: CoverView[];
   upcomingMatchesTotal: number;
 };

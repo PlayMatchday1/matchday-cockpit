@@ -559,8 +559,9 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
   is("every /api/covers route, and every handler in it, goes through the covers gate", map, {
     "covers/covers/[coverId]/route.ts": "gated 4/4",
     "covers/fields/[fieldId]/default/route.ts": "gated 1/1",
-    // +1 (2026-12-16): the Default cover's row crop (coverFocusY), PUT only
-    "covers/fields/[fieldId]/focus/route.ts": "gated 1/1",
+    // 2026-12-20: cover framing (row, Home card, field card) for the Default and named covers, PUT only. It replaces
+    // the 2026-12-16 row crop route (focus/route.ts, coverFocusY), removed with the Row crop control.
+    "covers/fields/[fieldId]/framing/route.ts": "gated 1/1",
     // +2 (2026-12-16): the field map's walking steps (GET read-only for another city, PUT) and its map image (PUT)
     "covers/fields/[fieldId]/map/image/route.ts": "gated 1/1",
     "covers/fields/[fieldId]/map/route.ts": "gated 2/2",
