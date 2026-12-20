@@ -39,7 +39,7 @@ import { DRAWER_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
 import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
-  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown } from "@/lib/match193Fields";
+  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, FEATURED_HINT, hasFeatured } from "@/lib/match193Fields";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
   parseWall, buildWall, movePair, moveEnd, durationLabel, whenError, wallInputsReady,
@@ -93,9 +93,9 @@ const STAGED_KEYS = [
    * such field; the seed then holds null against an undefined original, normValue makes those the
    * same absence, and the control is not rendered — so it can never enter the diff or the body. */
   "firstMatchFreeEnabled",
-  /* 1.93, ABSENT ON PRODUCTION, the same way (match193Fields.ts): Not a tournament and the field number.
-   * Seeded null when the API has none, equal to the absent original, and their controls not rendered. */
-  "notTournament", "fieldNumber",
+  /* 1.93, ABSENT ON PRODUCTION, the same way (match193Fields.ts): Not a tournament, the field number and
+   * Featured. Seeded null when the API has none, equal to the absent original, and their controls not rendered. */
+  "notTournament", "fieldNumber", "featured",
   "maxPlayerCount",
   "fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h",
   "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", "maxTeamSize2Team", "maxTeamSize4Team",
@@ -106,7 +106,7 @@ const STAGED_KEYS = [
 const LABELS: Record<string, string> = {
   name: "Match name", type: "Type", category: "Category", managerId: "Manager", secondManagerId: "Second manager", fieldId: "Field",
   registrationPrice: "Price", additionalSpotPrice: "Spot price", guestCount: "Guest count", isFreeMember: "Free to member", firstMatchFreeEnabled: "Free first match",
-  notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL,
+  notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL, featured: FEATURED_LABEL,
   maxPlayerCount: "Max players", fakeSpotLeft36h: "Shown-left 36 H", fakeSpotLeft24h: "Shown-left 24 H",
   fakeSpotLeft12h: "Shown-left 12 H", fakeSpotLeft6h: "Shown-left 6 H", fakeSpotLeft3h: "Shown-left 3 H",
   autoCanceled: "Auto-cancel", autoCanceledMinutes: "Auto-cancel minutes", minPlayerCount: "Min players",
@@ -1373,7 +1373,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
         <fieldset className="mp-fs" disabled={!mayWrite} data-testid="mp-fieldset">
         <div className="mp-body">
           {/* MATCH */}
-          <Section title="MATCH" dirty={secDirty(["name", "type", "category", "managerId", "secondManagerId", "fieldId", FIELD_NUMBER_KEY])}>
+          <Section title="MATCH" dirty={secDirty(["name", "type", "category", "managerId", "secondManagerId", "fieldId", FIELD_NUMBER_KEY, FEATURED_KEY])}>
             <label className="mp-f"><span className="mp-lb">MATCH NAME</span>
               <input data-testid="mp-name" value={String(cur.name ?? "")} className={isDirty("name") ? "mp-chg" : ""} onChange={(e) => setField("name", e.target.value)} /></label>
             {/* CATEGORY. Staged like every other field here — it enters the diff, shows the dirty
@@ -1420,6 +1420,11 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                     className={isDirty(FIELD_NUMBER_KEY) ? "mp-chg" : ""} onChange={(e) => setField(FIELD_NUMBER_KEY, e.target.value)} /></label>
               )}
             </div>
+            {/* 1.93 FEATURED ON HOME, only when the API has it (match193Fields.ts). */}
+            {hasFeatured(orig) && (
+              <Toggle id="mp-featured" on={cur[FEATURED_KEY] === true} dirty={isDirty(FEATURED_KEY)}
+                onToggle={(v) => setField(FEATURED_KEY, v)} title={FEATURED_LABEL} sub={FEATURED_HINT} />
+            )}
             {/* COVER PHOTO (feature/field-covers): its own commit, outside this panel's staged diff. Keyed on the
                 SAVED field, so a landed field change (which puts the match back on Default) reloads it. Renders
                 nothing until the backend half is available. */}
@@ -2781,7 +2786,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
 function shownVal(k: string, v: unknown, managers: Manager[]): string {
   if (MONEY_KEYS.has(k)) return v == null || v === "" ? "—" : "$" + centsToDollars(v);
   if (k === "managerId" || k === "secondManagerId") return v == null || v === "" ? "none" : (managers.find((m) => m.id === Number(v))?.name ?? `id ${v}`);
-  if (TOGGLE_KEYS.has(k) || k === FIRST_MATCH_FREE_KEY || k === NOT_TOURNAMENT_KEY) return v ? "on" : "off";
+  if (TOGGLE_KEYS.has(k) || k === FIRST_MATCH_FREE_KEY || k === NOT_TOURNAMENT_KEY || k === FEATURED_KEY) return v ? "on" : "off";
   if (k === "maxTeamSize2Team") return `${Number(v) / 2} v ${Number(v) / 2} (${v})`;
   if (k === "maxTeamSize4Team") return `${Number(v) / 4} each (${v})`;
   if (k === "type") return EXPOSED_TYPES[String(v)] ?? String(v);

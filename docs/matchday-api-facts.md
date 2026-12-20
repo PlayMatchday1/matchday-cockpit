@@ -10169,11 +10169,8 @@ is on the production API; every 1.93 key below is ABSENT there today.
   TEAM: `teamSize = max((twoTeamMax + spots) / 4, maxTeamSize4Team ?? 0)` and 4 × teamSize spots open
   when the tournament makes (`tournament.service.ts:301`, `:468`; plan §19.4, D15). A 24/28 match
   with 4 tournament spots would open 112, a 22/40 one 160. Unresolved: Ryan's call.
-- **No featured matches in 1.93.** `is_featured` / `feature_label` exist only on the unshipped
-  `feature/matchday2-combined` (migration `20261025200000_add_featured_to_matches`); no route, DTO
-  or column in backend-193 (`grep -ri featured apps/api/src` is empty).
-- **SOCIAL and BEGINNER are not categories yet.** `MatchCategory` is still OPEN, PREMIER, LEGENDS,
-  ACADEMY, CO_ED, FEMINE, TOURNAMENT (plan §19.12, §19.14: on hold).
+- **SUPERSEDED 2026-12-20, see "1.93 featured and categories" below.** Was: no featured matches in
+  1.93, and SOCIAL / BEGINNER not categories yet. Both have since been added to backend-193.
 - **City switch:** `cities.hold_rules_enabled`, written by `PUT /admin/cities/:id { holdRulesEnabled }`
   (admins only; refused for a city with its own Stripe account; a Prisma partial update,
   `cities.repository.ts:104`). Turning it on stamps NEW matches only; existing ones move through
@@ -10209,3 +10206,23 @@ is on the production API; every 1.93 key below is ABSENT there today.
   null clears). Neither has been written from the Clubhouse yet.
 - **Category TOURNAMENT is retired on 1.93:** a create or edit that sends it is saved as OPEN, and a
   stored one is sent as OPEN (`docs/1.93-tournament-flag.md`). The enum value stays.
+
+### 1.93 featured and categories, read on 2026-12-20 (staging API and production API, read only)
+
+- **Featured is `featured` (boolean, default false), column `matches.is_featured`.** backend-193
+  fb231854, migration `20261215000100_match_featured`; `create-match.dto.ts:209`, and `UpdateMatchDto`
+  is its PartialType. Accepted on `POST /admin/matches` and `PUT /admin/matches/{id}`: staging's
+  `/api-docs-json` (2026-12-20) lists `featured` on `CreateEventOrMatchDto` and `UpdateMatchDto`, and
+  on every match answer. A copy is never featured (`matches.service.ts:1711`, `:1768`).
+- **The Home carousel reads `GET /matches/featured?cityId=N`** (OptionalJwt, public): featured, not
+  cancelled, `startDateUtc` in the future, soonest first, at most 50. With no cityId it uses the
+  signed-in player's home city; none gives `data: []` and the app hides the section.
+- **LANDED on staging 2026-12-20 21:55 UTC.** The Clubhouse full editor (localhost:3015 against
+  staging) switched Featured on for 14072 ("t193 stage short", Austin, 2026-12-21T01:00Z). Read back:
+  `GET /matches/14072` `featured: true`; `GET /matches/featured?cityId=1` was `totalItems 0` before
+  and `1` (14072) after. It drops off that list when the match starts.
+- **Match categories have no endpoint.** The list is in each API's `/api-docs-json` (public), on the
+  `category` parameter of `GET /admin/matches`, built from the Prisma enum the create DTO validates
+  against. 2026-12-20: production lists OPEN, PREMIER, LEGENDS, ACADEMY, CO_ED, FEMINE, TOURNAMENT;
+  staging adds BEGINNER and SOCIAL (migration `20261215000200`). Players' `preferredMatchFormats`
+  is a separate enum and lists BEGINNER and SOCIAL on both.

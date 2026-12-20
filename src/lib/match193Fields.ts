@@ -1,5 +1,5 @@
-/* TWO 1.93 MATCH SETTINGS STAFF SET ON CREATE AND EDIT (Ryan, 2026-12-19): "Not a tournament" and
- * the field number. No "use client", no "server-only": shared by both editors and both routes.
+/* THE 1.93 MATCH SETTINGS STAFF SET ON CREATE AND EDIT: "Not a tournament" and the field number
+ * (Ryan, 2026-12-19), and "Featured on Home" (Ryan, 2026-12-20). No "use client", no "server-only": shared by both editors and both routes.
  *
  * WHAT THE BACKEND HAS (backend-193 feature/1.93-waitlists, NOT on the production API yet):
  *   notTournament  boolean, default false (create-match.dto.ts :125; docs/1.93-tournament-flag.md).
@@ -8,7 +8,12 @@
  *                  auto bump itself keeps working as set.
  *   fieldNumber    text up to 20 characters ("11", "3A"), trimmed, "" or null clears it
  *                  (create-match.dto.ts :141). The match page says "FIELD 11".
- * Both arrive on GET admin/matches/:id and the admin match list (read on local 3093, 2026-12-19).
+ *   featured       boolean, default false (create-match.dto.ts :209, UpdateMatchDto is its PartialType;
+ *                  backend fb231854). On: the match shows in its city's FEATURED carousel on the app's
+ *                  Home (GET matches/featured) until it starts, unless cancelled. The backend never
+ *                  carries it onto a copy, so neither does the Clubhouse (copied193).
+ * All three arrive on GET admin/matches/:id and the admin match list (read on local 3093, 2026-12-19;
+ * featured on staging's API description, 2026-12-20).
  *
  * NOT IN EDITABLE_KEYS, ON PURPOSE, for the same reason as the free first match switch
  * (matchEditModel.ts): the production API has neither column yet. EDITABLE_KEYS seeds a missing
@@ -18,7 +23,8 @@
 
 export const NOT_TOURNAMENT_KEY = "notTournament" as const;
 export const FIELD_NUMBER_KEY = "fieldNumber" as const;
-export const MATCH_193_KEYS = [NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY] as const;
+export const FEATURED_KEY = "featured" as const;
+export const MATCH_193_KEYS = [NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, FEATURED_KEY] as const;
 export const FIELD_NUMBER_MAX = 20;
 
 type Data = Record<string, unknown> | null | undefined;
@@ -35,6 +41,11 @@ export function hasFieldNumber(m: Data): boolean {
   return v === null || typeof v === "string";
 }
 
+/** The API has Featured for this match: a real boolean (always one on the 1.93 backend). */
+export function hasFeatured(m: Data): boolean {
+  return !!m && typeof m[FEATURED_KEY] === "boolean";
+}
+
 /** "Not a tournament" is offered only where a match could be one: 4 teams, or auto bump on. */
 export function notTournamentShown(teamCount: number, isAutoBump: unknown): boolean {
   return teamCount >= 4 || isAutoBump === true;
@@ -43,6 +54,9 @@ export function notTournamentShown(teamCount: number, isAutoBump: unknown): bool
 export const NOT_TOURNAMENT_LABEL = "Not a tournament";
 export const NOT_TOURNAMENT_HINT =
   "This match shows as a tournament when its tournament list is open or it is playing as 4 teams. On: always show it as a normal match.";
+export const FEATURED_LABEL = "Featured on Home";
+export const FEATURED_HINT =
+  "Shows this match in the FEATURED carousel on the app's Home for its city until it starts. A copy is never featured.";
 export const FIELD_NUMBER_LABEL = "Field number";
 export const FIELD_NUMBER_HINT = `Which pitch, as players see it ("FIELD 11"). Up to ${FIELD_NUMBER_MAX} characters, e.g. 11 or 3A. Empty clears it.`;
 
@@ -63,6 +77,10 @@ export function check193Writes(body: Record<string, unknown>, apiMatch: Data): {
     if (typeof body[NOT_TOURNAMENT_KEY] !== "boolean") return { status: 400, error: `${NOT_TOURNAMENT_LABEL} must be on or off`, field: NOT_TOURNAMENT_KEY };
     if (!hasNotTournament(apiMatch)) return { status: 409, error: `This MatchDay API has no "${NOT_TOURNAMENT_LABEL}" setting yet. Nothing was sent.`, field: NOT_TOURNAMENT_KEY };
   }
+  if (FEATURED_KEY in body) {
+    if (typeof body[FEATURED_KEY] !== "boolean") return { status: 400, error: `${FEATURED_LABEL} must be on or off`, field: FEATURED_KEY };
+    if (!hasFeatured(apiMatch)) return { status: 409, error: `This MatchDay API has no "${FEATURED_LABEL}" setting yet. Nothing was sent.`, field: FEATURED_KEY };
+  }
   if (FIELD_NUMBER_KEY in body) {
     const c = cleanFieldNumber(body[FIELD_NUMBER_KEY]);
     if (!c.ok) return { status: 400, error: c.error, field: FIELD_NUMBER_KEY };
@@ -72,10 +90,17 @@ export function check193Writes(body: Record<string, unknown>, apiMatch: Data): {
   return null;
 }
 
-/** The 1.93 keys a match carries, for a copy or a create body: only the ones the API returned. */
+/** The 1.93 keys a match carries: only the ones the API returned. */
 export function present193(m: Data): string[] {
   const out: string[] = [];
   if (hasNotTournament(m)) out.push(NOT_TOURNAMENT_KEY);
   if (hasFieldNumber(m)) out.push(FIELD_NUMBER_KEY);
+  if (hasFeatured(m)) out.push(FEATURED_KEY);
   return out;
+}
+
+/** The 1.93 keys a copy takes from its source. Not Featured: staff pick each featured match, and the
+ *  backend drops it from a copy too, so a copy starts off. */
+export function copied193(m: Data): string[] {
+  return present193(m).filter((k) => k !== FEATURED_KEY);
 }
