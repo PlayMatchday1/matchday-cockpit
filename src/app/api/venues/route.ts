@@ -35,7 +35,7 @@
 // surface a PARTIAL SUCCESS rather than a lie. Here the field record itself is a third write and it
 // goes to the MatchDay API from the client, so this route owns two of the three and reports its own
 // two honestly. It never returns LANDED for a half-done job.
-import { localModeRefusal } from "@/lib/localMode";
+import { localModeRefusal, devStagingRefusal } from "@/lib/localMode";
 import { randomUUID } from "node:crypto";
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
@@ -53,6 +53,7 @@ export const dynamic = "force-dynamic";
  * refusal, and every write above is refused without can_access_finance. */
 export async function GET(req: Request) {
   { const local = localModeRefusal("Venues (field finance settings)"); if (local) return local; }
+  { const stg = devStagingRefusal("Venues (field finance settings)"); if (stg) return stg; }
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const fieldId = Number(new URL(req.url).searchParams.get("fieldId"));
@@ -125,6 +126,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   { const local = localModeRefusal("Venues (field finance settings)"); if (local) return local; }
+  { const stg = devStagingRefusal("Venues (field finance settings)"); if (stg) return stg; }
   const auth = await authenticateCapability(req, "finance");
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 
@@ -195,6 +197,7 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
   { const local = localModeRefusal("Venues (field finance settings)"); if (local) return local; }
+  { const stg = devStagingRefusal("Venues (field finance settings)"); if (stg) return stg; }
   const auth = await authenticateCapability(req, "finance");
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 
@@ -250,6 +253,7 @@ export async function PATCH(req: Request) {
  * existing writers use). One attempt, no retry; the UNIQUE on mdapi_field_id is the race guard. */
 export async function PUT(req: Request) {
   { const local = localModeRefusal("Venues (field finance settings)"); if (local) return local; }
+  { const stg = devStagingRefusal("Venues (field finance settings)"); if (stg) return stg; }
   const auth = await authenticateCapability(req, "finance");
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 

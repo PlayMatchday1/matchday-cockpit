@@ -40,6 +40,28 @@ export function localModeOn(env: Env = process.env): boolean {
   return env.MATCHDAY_LOCAL_API === "1" && env.NODE_ENV === "development" && !env.VERCEL;
 }
 
+// DEV STAGING FOR THE FIELDS PAGE (Ryan, 2026-12-20). The same dev-only switch that sends the match editors to
+// staging (NEXT_PUBLIC_DEV_MATCH_ENV=staging, src/lib/matchEnv.ts LOCAL_STAGING) sends the Fields page's routes there
+// too. Only under `next dev`, never with VERCEL set, and local mode wins. Off, the Fields page is production exactly
+// as before. Staging field ids are not production's, so the routes do not read production Supabase rows keyed by
+// field id while it is on (venue links, match counts, the retire and delete checks).
+export function devStagingOn(env: Env = process.env): boolean {
+  return env.NEXT_PUBLIC_DEV_MATCH_ENV === "staging" && env.NODE_ENV === "development" && !env.VERCEL && !localModeOn(env);
+}
+export type PagesEnv = "production" | "staging" | "local";
+export function pagesEnv(env: Env = process.env): PagesEnv {
+  return localModeOn(env) ? "local" : devStagingOn(env) ? "staging" : "production";
+}
+// Refuses what reads production rows by field id while the Fields page is on staging, as localModeRefusal does locally.
+export function devStagingRefusal(what: string, env: Env = process.env): Response | null {
+  if (!devStagingOn(env)) return null;
+  return Response.json(
+    { error: `${what} is off while this dev server points at staging: it reads production rows by field id, and staging's ids are not production's. Nothing was read or sent.`, devStaging: true },
+    { status: 503 },
+  );
+}
+export const SANDBOX_CONFINED_REFUSAL = "Local and staging dev modes are for unconfined Match Ops accounts only.";
+
 // Thrown wherever local mode refuses something that would reach production data.
 export class LocalModeRefusedError extends Error {
   constructor(message: string) { super(message); this.name = "LocalModeRefusedError"; }

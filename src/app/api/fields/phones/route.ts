@@ -21,7 +21,7 @@
  * values, neither of them a number that reaches a person.
  */
 
-import { localModeOn } from "@/lib/localMode";
+import { pagesEnv, SANDBOX_CONFINED_REFUSAL } from "@/lib/localMode";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { randomUUID } from "node:crypto";
@@ -34,8 +34,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-// LOCAL MODE: the local backend instead of production (src/lib/localMode.ts), read per request.
-const envNow = (): "production" | "local" => (localModeOn() ? "local" : "production");
+// LOCAL MODE or DEV STAGING: the local backend or staging instead of production (src/lib/localMode.ts pagesEnv),
+// read per request.
+const envNow = () => pagesEnv();
 const path = (fieldId: number) => `/admin/fields/${fieldId}/phone-numbers`;
 const list = (fieldId: number) => apiGet<PhoneRow[]>(envNow(), path(fieldId));
 
@@ -47,6 +48,7 @@ const fieldIdOf = (req: Request) => {
 export async function GET(req: Request) {
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
+  if (envNow() !== "production" && auth.confined) return Response.json({ error: SANDBOX_CONFINED_REFUSAL }, { status: 403 });
   const fieldId = fieldIdOf(req);
   if (fieldId === null) return Response.json({ error: "fieldId required" }, { status: 400 });
   // THE MARKET BOUNDARY: a confined account reads the numbers of its own market's fields only.
@@ -65,6 +67,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
+  if (envNow() !== "production" && auth.confined) return Response.json({ error: SANDBOX_CONFINED_REFUSAL }, { status: 403 });
   const fieldId = fieldIdOf(req);
   if (fieldId === null) return Response.json({ error: "fieldId required" }, { status: 400 });
   // THE MARKET BOUNDARY, before the body is read and before any write.
@@ -110,6 +113,7 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
+  if (envNow() !== "production" && auth.confined) return Response.json({ error: SANDBOX_CONFINED_REFUSAL }, { status: 403 });
   const url = new URL(req.url);
   const fieldId = fieldIdOf(req);
   const phoneId = Number(url.searchParams.get("phoneId"));

@@ -32,7 +32,7 @@
  * field's photos are what a player sees before they pay to play on it.
  */
 
-import { localModeOn } from "@/lib/localMode";
+import { devStagingOn, localModeOn, SANDBOX_CONFINED_REFUSAL } from "@/lib/localMode";
 import { randomUUID } from "node:crypto";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { apiGet, apiWrite } from "@/lib/matchdayStageApi";
@@ -47,9 +47,11 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-/* THE ENVIRONMENT IS FIXED, not a parameter. This page edits production fields; letting a query
- * string choose the environment would let a staging upload be reported as a production one. */
-const ENV = "production" as const;
+/* THE ENVIRONMENT IS NOT A PARAMETER. This page edits production fields; letting a query string
+ * choose the environment would let a staging upload be reported as a production one. The one other
+ * target is the dev server's own staging switch (src/lib/localMode.ts devStagingOn: next dev only,
+ * never on Vercel), which the whole Fields page follows. */
+const envNow = (): "production" | "staging" => (devStagingOn() ? "staging" : "production");
 
 /** THE ONLY TYPES ACCEPTED. An arbitrary content-type reaches S3 and then a player's browser. */
 const ALLOWED = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -60,7 +62,7 @@ type ApiField = { id: number; cover?: string | null; images?: { id: number; url:
 /** THERE IS NO SINGLE-FIELD GET — /admin/fields/{id} is a 404, measured. Every read-back re-fetches
  *  the list and finds the id, which is still a read-back. */
 async function readField(id: number): Promise<ApiField | null> {
-  const all = await apiGet<unknown>(ENV, "/admin/fields", { limit: 500 });
+  const all = await apiGet<unknown>(envNow(), "/admin/fields", { limit: 500 });
   const list = (Array.isArray(all) ? all : ((all as { data?: unknown[] })?.data ?? [])) as ApiField[];
   return list.find((f) => Number(f.id) === id) ?? null;
 }
@@ -71,6 +73,7 @@ export async function POST(req: Request) {
   if (localModeOn()) return Response.json({ error: "Gallery photos are off in local mode: an upload attaches through S3's notification, which the local backend does not have. Cover photos have their own upload.", localMode: true }, { status: 503 });
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
+  if (devStagingOn() && auth.confined) return Response.json({ error: SANDBOX_CONFINED_REFUSAL }, { status: 403 });
 
   const url = new URL(req.url);
   const id = Number(url.searchParams.get("id"));
@@ -103,7 +106,7 @@ export async function POST(req: Request) {
   let uploadUrl: string;
   let returnedHeader: unknown;
   try {
-    const r = await apiWrite<{ uploadURL?: string; header?: unknown }>(ENV, "POST", "/files",
+    const r = await apiWrite<{ uploadURL?: string; header?: unknown }>(envNow(), "POST", "/files",
       filesRequestBody(kind, id, file.type), actor);
     if (!r?.uploadURL) throw new Error("POST /files returned no uploadURL.");
     uploadUrl = r.uploadURL;
@@ -114,6 +117,7 @@ export async function POST(req: Request) {
   }
 
   let parsed: URL;
+  const ENV = envNow();
   try { parsed = assertUploadHost(uploadUrl, ENV); }
   catch (e) {
     // A refused host is a 500 on OUR side, not the operator's fault, and nothing was uploaded.
@@ -141,7 +145,7 @@ export async function POST(req: Request) {
 
   const { outcome, error, logged } = await recordWrite(
     {
-      env: ENV, source: "Fields · photo upload", actorName: auth.email, actorEmail: auth.email,
+      env: envNow(), source: "Fields · photo upload", actorName: auth.email, actorEmail: auth.email,
       saveId: randomUUID(), matchId: null, matchName: `Field ${id}`,
       method: "PUT", path: `s3://${parsed.host}/${key}`,
       // NEVER the bytes and never the signed URL — the signature is a bearer credential for 50
@@ -204,6 +208,7 @@ export async function DELETE(req: Request) {
   if (localModeOn()) return Response.json({ error: "Gallery photos are off in local mode: an upload attaches through S3's notification, which the local backend does not have. Cover photos have their own upload.", localMode: true }, { status: 503 });
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
+  if (devStagingOn() && auth.confined) return Response.json({ error: SANDBOX_CONFINED_REFUSAL }, { status: 403 });
   const url = new URL(req.url);
   const id = Number(url.searchParams.get("id"));
   const imageId = Number(url.searchParams.get("imageId"));
@@ -225,7 +230,7 @@ export async function DELETE(req: Request) {
 
   const { outcome, error, logged } = await recordWrite(
     {
-      env: ENV, source: "Fields · photo delete", actorName: auth.email, actorEmail: auth.email,
+      env: envNow(), source: "Fields · photo delete", actorName: auth.email, actorEmail: auth.email,
       saveId: randomUUID(), matchId: null, matchName: `Field ${id}`,
       method: "DELETE", path: `/admin/fields/${id}/images?imageId[]=${imageId}`,
       body: { field_id: id, image_id: imageId }, keys: [], label: (k) => k,
@@ -234,7 +239,7 @@ export async function DELETE(req: Request) {
     },
     {
       readResource: async () => ({ field: await readField(id) }),
-      write: () => apiWrite(ENV, "DELETE", `/admin/fields/${id}/images?imageId[]=${imageId}`, undefined, actor),
+      write: () => apiWrite(envNow(), "DELETE", `/admin/fields/${id}/images?imageId[]=${imageId}`, undefined, actor),
       now: () => new Date().toISOString(),
     },
     supabaseLogStore(),

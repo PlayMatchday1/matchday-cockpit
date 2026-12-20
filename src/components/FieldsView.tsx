@@ -23,7 +23,9 @@ import { hasTownAfterStreet, type FieldGeocodeHit } from "@/lib/fieldAddress";
 import { isConfined } from "@/lib/cityConfinement";
 import FieldCoversSection from "@/components/covers/FieldCoversSection";
 import { useCoversStatus } from "@/components/covers/coversClient";
-import { LOCAL_PAGES } from "@/lib/matchEnv";
+import { FIELDS_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
+/** Not production: venue rows are production finance data keyed by field id, and local or staging ids are not production's. */
+const SANDBOX_PAGES = FIELDS_ENV !== "production";
 import {
   FORMATS, PITCH_OPTIONS, formatShort, recommendationReadout, missingRequired,
   updateBody, deleteBlock, validPhone, type UpcomingMatch,
@@ -388,7 +390,7 @@ export default function FieldsView() {
   /* LOAD THE VENUE PICTURE FOR THE OPEN FIELD. One GET, matchops-gated, so the section renders
    * with real values for a city manager who cannot change them. */
   const loadVenue = useCallback(async (fieldId: number | null) => {
-    if (confined || LOCAL_PAGES) return; // not drawn for a confined account; production finance rows in local mode
+    if (confined || SANDBOX_PAGES) return; // not drawn for a confined account; production finance rows in local mode or on staging
     const h = await headers(); if (!h) return;
     setVenueMsg(null); setVenuePick(null); setVenueMode("new");
     const r = await fetch(`/api/venues${fieldId ? `?fieldId=${fieldId}` : ""}`, { headers: h, cache: "no-store" });
@@ -582,7 +584,10 @@ export default function FieldsView() {
               : "Every pitch MatchDay plays on. Create one, edit one, or map it to a venue so its cost and revenue land somewhere."}
           </p>
         </div>
-        <span className="fv-live"><i />PRODUCTION · LIVE EDITS</span>
+        {/* THE BADGE IS THE TARGET (FIELDS_ENV), the same switch the server routes read. */}
+        {FIELDS_ENV === "production"
+          ? <span className="fv-live" data-testid="fv-env"><i />PRODUCTION · LIVE EDITS</span>
+          : <span className="fv-live fv-stage" data-testid="fv-env"><i />{FIELDS_ENV === "staging" ? "STAGING · GUARDED" : "LOCAL · SEED DATA"}</span>}
       </div>
 
       {err && <div className="fv-err" data-testid="fv-error">Couldn’t load fields: {err}</div>}
@@ -786,9 +791,11 @@ export default function FieldsView() {
           {/* THE VENUE HALF, TWO SECTIONS, hidden for a confined account (both write fin_venues) and replaced by a note in
               LOCAL MODE: the venue rows are PRODUCTION finance data keyed by field id, and the seed's field ids are real
               fields' ids (and /api/venues refuses in local mode). */}
-          {confined ? null : LOCAL_PAGES ? (
+          {confined ? null : SANDBOX_PAGES ? (
             <Sect title="Venue & cost" tag="Clubhouse only">
-              <p className="fv-lock" data-testid="fv-venue-local">Venues are off in local mode: they are production finance rows, and a seed field&rsquo;s id is a real field&rsquo;s id.</p>
+              <p className="fv-lock" data-testid="fv-venue-local">{LOCAL_PAGES
+                ? <>Venues are off in local mode: they are production finance rows, and a seed field&rsquo;s id is a real field&rsquo;s id.</>
+                : <>Venues are off on staging: they are production finance rows, and a staging field&rsquo;s id is not a production field&rsquo;s id.</>}</p>
             </Sect>
           ) : (<>
           <Sect title="Venue & cost" tag="Clubhouse only">
@@ -1055,7 +1062,7 @@ export default function FieldsView() {
               <div className="fv-locked" data-testid="fv-delete-block">
                 <span>⚠</span>
                 <div>
-                  <b>{delBlock.ok ? "This field has never hosted a match" : delBlock.reason}</b>
+                  <b>{delBlock.ok ? (SANDBOX_PAGES ? "Match history is not read in this mode" : "This field has never hosted a match") : delBlock.reason}</b>
                   {/* WHEN DELETE IS OFF, THE PANEL SAYS WHY (Ryan, 2026-11-12): a greyed button with no reason is what hid the bolt. */}
                   {!delBlock.ok && <span data-testid="fv-delete-off">Its past matches keep it, so it can be retired instead: gone from the app and from Clubhouse's planning pages, still on past matches and reports.</span>}
                   {!delBlock.ok && !data?.deleteEnabled && <span>{(data?.deleteOff ?? "Retiring is not available right now.").replace("Deleting", "Retiring")}</span>}
@@ -1318,6 +1325,8 @@ const CSS = `
 .fv-sub{color:#6E8076;margin:0}
 .fv-live{margin-left:auto;background:#0F3323;color:#fff;border-radius:999px;padding:7px 15px;font-size:12px;font-weight:700;white-space:nowrap}
 .fv-live i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#4FE07E;margin-right:8px}
+.fv-live.fv-stage{background:#FFF4D6;color:#8a6300;border:1px solid #E8C766}
+.fv-live.fv-stage i{background:#E0A100}
 .fv-err{background:#FDECE8;border:1px solid #F2C6BC;color:#A5321B;border-radius:10px;padding:12px 16px;margin-bottom:14px;font-size:13px}
 .fv-card{background:#fff;border:1px solid #E4EAE5;border-radius:10px;overflow:hidden}
 .fv-bar{display:flex;gap:9px;align-items:center;flex-wrap:wrap;padding:12px 18px;border-bottom:1px solid #EFF3EF}

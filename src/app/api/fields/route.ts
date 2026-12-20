@@ -19,7 +19,7 @@
  * stored row.
  */
 
-import { LOCAL_CONFINED_REFUSAL, localModeOn, localModeRefusal } from "@/lib/localMode";
+import { LOCAL_CONFINED_REFUSAL, SANDBOX_CONFINED_REFUSAL, devStagingRefusal, localModeRefusal, pagesEnv } from "@/lib/localMode";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { randomUUID } from "node:crypto";
@@ -82,8 +82,9 @@ async function upcomingOnField(env: "production" | "staging" | "local", id: numb
   return mergeUpcoming(id, live, (mirror.data ?? []) as { api_id: number; start_date: string; name: string | null }[]);
 }
 
-// LOCAL MODE (src/lib/localMode.ts): the local backend instead of production. Read per request, never cached.
-const envNow = (): "production" | "local" => (localModeOn() ? "local" : "production");
+// LOCAL MODE or DEV STAGING (src/lib/localMode.ts pagesEnv): the local backend or staging instead of production.
+// Read per request, never cached.
+const envNow = () => pagesEnv();
 
 export async function GET(req: Request) {
   const auth = await authenticateMatchOpsRead(req);
@@ -95,6 +96,7 @@ export async function GET(req: Request) {
     const id = Number(upcomingFor);
     if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "upcomingFor must be a field id" }, { status: 400 });
     if (envNow() === "local") return Response.json({ error: "Retiring is off in local mode: its check reads production matches." }, { status: 409 });
+    if (envNow() === "staging") return Response.json({ error: "Retiring is off while this dev server points at staging: its check reads production matches." }, { status: 409 });
     const inScope = await assertFieldInScope(boundOf(auth), id);
     if (!inScope.ok) return Response.json({ error: inScope.error }, { status: inScope.status });
     try {
@@ -108,13 +110,15 @@ export async function GET(req: Request) {
   /* LOCAL MODE: fields and cities from the local backend. The venue links and match counts are PRODUCTION Supabase
    * rows keyed by field id, and the seed's ids collide with real fields, so they are not read; Delete is off (its
    * guard is that count). */
-  if (envNow() === "local") {
+  /* DEV STAGING is read the same way: staging's field ids are not production's either. */
+  const sandbox = envNow();
+  if (sandbox !== "production") {
     // The seed's cities are not real cities, so a confined account has no market here (as on Gameday Ops).
-    if (auth.confined) return Response.json({ error: LOCAL_CONFINED_REFUSAL }, { status: 403 });
+    if (auth.confined) return Response.json({ error: sandbox === "local" ? LOCAL_CONFINED_REFUSAL : SANDBOX_CONFINED_REFUSAL }, { status: 403 });
     try {
       const [fields, cities] = await Promise.all([
-        listFields("local"),
-        apiGet<{ id: number; name: string }[]>("local", "/cities").catch(() => [] as { id: number; name: string }[]),
+        listFields(sandbox),
+        apiGet<{ id: number; name: string }[]>(sandbox, "/cities").catch(() => [] as { id: number; name: string }[]),
       ]);
       return Response.json({
         fields: fields.map((f) => ({
@@ -125,7 +129,10 @@ export async function GET(req: Request) {
           cover: f.cover ?? null, images: (f.images ?? []).map((i) => ({ id: i.id, url: i.url })), matchCount: 0,
         })),
         links: [], activeFieldIds: [], cities: cities.map((c) => ({ id: Number(c.id), name: c.name })),
-        deleteEnabled: false, deleteOff: "Delete is off in local mode: its check counts production matches.", localMode: true,
+        deleteEnabled: false,
+        deleteOff: sandbox === "local" ? "Delete is off in local mode: its check counts production matches."
+          : "Delete is off while this dev server points at staging: its check counts production matches.",
+        localMode: sandbox === "local", devStaging: sandbox === "staging",
       });
     } catch (e) {
       return Response.json({ error: e instanceof Error ? e.message.slice(0, 200) : "read failed" }, { status: 500 });
@@ -240,6 +247,7 @@ export async function POST(req: Request) {
   if (body.cityId == null || !Number.isInteger(body.cityId)) {
     return Response.json({ error: "cityId must be an integer" }, { status: 400 });
   }
+  if (envNow() === "staging" && auth.confined) return Response.json({ error: SANDBOX_CONFINED_REFUSAL }, { status: 403 });
   // THE MARKET BOUNDARY ON CREATE: a confined account creates fields in its own market's cities only.
   const cityOk = await assertCityInScope(boundOf(auth), Number(body.cityId));
   if (!cityOk.ok) return Response.json({ error: cityOk.error }, { status: cityOk.status });
@@ -291,6 +299,7 @@ export async function PUT(req: Request) {
 
   const id = Number(new URL(req.url).searchParams.get("id"));
   if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "id required" }, { status: 400 });
+  if (envNow() === "staging" && auth.confined) return Response.json({ error: SANDBOX_CONFINED_REFUSAL }, { status: 403 });
   // THE MARKET BOUNDARY ON UPDATE, before the body is even read: a US field id is refused.
   const inScope = await assertFieldInScope(boundOf(auth), id);
   if (!inScope.ok) return Response.json({ error: inScope.error }, { status: inScope.status });
@@ -344,6 +353,7 @@ export async function PUT(req: Request) {
  *      route requires it too, because a client-side confirmation is a courtesy. */
 export async function DELETE(req: Request) {
   { const local = localModeRefusal("Deleting a field (its guard counts production matches)"); if (local) return local; }
+  { const stg = devStagingRefusal("Deleting a field (its guard counts production matches)"); if (stg) return stg; }
   const auth = await authenticateMatchOpsRead(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 

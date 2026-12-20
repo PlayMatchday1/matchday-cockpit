@@ -17,3 +17,6 @@ const LOCAL_STAGING = DEV && process.env.NEXT_PUBLIC_DEV_MATCH_ENV === "staging"
 export const LOCAL_PAGES = DEV && process.env.NEXT_PUBLIC_MATCHDAY_LOCAL_API === "1";
 export const DRAWER_ENV: DrawerEnv = LOCAL_PAGES ? "local" : LOCAL_STAGING ? "staging" : "production";
 export const FULL_EDITOR_ENV: BadgeEnv = LOCAL_STAGING ? "staging" : "production";
+/* THE FIELDS PAGE follows the same two switches (Ryan, 2026-12-20): local mode, else dev staging, else production.
+ * Its routes take no env in the path; the server reads the same switches (src/lib/localMode.ts pagesEnv). */
+export const FIELDS_ENV: DrawerEnv = LOCAL_PAGES ? "local" : LOCAL_STAGING ? "staging" : "production";
