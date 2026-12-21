@@ -91,6 +91,13 @@ export const CREATE_KEYS = [
  *  API's, not ours — it matches the two Retool modals exactly. */
 export const UPDATE_KEYS = [...CREATE_KEYS, "orderPosition"] as const;
 
+/* NEW FIELD (Ryan, 2026-12-20; staging v946): isNew, a boolean on POST and PUT admin/fields and on the field
+ * response. While on, the app tags every match at this field NEW FIELD. NOT in CREATE_KEYS: production's create DTO
+ * refuses a key it does not know by name, so isNew travels only when the API has it (the route checks that it reads
+ * a boolean isNew back before sending one; a draft carries it only when the field it came from had one). */
+export const NEW_FIELD_KEY = "isNew" as const;
+export const NEW_FIELD_LABEL = "New field";
+
 /** The server's own required set — TWO fields. Everything else is optional to the API; the extra
  *  requirements on the form are ours, for data quality, and are enforced separately. */
 export const SERVER_REQUIRED = ["title", "cityId"] as const;
@@ -131,6 +138,8 @@ export function createBody(draft: Draft): Record<string, unknown> {
       : k === "lat" || k === "lng" ? Number(v)
       : v;
   }
+  // Off is the API's default, so a new field sends isNew only when it is switched on.
+  if (draft[NEW_FIELD_KEY] === true) out[NEW_FIELD_KEY] = true;
   return out;
 }
 
@@ -149,6 +158,10 @@ export function updateBody(orig: Draft, draft: Draft): Record<string, unknown> {
     if (String(prevNorm ?? "") === String(next ?? "")) continue;
     out[k] = next;
   }
+  // A switch is a change in either direction (off is a value here, not a cleared box), and only when both the
+  // loaded field and the draft have a real boolean: a field from an API without isNew never sends one.
+  if (typeof orig[NEW_FIELD_KEY] === "boolean" && typeof draft[NEW_FIELD_KEY] === "boolean"
+    && orig[NEW_FIELD_KEY] !== draft[NEW_FIELD_KEY]) out[NEW_FIELD_KEY] = draft[NEW_FIELD_KEY];
   return out;
 }
 

@@ -10424,3 +10424,15 @@ Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT
   its own edges. The Clubhouse previews implement exactly this (`src/lib/coverFraming.ts` focusCrop); the app is to
   match it. frontend-193 at 9ec453da does not read `coverFraming` yet: its THIS WEEK row (bandCrop.ts) is the same rule
   with x fixed at the centre and y from `coverFocusY` (0 to 1, not 0 to 100).
+
+## New field (isNew) and New match (isNewMatch) (staging v946, 2026-12-20)
+
+- **Shape.** Both booleans, default false, display only. `isNew` on CreateFieldDto / UpdateFieldDto and the field
+  responses: the NEW FIELD tag on the app's Home cards for every match at that field. `isNewMatch` on
+  CreateEventOrMatchDto / UpdateMatchDto and every match response DTO: the NEW MATCH tag; a copy starts with it off.
+  Staging's `/api-docs-json`, read 2026-12-20.
+- **Production's field create DTO refuses unknown keys by name**, so the Clubhouse sends `isNew` only after reading a
+  boolean `isNew` back from that API (`src/app/api/fields/route.ts`, 409 otherwise, nothing sent). `isNewMatch` is
+  guarded the same way as `featured` (`src/lib/match193Fields.ts`).
+- **LANDED on staging 2026-12-20**, each read back: field 259 Crockett High School `isNew` false → true → false
+  (Fields panel); match 14072 `isNewMatch` false → true (full editor) → false (match panel), `featured` stayed true.

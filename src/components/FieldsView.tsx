@@ -29,7 +29,7 @@ import { FIELDS_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
 const SANDBOX_PAGES = FIELDS_ENV !== "production";
 import {
   FORMATS, PITCH_OPTIONS, formatShort, recommendationReadout, missingRequired,
-  updateBody, deleteBlock, validPhone, type UpcomingMatch,
+  updateBody, deleteBlock, validPhone, type UpcomingMatch, NEW_FIELD_KEY, NEW_FIELD_LABEL,
   PHOTOS_READ_ONLY_NOTE, type Link,
 } from "@/lib/fieldsModel";
 
@@ -38,6 +38,8 @@ type Field = {
   description: string; parkingNote: string; lat: number | null; lng: number | null;
   cityId: number | null; cityName: string | null; recommendedPlayerCount: number | null;
   orderPosition: number | null; cover: string | null;
+  /** 1.93 New field: null when the API does not have it. */
+  isNew?: boolean | null;
   images: { id: number; url: string }[]; matchCount: number;
 };
 type Payload = {
@@ -60,6 +62,7 @@ const draftOf = (f: Field): Draft => ({
   zipcode: f.zipcode ?? "", description: f.description, parkingNote: f.parkingNote,
   lat: f.lat ?? "", lng: f.lng ?? "", recommendedPlayerCount: f.recommendedPlayerCount ?? "",
   orderPosition: f.orderPosition ?? "",
+  ...(typeof f.isNew === "boolean" ? { [NEW_FIELD_KEY]: f.isNew } : {}),
 });
 
 /* THE SAME SHAPE EITHER WAY, so the form does not branch on whether a venue exists yet. */
@@ -266,7 +269,9 @@ export default function FieldsView() {
   }, [headers]);
 
   const openNew = () => {
-    setMode("new"); setCurId(null); setOrig(blank()); setDraft(blank());
+    // A new field starts with New field off, and has the switch only when the API's fields carry isNew.
+    const start = hasNewField ? { ...blank(), [NEW_FIELD_KEY]: false } : blank();
+    setMode("new"); setCurId(null); setOrig(start); setDraft(start);
     setPitches(1); setPhones([]); setPhoneIn(""); setResult(null); setConfirming(false); setRetireCheck(null); void loadVenue(null);
     setGeo({ state: "idle" });
     setOpen(true);
@@ -293,6 +298,8 @@ export default function FieldsView() {
   }, [data]);
 
   const set = (k: string, v: unknown) => setDraft((d) => ({ ...d, [k]: v }));
+  /** The API has New field (staging v946): its field rows carry a boolean isNew. */
+  const hasNewField = (data?.fields ?? []).some((f) => typeof f.isNew === "boolean");
 
   /* ONE NOMINATIM REQUEST PER SEARCH: only on Enter or the Search button, never while typing, and
    * not again while one is in flight. No retry; a failure says so and the fields stay typeable. */
@@ -686,6 +693,16 @@ export default function FieldsView() {
                 <input data-testid="fv-order" type="number" disabled={mode === "new"}
                   value={String(draft.orderPosition ?? "")} onChange={(e) => set("orderPosition", e.target.value)} />
               </F>
+              {/* 1.93 NEW FIELD, only when the API has isNew: the app tags every match here NEW FIELD while it is on. */}
+              {typeof draft[NEW_FIELD_KEY] === "boolean" && (
+                <F label={NEW_FIELD_LABEL}>
+                  <span className={"fv-sw" + (draft[NEW_FIELD_KEY] ? " on" : "")}>
+                    <input type="checkbox" data-testid="fv-new-field" aria-label={NEW_FIELD_LABEL}
+                      checked={draft[NEW_FIELD_KEY] === true} onChange={(e) => set(NEW_FIELD_KEY, e.target.checked)} />
+                    <i />
+                  </span>
+                </F>
+              )}
             </div>
           </Sect>
 
@@ -1383,6 +1400,13 @@ const CSS = `
 .fv-x{margin-left:auto;border:1px solid #E4EAE5;background:#fff;border-radius:8px;padding:7px 14px;font:inherit;font-weight:700;color:#3C4F44;cursor:pointer}
 .fv-drbody{flex:1;overflow:auto;padding:0 0 24px}
 .fv-g2{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+.fv-sw{position:relative;display:inline-block;width:44px;height:26px;margin-top:2px}
+.fv-sw input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer;z-index:1}
+.fv-sw i{position:absolute;inset:0;border-radius:999px;background:#d6e0da;transition:background .12s}
+.fv-sw i::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.22);transition:left .12s}
+.fv-sw.on i{background:#35c07a}
+.fv-sw.on i::after{left:21px}
+.fv-sw input:focus-visible + i{outline:2px solid #1a7f55;outline-offset:2px}
 .fv-g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px 16px}
 /* ── NO :global() IN THIS BLOCK. EVER. THE RULE, AND WHY — MEASURED 2026-09-10 ────────────────
    This CSS is a VARIABLE handed to <style jsx>{CSS}</style>, so the babel plugin cannot analyse

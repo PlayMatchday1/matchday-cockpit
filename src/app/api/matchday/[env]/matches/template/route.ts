@@ -14,7 +14,7 @@ import { fieldCityInScope } from "@/lib/fieldScope";
 import { CONFINED_CITY_ERROR } from "@/lib/cityConfinement";
 import { newMatchTemplate } from "@/lib/newMatchFromField";
 import { rosterOptions } from "@/lib/managerAssign";
-import { FEATURED_KEY, FIELD_NUMBER_KEY, NOT_TOURNAMENT_KEY, hasFeatured, hasFieldNumber, hasNotTournament } from "@/lib/match193Fields";
+import { FEATURED_KEY, FIELD_NUMBER_KEY, NEW_MATCH_KEY, NOT_TOURNAMENT_KEY, hasFeatured, hasFieldNumber, hasNewMatch, hasNotTournament } from "@/lib/match193Fields";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -68,6 +68,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
     if (hasNotTournament(row)) match[NOT_TOURNAMENT_KEY] = false;
     if (hasFieldNumber(row)) match[FIELD_NUMBER_KEY] = null;
     if (hasFeatured(row)) match[FEATURED_KEY] = false;
+    if (hasNewMatch(row)) match[NEW_MATCH_KEY] = false;
     return Response.json({ match, fields: fieldList, players: [], managers, managersAllCities },
       { headers: { "Cache-Control": "no-store" } });
   } catch (e) {

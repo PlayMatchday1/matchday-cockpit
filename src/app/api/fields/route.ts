@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { apiGet, apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import {
-  createBody, updateBody, CREATE_KEYS, UPDATE_KEYS, deleteBlock, mergeUpcoming, retireBlock, type Link,
+  createBody, updateBody, CREATE_KEYS, UPDATE_KEYS, NEW_FIELD_KEY, NEW_FIELD_LABEL, deleteBlock, mergeUpcoming, retireBlock, type Link,
 } from "@/lib/fieldsModel";
 import { fieldScopeFor, fieldCityInScope, type Bound } from "@/lib/fieldScope";
 import { assertFieldInScope, assertCityInScope } from "@/lib/fieldScopeServer";
@@ -49,6 +49,8 @@ type ApiField = {
   zipcode: number | null; description: string | null; parkingNote: string | null;
   lat: number | null; lng: number | null; cityId: number | null;
   recommendedPlayerCount: number | null; orderPosition: number | null;
+  /** 1.93 (staging v946). Absent on an API without it. */
+  isNew?: boolean;
   cover: string | null; images?: { id: number; url: string }[] | null;
   city?: { id?: number; abbr?: string | null; name?: string | null } | null;
 };
@@ -126,6 +128,7 @@ export async function GET(req: Request) {
           zipcode: f.zipcode ?? null, description: f.description ?? "", parkingNote: f.parkingNote ?? "",
           lat: f.lat ?? null, lng: f.lng ?? null, cityId: f.cityId ?? null, cityName: f.city?.name ?? null,
           recommendedPlayerCount: f.recommendedPlayerCount ?? null, orderPosition: f.orderPosition ?? null,
+          isNew: typeof f.isNew === "boolean" ? f.isNew : null,
           cover: f.cover ?? null, images: (f.images ?? []).map((i) => ({ id: i.id, url: i.url })), matchCount: 0,
         })),
         links: [], activeFieldIds: [], cities: cities.map((c) => ({ id: Number(c.id), name: c.name })),
@@ -209,6 +212,7 @@ export async function GET(req: Request) {
         cityName: f.city?.name ?? null,
         recommendedPlayerCount: f.recommendedPlayerCount ?? null,
         orderPosition: f.orderPosition ?? null,
+        isNew: typeof f.isNew === "boolean" ? f.isNew : null,
         cover: f.cover ?? null, images: (f.images ?? []).map((i) => ({ id: i.id, url: i.url })),
         matchCount: counts.get(Number(f.id)) ?? 0,
       })),
@@ -252,6 +256,14 @@ export async function POST(req: Request) {
   const cityOk = await assertCityInScope(boundOf(auth), Number(body.cityId));
   if (!cityOk.ok) return Response.json({ error: cityOk.error }, { status: cityOk.status });
 
+  // NEW FIELD only to an API that has it: one more key on a create DTO that lacks it is a 400 that kills the create.
+  if (NEW_FIELD_KEY in body) {
+    const rows = await listFields(envNow()).catch(() => [] as ApiField[]);
+    if (!rows.some((f) => typeof f.isNew === "boolean")) {
+      return Response.json({ error: `This MatchDay API has no "${NEW_FIELD_LABEL}" setting yet. Nothing was sent.` }, { status: 409 });
+    }
+  }
+
   const saveId = randomUUID();
   let newId: number | null = null;
 
@@ -264,7 +276,7 @@ export async function POST(req: Request) {
       actorName: auth.email, actorEmail: auth.email, saveId,
       matchId: null, matchName: null,
       method: "POST", path: "/admin/fields",
-      body, keys: [...CREATE_KEYS], label: (k) => k,
+      body, keys: [...CREATE_KEYS, NEW_FIELD_KEY], label: (k) => k,
       applied: (_before, after) => after.found === true,
     },
     {
@@ -316,6 +328,12 @@ export async function PUT(req: Request) {
   // NOT APPLIED, said plainly. An empty diff means nothing changed; sending it would be a write
   // with no content and a 2xx that means nothing.
   if (keys.length === 0) return Response.json({ verdict: "NOT APPLIED", reason: "nothing changed", id }, { status: 200 });
+  if (NEW_FIELD_KEY in body) {
+    const now = await readBack(envNow(), id);
+    if (typeof now?.isNew !== "boolean") {
+      return Response.json({ error: `This MatchDay API has no "${NEW_FIELD_LABEL}" setting yet. Nothing was sent.` }, { status: 409 });
+    }
+  }
 
   const saveId = randomUUID();
   const { outcome, error, logged } = await recordWrite(
@@ -324,7 +342,7 @@ export async function PUT(req: Request) {
       actorName: auth.email, actorEmail: auth.email, saveId,
       matchId: null, matchName: null,
       method: "PUT", path: `/admin/fields/${id}`,
-      body, keys: [...UPDATE_KEYS], label: (k) => k,
+      body, keys: [...UPDATE_KEYS, NEW_FIELD_KEY], label: (k) => k,
       // EVERY KEY WE SENT MUST BE WHAT THE LIST NOW SAYS. Not "did it 2xx".
       applied: (_before, after) => keys.every((k) => String((after as Record<string, unknown>)[k] ?? "") === String(body[k] ?? "")),
     },

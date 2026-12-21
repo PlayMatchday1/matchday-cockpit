@@ -39,7 +39,7 @@ import { DRAWER_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
 import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
-  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured } from "@/lib/match193Fields";
+  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch } from "@/lib/match193Fields";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
   parseWall, buildWall, movePair, moveEnd, durationLabel, whenError, wallInputsReady,
@@ -95,7 +95,7 @@ const STAGED_KEYS = [
   "firstMatchFreeEnabled",
   /* 1.93, ABSENT ON PRODUCTION, the same way (match193Fields.ts): Not a tournament, the field number and
    * Featured. Seeded null when the API has none, equal to the absent original, and their controls not rendered. */
-  "notTournament", "fieldNumber", "featured",
+  "notTournament", "fieldNumber", "featured", "isNewMatch",
   "maxPlayerCount",
   "fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h",
   "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", "maxTeamSize2Team", "maxTeamSize4Team",
@@ -106,7 +106,7 @@ const STAGED_KEYS = [
 const LABELS: Record<string, string> = {
   name: "Match name", type: "Type", category: "Category", managerId: "Manager", secondManagerId: "Second manager", fieldId: "Field",
   registrationPrice: "Price", additionalSpotPrice: "Spot price", guestCount: "Guest count", isFreeMember: "Free to member", firstMatchFreeEnabled: "Free first match",
-  notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL, featured: FEATURED_LABEL,
+  notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL, featured: FEATURED_LABEL, isNewMatch: NEW_MATCH_LABEL,
   maxPlayerCount: "Max players", fakeSpotLeft36h: "Shown-left 36 H", fakeSpotLeft24h: "Shown-left 24 H",
   fakeSpotLeft12h: "Shown-left 12 H", fakeSpotLeft6h: "Shown-left 6 H", fakeSpotLeft3h: "Shown-left 3 H",
   autoCanceled: "Auto-cancel", autoCanceledMinutes: "Auto-cancel minutes", minPlayerCount: "Min players",
@@ -1378,7 +1378,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
         <fieldset className="mp-fs" disabled={!mayWrite} data-testid="mp-fieldset">
         <div className="mp-body">
           {/* MATCH */}
-          <Section title="MATCH" dirty={secDirty(["name", "type", "category", "managerId", "secondManagerId", "fieldId", FIELD_NUMBER_KEY, FEATURED_KEY])}>
+          <Section title="MATCH" dirty={secDirty(["name", "type", "category", "managerId", "secondManagerId", "fieldId", FIELD_NUMBER_KEY, FEATURED_KEY, NEW_MATCH_KEY])}>
             <label className="mp-f"><span className="mp-lb">MATCH NAME</span>
               <input data-testid="mp-name" value={String(cur.name ?? "")} className={isDirty("name") ? "mp-chg" : ""} onChange={(e) => setField("name", e.target.value)} /></label>
             {/* CATEGORY. Staged like every other field here — it enters the diff, shows the dirty
@@ -1425,10 +1425,19 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                     className={isDirty(FIELD_NUMBER_KEY) ? "mp-chg" : ""} onChange={(e) => setField(FIELD_NUMBER_KEY, e.target.value)} /></label>
               )}
             </div>
-            {/* 1.93 FEATURED, only when the API has it (match193Fields.ts). */}
-            {hasFeatured(orig) && (
-              <Toggle id="mp-featured" on={cur[FEATURED_KEY] === true} dirty={isDirty(FEATURED_KEY)}
-                onToggle={(v) => setField(FEATURED_KEY, v)} title={FEATURED_LABEL} />
+            {/* 1.93 FEATURED and NEW MATCH, each only when the API has it (match193Fields.ts): grid cells side by side,
+                the label above like every other cell, no help text. */}
+            {(hasFeatured(orig) || hasNewMatch(orig)) && (
+              <div className="mp-grid">
+                {hasFeatured(orig) && (
+                  <GridSwitch id="mp-featured" label={FEATURED_LABEL} on={cur[FEATURED_KEY] === true} dirty={isDirty(FEATURED_KEY)}
+                    onToggle={(v) => setField(FEATURED_KEY, v)} />
+                )}
+                {hasNewMatch(orig) && (
+                  <GridSwitch id="mp-new-match" label={NEW_MATCH_LABEL} on={cur[NEW_MATCH_KEY] === true} dirty={isDirty(NEW_MATCH_KEY)}
+                    onToggle={(v) => setField(NEW_MATCH_KEY, v)} />
+                )}
+              </div>
             )}
             {/* COVER PHOTO (feature/field-covers): its own commit, outside this panel's staged diff. Keyed on the
                 SAVED field, so a landed field change (which puts the match back on Default) reloads it. Renders
@@ -2791,7 +2800,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
 function shownVal(k: string, v: unknown, managers: Manager[]): string {
   if (MONEY_KEYS.has(k)) return v == null || v === "" ? "—" : "$" + centsToDollars(v);
   if (k === "managerId" || k === "secondManagerId") return v == null || v === "" ? "none" : (managers.find((m) => m.id === Number(v))?.name ?? `id ${v}`);
-  if (TOGGLE_KEYS.has(k) || k === FIRST_MATCH_FREE_KEY || k === NOT_TOURNAMENT_KEY || k === FEATURED_KEY) return v ? "on" : "off";
+  if (TOGGLE_KEYS.has(k) || k === FIRST_MATCH_FREE_KEY || k === NOT_TOURNAMENT_KEY || k === FEATURED_KEY || k === NEW_MATCH_KEY) return v ? "on" : "off";
   if (k === "maxTeamSize2Team") return `${Number(v) / 2} v ${Number(v) / 2} (${v})`;
   if (k === "maxTeamSize4Team") return `${Number(v) / 4} each (${v})`;
   if (k === "type") return EXPOSED_TYPES[String(v)] ?? String(v);
@@ -2834,6 +2843,19 @@ function Section({ title, dirty, children }: { title: string; dirty?: boolean; c
         {dirty && <span className="mp-dirty" title="unsaved change" />}
       </button>
       <div className="mp-secbd" hidden={!open}>{children}</div>
+    </div>
+  );
+}
+
+/** A switch as a grid cell: the uppercase label above it, like the inputs beside it, and nothing else. */
+function GridSwitch({ id, label, on, dirty, onToggle }: { id: string; label: string; on: boolean; dirty?: boolean; onToggle: (v: boolean) => void }) {
+  return (
+    <div className="mp-f">
+      <span className="mp-lb">{label.toUpperCase()}{dirty ? " \u2022" : ""}</span>
+      <label className={"mp-tog mp-tog-cell" + (on ? " on" : "")}>
+        <input type="checkbox" data-testid={id} checked={on} aria-label={label} onChange={(e) => onToggle(e.target.checked)} />
+        <span className="mp-knob" />
+      </label>
     </div>
   );
 }
@@ -2989,6 +3011,7 @@ const CSS = `
 .mp-tog.on .mp-knob{background:#35c07a}
 .mp-tog.on .mp-knob::after{left:21px}
 .mp-tog.ro{cursor:not-allowed;opacity:.6}
+.mp-tog.mp-tog-cell{min-height:0;width:max-content}
 .mp-tog input:focus-visible + .mp-knob{outline:2px solid var(--focus);outline-offset:2px}
 .mp-tt b{display:block;font-size:14px;font-weight:800}
 .mp-tt em{display:block;font-style:normal;font-size:12px;color:var(--ink3);margin-top:1px}

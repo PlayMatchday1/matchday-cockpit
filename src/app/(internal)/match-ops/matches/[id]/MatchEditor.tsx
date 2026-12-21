@@ -20,7 +20,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
-  NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL } from "@/lib/match193Fields";
+  NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL, NEW_MATCH_KEY, NEW_MATCH_LABEL } from "@/lib/match193Fields";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, MONEY_KEYS as MONEY, TOGGLE_KEYS as TOGGLE, NULLABLE_NUM, fieldChanged, diffKeys, hasFirstMatchFree, pick } from "@/lib/matchEditModel";
 /* THE SAME MODEL MATCH PANEL USES. Two surfaces can open the same match and both write managerId;
  * giving each its own picker rule and its own confirmation wording is the two-paths-one-question
@@ -211,14 +211,15 @@ function specs(fields: FieldRow[], managers: { id: number; name: string; offCity
     // 1.93, only when the API sends it (match193Fields.ts): absent, there is no box and nothing is sent.
     { key: FIELD_NUMBER_KEY, group: "match", kind: "text", label: FIELD_NUMBER_LABEL, hint: FIELD_NUMBER_HINT, cond: (s) => FIELD_NUMBER_KEY in s },
     { key: "category", group: "match", kind: "select", label: "Category", opts: CATS },
-    // 1.93, only when the API sends it: rendered as a switch under the Match grid, never inside it.
-    { key: FEATURED_KEY, group: "match", kind: "toggle", label: FEATURED_LABEL, cond: (s) => FEATURED_KEY in s },
     { key: "type", group: "match", kind: "select", label: "Type", opts: TYPES },
     // A NAMED DROPDOWN, as the drawer had — not a raw id box. A currently-selected id that is NOT
     // in the list stays selected and labelled; it is never blanked, because blanking would report
     // a change nobody made and then save it.
     { key: "managerId", group: "match", kind: "select", label: "Manager 1", opts: mgrOpts },
     { key: "secondManagerId", group: "match", kind: "select", label: "Manager 2", opts: mgrOpts2, hint: "Leave empty if only one" },
+    // 1.93 switches, each only when the API sends it: grid cells side by side, the label above, no help text.
+    { key: FEATURED_KEY, group: "match", kind: "toggle", label: FEATURED_LABEL, cond: (s) => FEATURED_KEY in s },
+    { key: NEW_MATCH_KEY, group: "match", kind: "toggle", label: NEW_MATCH_LABEL, cond: (s) => NEW_MATCH_KEY in s },
     { key: "description", group: "match", kind: "textarea", label: "Description", wide: true },
     { key: "managerIntro", group: "match", kind: "textarea", label: "Manager intro", wide: true },
     { key: "registrationPrice", group: "price", kind: "money", label: "Price" },
@@ -588,7 +589,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
   // THE DRAWER BLOCKS week-nav and card-switching while edits pend, so dirtiness is reported up.
   useEffect(() => { onDirtyChange?.(changedKeys.length > 0); }, [changedKeys.length, onDirtyChange]);
 
-  const fmt = (k: string, v: unknown) => TOGGLE.has(k) || k === NOT_TOURNAMENT_KEY || k === FEATURED_KEY ? (v ? "on" : "off")
+  const fmt = (k: string, v: unknown) => TOGGLE.has(k) || k === NOT_TOURNAMENT_KEY || k === FEATURED_KEY || k === NEW_MATCH_KEY ? (v ? "on" : "off")
     : MONEY.has(k) ? money(v)
     : k === "category" ? (CATS.find((c) => c[0] === v)?.[1] ?? String(v))
     : k === "type" ? (TYPES.find((c) => c[0] === v)?.[1] ?? String(v))
@@ -773,6 +774,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     typeof state[FIELD_NUMBER_KEY] === "string" && String(state[FIELD_NUMBER_KEY]).trim() ? `field ${String(state[FIELD_NUMBER_KEY]).trim()}` : null,
     CATS.find((c) => c[0] === state.category)?.[1],
     state[FEATURED_KEY] === true ? "featured" : null,
+    state[NEW_MATCH_KEY] === true ? "new match" : null,
     mgrPick.find((m) => m.id === Number(state.managerId))?.name,
   ].filter(Boolean).join(" · ") || "not set";
   const sumMoney = [
@@ -827,6 +829,13 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       <div className="money"><span>$</span>
         <MoneyInput data-testid={`in-${f.key}`} cents={blank(state[f.key]) ? "" : (state[f.key] as number)}
           onCents={(v) => set(f.key, v)} /></div>
+    );
+    /* A SWITCH AS A GRID CELL (Featured, New match): the label above like every other cell, the switch below. */
+    else if (f.kind === "toggle") ctl = (
+      <div className="tg tg-cell">
+        <button type="button" data-testid={`in-${f.key}`} aria-pressed={!!state[f.key]} aria-label={f.label}
+          onClick={() => set(f.key, !state[f.key])}><i /></button>
+      </div>
     );
     else if (f.kind === "number") ctl = (
       <input type="number" data-testid={`in-${f.key}`} value={blank(state[f.key]) ? "" : String(state[f.key])}
@@ -1279,8 +1288,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                   one of the 100 matches carrying an off-roster manager carries one of 8 people on
                   NO city's roster — people this control never offered either. Two pages must not
                   disagree about what the manager picker is. */}
-              <div className="grid">{inGroup("match").filter((f) => f.kind !== "toggle").map(renderField)}</div>
-              {FEATURED_KEY in state ? renderToggle(inGroup("match").find((f) => f.key === FEATURED_KEY)!) : null}
+              <div className="grid">{inGroup("match").map(renderField)}</div>
               {mode === "create" ? (
                 <NewMatchCoverPicker fieldId={state?.fieldId ? Number(state.fieldId) : null} sourceId={sourceId ?? null}
                   value={coverPick} onChange={setCoverPick} />
@@ -1743,6 +1751,7 @@ const CSS = `
 .me .f.dirty input,.me .f.dirty select,.me .f.dirty textarea{border-color:var(--blueEdge);background:var(--blue)}
 .me .f.dirty label{color:var(--blueInk)}
 .me .tg{display:flex;align-items:center;gap:11px;padding:9px 0}
+.me .tg.tg-cell{padding:4px 0 0}
 .me .tg button{width:42px;height:24px;border-radius:99px;border:1px solid var(--line);background:var(--slot);position:relative;cursor:pointer;flex:none;padding:0}
 .me .tg button i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:left .12s}
 .me .tg button[aria-pressed=true]{background:var(--mint);border-color:#16C275}
