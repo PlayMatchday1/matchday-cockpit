@@ -484,7 +484,7 @@ export default function CitiesFieldsLens() {
         .rs-1{display:flex;align-items:baseline;gap:6px;font-size:12.5px;font-weight:700;white-space:nowrap}
         .rs-1 i{width:7px;height:7px;border-radius:50%;flex:none;align-self:center;background:currentColor}
         .rs-1 small{font-size:11.5px;font-weight:600;color:${C.muted}}
-        .rs-1.ok{color:${C.ok}} .rs-1.ok b{color:${C.ink};font-weight:700}
+        .rs-1.ok{color:${C.ok}} .rs-1.ok b{font-weight:700}
         .rs-1.over,.rs-1.over small{color:${C.critInk}}
         .rs-1.unset{color:${C.warnInk}}
         .rs-2{display:flex;align-items:baseline;gap:12px;margin-top:4px;padding-left:13px;font-size:12px}
