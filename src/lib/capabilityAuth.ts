@@ -12,7 +12,7 @@ import { type SupabaseClient } from "@supabase/supabase-js";
 import { resolveSessionUser, type AppUserRow } from "./adminAuth";
 import { can, denial, type Capability } from "./capabilities";
 import { confinedCity, assertConfinedRoute } from "./cityConfinement";
-import { isOpsAdmin } from "./opsLead";
+import { isOpsAdmin, isOpsLead } from "./opsLead";
 
 export type CapAuthResult =
   | {
@@ -28,10 +28,17 @@ export type CapAuthResult =
     }
   | { ok: false; status: number; error: string };
 
-export async function authenticateCapability(req: Request, cap: Capability): Promise<CapAuthResult> {
+/** authenticateCapability, and an Ops lead (opsLead.ts) passes whatever `cap` is. FOR AN OPS PAGE'S CONTROL THAT
+ *  ASKS A BOX OUTSIDE OPS: the Fields page's venue billing asks Finance (Ryan, 2026-12-22). An Ops lead is never
+ *  city-confined, so the route allowlist below does not come into it. */
+export function authenticateCapabilityOrOpsLead(req: Request, cap: Capability): Promise<CapAuthResult> {
+  return authenticateCapability(req, cap, true);
+}
+
+export async function authenticateCapability(req: Request, cap: Capability, orOpsLead = false): Promise<CapAuthResult> {
   const r = await resolveSessionUser(req);
   if (!r.ok) return r;
-  if (!can(r.row, cap, r.email)) {
+  if (!can(r.row, cap, r.email) && !(orOpsLead && isOpsLead(r.row))) {
     return { ok: false, status: 403, error: denial(r.row, cap, r.email) ?? "Not permitted." };
   }
   // THE SAME ALLOWLIST. "matchops" and "chats" gate seventeen routes outside the six pages —

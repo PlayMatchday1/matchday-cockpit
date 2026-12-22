@@ -28,6 +28,15 @@ export async function POST(req: Request) {
   if (cur.error || !cur.data) return Response.json({ error: "user not found" }, { status: 404 });
   const t = cur.data as { id: string; email: string; is_service_account: boolean; can_access_matchops: boolean; can_edit_matches: boolean; can_manage_players: boolean };
 
+  /* AN OPS LEAD'S OPS BOXES STAY TICKED (0288, opsLead.ts): the database re-ticks them, so unticking one here is
+   * refused with the reason instead of reading back unchanged. Its own read, select("*"), so a missing column is "no". */
+  if (body.canAccessMatchops === false || body.canEditMatches === false || body.canManagePlayers === false) {
+    const lead = await auth.supabase.from("app_users").select("*").eq("id", body.userId).maybeSingle();
+    if ((lead.data as Record<string, unknown> | null)?.is_ops_lead === true) {
+      return Response.json({ error: "Match Ops, Edit matches and Manage players come with Ops lead. Turn Ops lead off first." }, { status: 409 });
+    }
+  }
+
   // Desired next state (fall back to current when a flag is omitted).
   const nextMatchops = body.canAccessMatchops ?? t.can_access_matchops;
   let nextEdit = body.canEditMatches ?? t.can_edit_matches;

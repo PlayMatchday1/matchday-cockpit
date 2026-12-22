@@ -978,10 +978,6 @@ function HistoryModal({ venueName, files, onOpen, onRemove, onClose }: {
             ))}
           </ul>
         )}
-        <p className="m-0 px-5 py-3 text-[11px] leading-[1.5]" style={{ color: C.muted }}>
-          Newest first. The top file is the one Open schedule shows. Removing a file takes it off this list (and, if it is the top one,
-          the next one down becomes current); the file itself is kept in storage.
-        </p>
       </div>
     </div>
   );

@@ -11,9 +11,11 @@ import { confinementSummary, CONFINED_RAIL_KEYS } from "@/lib/cityConfinement";
 // The city rail's own list — the count in the sentence is its length, so the two cannot disagree.
 import { CITY_SECTIONS } from "@/app/(internal)/city/citySections";
 import { holdsCityManagerPreset } from "@/lib/cityManagerPreset";
+import { OPS_LEAD_GRANTS } from "@/lib/opsLead";
 import { holdsAllTabsPreset, allTabsPresetRefusal } from "@/lib/allTabsPreset";
 
 type PermissionKey =
+  | "is_ops_lead"
   | "can_change_manager_pay"
   | "can_send_messages"
   | "can_manage_promos"
@@ -258,7 +260,9 @@ export default function AdminUsersView() {
         alert(`${json.error ?? `HTTP ${res.status}`}\n\nOutcome: ${json.outcome ?? "UNKNOWN"} — the setting was not changed.`);
         return;
       }
-      setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, [key]: newValue } : u)));
+      // Turning Ops lead on ticks every Ops box in the database (0288's trigger): show them ticked.
+      const also = key === "is_ops_lead" && newValue ? Object.fromEntries(OPS_LEAD_GRANTS.map((k) => [k, true])) : {};
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, ...also, [key]: newValue } : u)));
       flash(user.id);
     } finally {
       setSavingId(null);
@@ -472,6 +476,12 @@ export default function AdminUsersView() {
                             <td key={c.key} className="px-2 py-2 align-middle text-center">
                               <div className="flex flex-col items-center gap-1">
                                 <ToggleBox on={matchops} disabled={disabled} onClick={() => togglePermission(u, c.key)} label={`Match Ops (read) access for ${u.email}`} />
+                                {/* OPS LEAD (0288, opsLead.ts): everything under Match Ops, every city, as an admin there. Never a
+                                    service account, a city manager or a city-limited account; the route and the database refuse too. */}
+                                <div className="flex items-center gap-1 pl-3" data-testid="ops-lead-box" title={u.is_service_account ? "A service account cannot be an Ops lead" : u.is_city_manager ? "A city manager cannot be an Ops lead" : u.city_identifier ? "A city-limited account cannot be an Ops lead" : "OPS LEAD: every page and action under Match Ops, in every city, the same as an admin there. Not Finance, Growth, Tech, Home, Org or User access."}>
+                                  <span className="text-[8px] leading-none text-deep-green/40">↳ Ops lead</span>
+                                  <ToggleBox on={!!u.is_ops_lead} disabled={!!u.is_service_account || !!u.is_city_manager || !!u.city_identifier} onClick={() => togglePermission(u, "is_ops_lead")} label={`OPS LEAD for ${u.email}`} />
+                                </div>
                                 {/* EDIT MATCHES — nested under Match Ops (the WRITE permission), disabled when read is off */}
                                 <div className="flex items-center gap-1 pl-3" title={u.is_service_account ? "The E2E service account can never hold EDIT MATCHES" : !matchops ? "Requires Match Ops" : "EDIT MATCHES — production writes"}>
                                   <span className="text-[8px] leading-none text-deep-green/40">↳ edit</span>

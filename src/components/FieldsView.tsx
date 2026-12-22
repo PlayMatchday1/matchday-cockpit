@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { supabase } from "@/lib/supabase";
-import { useAuth, canAccess } from "@/lib/useAuth";
+import { useAuth, canAccess, isOpsAdmin } from "@/lib/useAuth";
 import { hasTownAfterStreet, type FieldGeocodeHit } from "@/lib/fieldAddress";
 import { isConfined } from "@/lib/cityConfinement";
 import FieldCoversSection from "@/components/covers/FieldCoversSection";
@@ -143,7 +143,7 @@ export default function FieldsView() {
    * that matters is /api/venues, which checks can_access_finance server-side and refuses a
    * confined account before the is_admin term. */
   const { appUser } = useAuth();
-  const canFinance = canAccess(appUser, "finance");
+  const canFinance = canAccess(appUser, "finance") || isOpsAdmin(appUser); // Finance, or an Ops lead (opsLead.ts), as /api/venues decides
   /* A CONFINED ACCOUNT (Warsaw) SEES ITS MARKET'S FIELDS AND NONE OF THE US MONEY. The server does
    * the scoping (/api/fields filters the list and the cities, and sends no venue links); this flag
    * only decides what the page DRAWS: no Venue column, no Unmapped chip, no Venue and cost section,
@@ -782,7 +782,7 @@ export default function FieldsView() {
               control renders and says why it is locked, the way PlayerLookup does for EDIT CREDITS.
               THE REAL GATE IS THE ROUTE: /api/venues refuses POST and PATCH without
               can_access_finance, and capabilities.can() refuses a confined account before the
-              is_admin term. A disabled input is a courtesy. */}
+              admin term. An Ops lead passes it too (opsLead.ts). A disabled input is a courtesy. */}
           {/* THE VENUE HALF, TWO SECTIONS, hidden for a confined account (both write fin_venues) and replaced by a note in
               LOCAL MODE: the venue rows are PRODUCTION finance data keyed by field id, and the seed's field ids are real
               fields' ids (and /api/venues refuses in local mode). */}

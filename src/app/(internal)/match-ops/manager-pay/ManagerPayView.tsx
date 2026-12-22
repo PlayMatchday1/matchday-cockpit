@@ -499,9 +499,6 @@ export default function ManagerPayView() {
           })()}
         </div>
 
-        <div className="border-t px-4 py-3 text-[11.5px] leading-[1.65]" style={{ background: C.railB, borderColor: C.line, color: C.muted }}>
-          {footerText(payload)}
-        </div>
       </section>
 
       {addFor && (
@@ -977,31 +974,6 @@ function ConflictAliasRow({ email, first, last, onSaveAlias, onSaved }: { email:
 }
 
 function cssEscape(s: string): string { return s.replace(/["\\]/g, "\\$&"); }
-
-function footerText(p: ManagerPayWeekPayload): string {
-  const SOLO = 20, TOUR = 30, T = TOURNAMENT_THRESHOLD;
-  const total = p.cities.reduce((s, c) => s + c.matches.length, 0);
-  const cancelled = p.cities.reduce((s, c) => s + c.matches.filter((m) => m.isCancelled).length, 0);
-  const paid = p.cities.reduce((s, c) => s + c.matches.filter((m) => !m.isCancelled && managerNamesOf(m).length > 0).length, 0);
-  const unassigned = p.cities.reduce((s, c) => s + c.matches.filter(isUnassigned).length, 0);
-  return (
-    `A manager is paid ${money(SOLO)} for a match they run on their own, ${money(TOUR)} if that match is a tournament ` +
-    `(capacity ${T}+ players) run solo, and ${money(SOLO)} each when two run it together — so a co-managed tournament ` +
-    `costs ${money(SOLO * 2)} and a solo one costs ${money(TOUR)}; the tournament premium does not apply when co-managed. ` +
-    `Open a manager's row to see the rate each match paid and why. A co-managed match is worked twice and paid twice, so ` +
-    `the Matches worked column adds up to more than the number of matches — every total row names both figures. Cancelled ` +
-    `matches pay nothing, and neither does a match nobody was assigned to: of the ${total} matches on this week's calendar, ` +
-    `${cancelled} were cancelled and ${unassigned} have no manager, which is why ${paid} were paid. Player counts are sign-ups ` +
-    `as of the match, not a record of who actually played — MatchDay does not capture that. Adjustments are the only figures here ` +
-    `that are typed rather than derived; each shows its reason and the date it was entered, and one with no reason is flagged ` +
-    `amber. A row needs a look when a match in that city has nobody assigned (a red row under that city's managers), a manager ` +
-    `has no payroll email on file (a red chip by their name, which would bounce their Gusto row), or an adjustment was entered ` +
-    `with no reason. The Needs a look tile counts each once, under its most urgent kind, so the numbers add up to the things ` +
-    `and not to the reasons. Each city shows its week directly above its own managers: click a match to open the rows of the ` +
-    `managers who worked it, Hide week to fold one city's strip, or Pay only to fold them all and scan straight down the run. ` +
-    `The week runs Monday to Sunday and pays 2 days after it ends: ${dfull(p.weekStart)} – ${dfull(p.weekEnd)} pays ${dfull(p.payDate)}.`
-  );
-}
 
 function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
   return (

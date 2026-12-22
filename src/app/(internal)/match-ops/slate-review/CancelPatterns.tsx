@@ -95,20 +95,6 @@ function Patterns({ hm, codes, city }: { hm: { weeks: string[]; slots: SlotRow[]
 
   return (
     <>
-      {/* THE LEDE DESCRIBES WHAT IS ACTUALLY ON SCREEN. The desktop sentence talks about chips,
-          blank days and a week-by-week grid; none of those exist in the ranking, so repeating it
-          on a phone would describe a layout that is not there. Same window, same figures, the
-          collapse from cancellations to slots is the thing the phone version has to say, because
-          it is the difference between the two counts. */}
-      {isPhone ? (
-        <p className="m-0 mb-3 text-[12.5px]" style={{ color: C.muted }} data-testid="patterns-lede">
-          The last {wks.length} fully completed weeks ({first ? fmtWk(first) : ""} to {last ? fmtWk(addDays(last, 6)) : ""}): {totalCx} {totalCx === 1 ? "cancellation" : "cancellations"} across {rankedCount} {rankedCount === 1 ? "slot" : "slots"}. Worst first: how many of the {wks.length} weeks the slot died, then how many people were on it. A slot that died once is not a pattern, so those sit behind the button at the end.
-        </p>
-      ) : (
-        <p className="m-0 mb-3.5 text-[12.5px]" style={{ color: C.muted }} data-testid="patterns-lede">
-          Every cancelled match, week by week, over the last {wks.length} fully completed weeks ({first ? fmtWk(first) : ""} to {last ? fmtWk(addDays(last, 6)) : ""}): {totalCx} {totalCx === 1 ? "cancellation" : "cancellations"}. Darker means the same slot cancelled in more of those weeks; the count is printed on every chip too. A blank day had none. Each chip reads field, time, and spots already booked.
-        </p>
-      )}
       {/* ── ON A PHONE, A RANKING ──────────────────────────────────────────────────────────────
           The seven-column grid gives each day 39.7px (page px-5 → 350, card padding → 314,
           six 6px gaps → 278, ÷ 7), and the chip inside carries overflowWrap:anywhere, which is

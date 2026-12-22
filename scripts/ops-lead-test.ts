@@ -15,6 +15,7 @@ import { can } from "../src/lib/capabilities";
 import { matchOpsReadGate } from "../src/lib/matchOpsAuth";
 import { deriveMatchOpsFlags } from "../src/lib/adminAuth";
 import { canEditFieldRecords } from "../src/lib/fieldOpsWriteRules";
+import { appAccess, canChangeManagerPay } from "../src/lib/appModel";
 
 let n = 0;
 const t = (name: string, fn: () => void) => { fn(); n++; console.log(`  ✓ ${name}`); };
@@ -50,6 +51,8 @@ for (const cap of ["matchops", "chats", "membership", "editMatches", "managePlay
 for (const cap of ["finance", "growth", "tech", "home", "lifecycle", "org", "grantAccess"] as const) {
   t(`can(${cap}) stays shut`, () => assert.equal(can(LEAD, cap, LEAD.email), false));
 }
+t("the staff app reads matches and changes manager pay with no box ticked", () => { assert.equal(appAccess(LEAD, null).canReadMatches, true); assert.equal(appAccess(LEAD, null).tier, "operator"); assert.equal(canChangeManagerPay(LEAD, false), true); });
+t("  …and a plain account with no boxes does neither (the control)", () => { assert.equal(appAccess({ id: "9" }, null).canReadMatches, false); assert.equal(canChangeManagerPay({ id: "9" }, false), false); });
 t("Field Ops: the record is editable (pencil, trash, Add contact, + Add field, the end date)", () => assert.equal(canEditFieldRecords({ isAdmin: isOpsAdmin(LEAD), isCityManager: false }), true));
 t("  …and not for a plain Match Ops account (the control)", () => assert.equal(canEditFieldRecords({ isAdmin: isOpsAdmin(PLAIN), isCityManager: false }), false));
 
@@ -59,10 +62,10 @@ const ROOTS = [
   "src/app/(internal)/match-ops",
   ...["field-ops", "matchday", "crm", "match-chats", "lookup", "promos", "reviews", "inventory", "veo", "manager-pay", "city-check-ins",
     "match-promotion", "lapsed-spots", "applications", "offers", "schedule-master", "partner-dashboards", "community", "matchops",
-    "membership", "slate-notes", "last-week-by-city", "covers", "admin/disputes"].map((d) => `src/app/api/${d}`),
+    "membership", "slate-notes", "last-week-by-city", "covers", "admin/disputes", "venues", "app"].map((d) => `src/app/api/${d}`),
 ];
 const FILES = ["CitiesFieldsLens", "InventoryDashboard", "MatchPanel", "MembersView", "CheckInsStatusCard", "GamedayBoard", "PlayerLookup", "PromoCodes",
-  "DisputesView", "ApplicationsView", "VeoMasterSchedule", "VeoDayOps", "AdminGuard", "PagePermissionGuard"].map((f) => `src/components/${f}.tsx`)
+  "DisputesView", "ApplicationsView", "FieldsView", "VeoMasterSchedule", "VeoDayOps", "AdminGuard", "PagePermissionGuard"].map((f) => `src/components/${f}.tsx`)
   .concat(["useDisputesCount", "useBotQuestionsCount", "usePartnerDashboardsCount", "useManagerPayAttnCount", "useCrmAwaitingCount", "useCrmUnreadCount"].map((f) => `src/lib/${f}.ts`));
 /** file -> [how many terms, why each is not an Ops "admins only"]. */
 const ALLOWED: Record<string, [number, string]> = {
@@ -71,6 +74,8 @@ const ALLOWED: Record<string, [number, string]> = {
   "src/app/(internal)/match-ops/slate-review/LastWeekByCityView.tsx": [1, "city manager and not an admin: hides the city filter"],
   "src/app/(internal)/match-ops/manager-pay/ManagerPayView.tsx": [1, "payload.isAdmin, set by the server for everyone the route admits"],
   "src/app/api/crm/threads/[id]/assign/route.ts": [1, "the assignee: an admin, the Chats box, or an Ops lead (isOpsLead, same line)"],
+  "src/app/api/app/view-as/route.ts": [1, "the role label on the View as list (\"Admin\"); starting a View as stays admins only, in viewAs.ts"],
+  "src/app/api/app/dev/sign-in/route.dev.ts": [1, "the local dev sign-in's list of grants it refuses to carry; not a check"],
   "src/components/AdminGuard.tsx": [4, "the non-Ops admin guard, and city manager and not an admin; an Ops page passes `ops`"],
   "src/components/PagePermissionGuard.tsx": [2, "city manager and not an admin: the Not for your role notice"],
 };
