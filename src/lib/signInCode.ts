@@ -51,5 +51,35 @@ export function smsGate(isStaffNumber: boolean, recent: readonly Date[], now: Da
   return { send: true };
 }
 
+/* ── WHO THE CODE IS SENT FROM (Ryan, 2026-12-22) ─────────────────────────────────────────────
+ * A US or Canada number (+1) gets the code from our own number (TELNYX_FROM_NUMBER, the 10DLC one), as
+ * always. Any other number gets it the way the MatchDay backend sends its texts abroad: through the
+ * Telnyx messaging profile (TELNYX_MESSAGING_PROFILE_ID, the same setting name and value as the
+ * backend's) under the sender name set in TELNYX_INTL_SENDER ("Matchday" on the backend's texts to
+ * Poland and Portugal). Nothing is hardcoded: with either setting missing the code still goes from our
+ * own number, and the hook says so in the log, because a US number may not reach that country. */
+export type CodeSender =
+  | { route: "us"; from: string }
+  | { route: "intl"; from: string; messaging_profile_id: string }
+  | { route: "intl-not-configured"; from: string; missing: string[] };
+
+export function codeSender(e164: string, cfg: { fromNumber: string; profileId?: string | null; intlSender?: string | null }): CodeSender {
+  if (e164.startsWith("+1")) return { route: "us", from: cfg.fromNumber };
+  const profileId = (cfg.profileId ?? "").trim(), sender = (cfg.intlSender ?? "").trim();
+  if (profileId && sender) return { route: "intl", from: sender, messaging_profile_id: profileId };
+  return { route: "intl-not-configured", from: cfg.fromNumber, missing: [...(profileId ? [] : ["TELNYX_MESSAGING_PROFILE_ID"]), ...(sender ? [] : ["TELNYX_INTL_SENDER"])] };
+}
+
+/** What Telnyx said when it refused a send, word for word, for the log: the HTTP status and each error's
+ *  code, title and detail. Never the number or the text. */
+export function telnyxErrorWords(e: unknown): string {
+  const x = e as { status?: number; error?: { errors?: { code?: unknown; title?: unknown; detail?: unknown }[] }; message?: string } | null;
+  const errs = x?.error?.errors;
+  const said = Array.isArray(errs) && errs.length
+    ? errs.map((r) => [r.code, r.title, r.detail].filter((v) => v != null && v !== "").join(" · ")).join(" | ")
+    : x?.message ?? String(e);
+  return `HTTP ${x?.status ?? "?"}: ${said}`;
+}
+
 /** The one reply the app shows after asking for a code, staff number or not. */
 export const PHONE_START_REPLY = "If this number is on a MatchDay staff account, a code is on its way.";

@@ -8,7 +8,7 @@
  * The last block is two source assertions, narrowed to the pairing, because the ingest's row and the
  * hook's order of operations sit behind a database and are not observable inside the gate. */
 import { readFileSync } from "node:fs";
-import { signInCodeText, isSignInCodeText, redactForLog, SIGN_IN_CODE_REDACTED, smsGate, CODES_PER_HOUR } from "@/lib/signInCode";
+import { signInCodeText, isSignInCodeText, redactForLog, SIGN_IN_CODE_REDACTED, smsGate, CODES_PER_HOUR, codeSender, telnyxErrorWords } from "@/lib/signInCode";
 import { signStandardWebhook, verifyStandardWebhook } from "@/lib/standardWebhook";
 
 let pass = 0, fail = 0;
@@ -83,6 +83,20 @@ yes("the hook records the request before it decides", recordAt > 0 && recordAt <
 yes("…and decides before it sends", gateAt > 0 && gateAt < sendAt, `${gateAt} ${sendAt}`);
 yes("…and verifies the signature before anything else", hook.indexOf("verifyStandardWebhook(") < hook.indexOf('from("app_users")'));
 yes("…and sends the template, not a hand-written text", /text: signInCodeText\(otp\)/.test(hook));
+
+// WHO THE CODE IS SENT FROM (2026-12-22): +1 from our own number; anywhere else through the messaging profile.
+const CFG = { fromNumber: "+15125550100", profileId: "prof-1", intlSender: "Matchday" };
+is("a US number is sent from our own number, no profile", codeSender("+15125550123", CFG), { route: "us", from: "+15125550100" });
+is("a Canadian number too (+1)", codeSender("+14165550123", CFG).route, "us");
+is("Colombia goes through the profile under the sender name", codeSender("+573001234567", CFG), { route: "intl", from: "Matchday", messaging_profile_id: "prof-1" });
+is("Portugal too", codeSender("+351911000000", CFG).route, "intl");
+is("Spain too", codeSender("+34600000000", CFG).route, "intl");
+is("with no profile set it falls back to our number and names what is missing", codeSender("+573001234567", { ...CFG, profileId: "" }), { route: "intl-not-configured", from: "+15125550100", missing: ["TELNYX_MESSAGING_PROFILE_ID"] });
+is("…and with no sender name", (codeSender("+573001234567", { ...CFG, intlSender: null }) as { missing: string[] }).missing, ["TELNYX_INTL_SENDER"]);
+is("CONTROL: a US number never takes the fallback, whatever is set", codeSender("+15125550123", { fromNumber: "+15125550100" }).route, "us");
+is("Telnyx's refusal is logged word for word", telnyxErrorWords({ status: 400, error: { errors: [{ code: "40305", title: "Invalid 'from' address", detail: "The sender is not valid for this destination." }] } }),
+  "HTTP 400: 40305 · Invalid 'from' address · The sender is not valid for this destination.");
+is("…and a failure with no Telnyx body keeps its own message", telnyxErrorWords(new Error("socket hang up")), "HTTP ?: socket hang up");
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

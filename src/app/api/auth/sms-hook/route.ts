@@ -6,8 +6,10 @@
 // request. Every request is recorded in app_sms_code_requests, sent or not. Calling Supabase phone
 // sign-in directly, without the app, cannot get past this: Supabase has no other way to send.
 //
-// The text goes out through Telnyx from TELNYX_FROM_NUMBER (10DLC campaign C3O7LXE, use case
-// Mixed). Its body is signInCodeText, which the Telnyx ingest recognises and never stores.
+// The text goes out through Telnyx. To a +1 number: from TELNYX_FROM_NUMBER (10DLC campaign C3O7LXE,
+// use case Mixed). To any other country (2026-12-22): through the backend's messaging profile under
+// its sender name (signInCode.codeSender). A refused send is logged with Telnyx's own words and the
+// country code. Its body is signInCodeText, which the Telnyx ingest recognises and never stores.
 //
 // The code itself is never logged, returned, or written anywhere but the text message.
 
@@ -16,7 +18,8 @@ import { makeServerClient } from "@/lib/supabaseServer";
 import { normalizePhone } from "@/lib/phone";
 import { phoneLast4 } from "@/lib/changeLog";
 import { verifyStandardWebhook } from "@/lib/standardWebhook";
-import { signInCodeText, smsGate } from "@/lib/signInCode";
+import { parsePhoneNumberFromString } from "libphonenumber-js";
+import { codeSender, signInCodeText, smsGate, telnyxErrorWords } from "@/lib/signInCode";
 import { reviewCredentials } from "@/lib/reviewAccount";
 
 export const runtime = "nodejs";
@@ -75,14 +78,23 @@ export async function POST(req: Request) {
   const apiKey = process.env.TELNYX_API_KEY?.trim();
   const from = process.env.TELNYX_FROM_NUMBER?.trim();
   if (!apiKey || !from) return refuse(500, "Telnyx is not configured.");
+  const parsed = parsePhoneNumberFromString(phone);
+  const where = `+${parsed?.countryCallingCode ?? "?"} ${parsed?.country ?? "?"}`;
+  const sender = codeSender(phone, { fromNumber: from, profileId: process.env.TELNYX_MESSAGING_PROFILE_ID, intlSender: process.env.TELNYX_INTL_SENDER });
+  if (sender.route === "intl-not-configured") {
+    console.warn(`[sms-hook] ${where} ...${phoneLast4(phone)}: ${sender.missing.join(" and ")} not set, so this code goes from our US number and may not arrive`);
+  }
   try {
-    const sent = await new Telnyx({ apiKey }).messages.send({ from, to: phone, text: signInCodeText(otp) });
-    console.log(`[sms-hook] sent to ...${phoneLast4(phone)} message ${sent.data?.id ?? "?"}`);
+    const sent = await new Telnyx({ apiKey }).messages.send({
+      from: sender.from, to: phone, text: signInCodeText(otp),
+      ...(sender.route === "intl" ? { messaging_profile_id: sender.messaging_profile_id } : {}),
+    });
+    console.log(`[sms-hook] sent to ${where} ...${phoneLast4(phone)} via ${sender.route} message ${sent.data?.id ?? "?"} status ${sent.data?.to?.[0]?.status ?? "?"}`);
     // Supabase Auth refuses a bodyless 200 ("Missing Content-Type header") after the text has
     // already gone, so the sign-in fails; an empty JSON object is what it accepts.
     return Response.json({}, { status: 200 });
   } catch (e) {
-    console.error(`[sms-hook] Telnyx send failed to ...${phoneLast4(phone)}: ${e instanceof Error ? e.message : String(e)}`);
+    console.error(`[sms-hook] Telnyx send failed to ${where} ...${phoneLast4(phone)} via ${sender.route}: ${telnyxErrorWords(e)}`);
     return refuse(502, "The text could not be sent.");
   }
 }
