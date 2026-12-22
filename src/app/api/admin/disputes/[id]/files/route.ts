@@ -10,7 +10,7 @@
  *
  * Editing stops once the dispute is view only (submitted, closed, or past its due date), read fresh from Stripe.
  */
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { checkUpload, isFileField, isUploadPathFor, uploadPath, fileFieldLabel, lockOf } from "@/lib/disputePacketModel";
 import { readStripeDispute } from "@/lib/disputeStage";
@@ -24,7 +24,7 @@ const SOURCE = "Disputes · files";
 const missing = (m: string | undefined) => !!m && /dispute_uploads/i.test(m) && /(does not exist|schema cache|could not find)/i.test(m);
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return json({ error: auth.error }, auth.status);
   const { id } = await ctx.params;
   if (!/^(dp|du)_[A-Za-z0-9]+$/.test(id)) return json({ error: "not a dispute id" }, 400);

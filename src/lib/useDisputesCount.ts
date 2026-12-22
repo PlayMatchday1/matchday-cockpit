@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
-import { useAuth } from "@/lib/useAuth";
+import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 
 const POLL_MS = 60_000;
 
@@ -16,7 +16,7 @@ const POLL_MS = 60_000;
  *  response (shown grey). Ryan, 2026-12-16. `urgent` says which one it is. */
 export function useDisputesBadge(): { count: number; urgent: boolean } {
   const { appUser } = useAuth();
-  const enabled = !!appUser?.is_admin;
+  const enabled = isOpsAdmin(appUser);
   const [v, setV] = useState({ count: 0, urgent: false });
   const refetch = useCallback(async (force = false) => {
     if (!enabled) { setV({ count: 0, urgent: false }); return; }
@@ -46,7 +46,7 @@ export function useDisputesBadge(): { count: number; urgent: boolean } {
 
 export function useDisputesCount(): number {
   const { appUser } = useAuth();
-  const enabled = !!appUser?.is_admin;
+  const enabled = isOpsAdmin(appUser);
   const [count, setCount] = useState(0);
 
   const refetch = useCallback(async (force = false) => {

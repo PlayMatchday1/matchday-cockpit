@@ -2,7 +2,7 @@
 // page's top cards. Admins only. Read only; cached in disputesServer (3 minutes, one read in flight).
 // The list carries the cardholder's name, email and card last 4 as Stripe shows them, and our email (Ryan,
 // 2026-12-17: staff find the person in Stripe fast). IP and device appear only in /api/admin/disputes/[id].
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { listDisputes, DisputesReadError } from "@/lib/disputesServer";
 import { StripeConfigError } from "@/lib/stripePayments";
 import { isUrgent, type DisputeRow } from "@/lib/disputesModel";
@@ -16,7 +16,7 @@ export const maxDuration = 60;
 const DAY = 86_400_000;
 
 export async function GET(req: Request) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const fresh = new URL(req.url).searchParams.get("fresh") === "1";
   try {

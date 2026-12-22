@@ -12,11 +12,14 @@ import { type SupabaseClient } from "@supabase/supabase-js";
 import { resolveSessionUser, type AppUserRow } from "./adminAuth";
 import { can, denial, type Capability } from "./capabilities";
 import { confinedCity, assertConfinedRoute } from "./cityConfinement";
+import { isOpsAdmin } from "./opsLead";
 
 export type CapAuthResult =
   | {
       ok: true; supabase: SupabaseClient; appUserId: string; email: string; row: AppUserRow;
       isAdmin: boolean;
+      /** An admin or an Ops lead (opsLead.ts). WHAT AN OPS ROUTE ASKS for "admins only"; isAdmin is is_admin alone. */
+      isOpsAdmin: boolean;
       // null = unconfined. Non-null means the route MUST verify the resource's city before acting.
       confinedCity: string | null;
       // The write grants, derived from the same predicate the panels use.
@@ -47,6 +50,7 @@ export async function authenticateCapability(req: Request, cap: Capability): Pro
     // on reads and not on writes is not a boundary.
     confinedCity: confinedCity(r.row),
     isAdmin: r.row.is_admin === true,
+    isOpsAdmin: isOpsAdmin(r.row),
     canEditMatches: can(r.row, "editMatches", r.email),
     canManagePlayers: can(r.row, "managePlayers", r.email),
     canManagePromos: can(r.row, "managePromos", r.email),

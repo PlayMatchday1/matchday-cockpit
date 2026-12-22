@@ -3,7 +3,7 @@
 // bank's documents later (table dispute_claims, migration 0285). Admins only. Read back, then change-logged (the
 // date and channel only; the note can carry a player's words and is not logged). Open again even after the
 // dispute is view only: a bank that comes back can change its claim.
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { forgetDetail, readClaim } from "@/lib/disputesServer";
 import { CLAIM_CHANNELS } from "@/lib/disputesModel";
@@ -13,7 +13,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const { id } = await ctx.params;
   if (!/^(dp|du)_[A-Za-z0-9]+$/.test(id)) return Response.json({ error: "not a dispute id" }, { status: 400 });

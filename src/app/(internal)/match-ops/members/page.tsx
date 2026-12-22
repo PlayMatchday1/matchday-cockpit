@@ -8,7 +8,7 @@ import MembersView from "@/components/MembersView";
 
 export default function MembersPage() {
   return (
-    <PagePermissionGuard page="membership">
+    <PagePermissionGuard page="membership" ops>
       <MembersView />
     </PagePermissionGuard>
   );

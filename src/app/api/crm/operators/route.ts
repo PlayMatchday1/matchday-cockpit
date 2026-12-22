@@ -12,6 +12,7 @@
 //
 // Response: { operators: Array<{ id, email, full_name }> }
 
+import { isOpsAdmin } from "@/lib/opsLead";
 import { authenticateCrm } from "@/lib/crmAuth";
 import { reviewMasked } from "@/lib/reviewAccount";
 
@@ -27,15 +28,17 @@ async function getRoute(req: Request) {
 
   const res = await supabase
     .from("app_users")
-    .select("id, email, full_name")
-    .or("is_admin.eq.true,can_access_chats.eq.true")
+    .select("*") // filtered below, not in the query: an Ops lead (opsLead.ts) is read off the row, and its column may not exist yet
     .order("full_name", { ascending: true, nullsFirst: false });
   if (res.error) {
     console.error("[crm:operators] db error", res.error);
     return Response.json({ error: "DB error" }, { status: 500 });
   }
 
-  return Response.json({ operators: res.data ?? [] }, { status: 200 });
+  const operators = ((res.data ?? []) as Record<string, unknown>[])
+    .filter((u) => isOpsAdmin(u) || u.can_access_chats === true)
+    .map((u) => ({ id: u.id, email: u.email, full_name: u.full_name }));
+  return Response.json({ operators }, { status: 200 });
 }
 
 export const GET = reviewMasked(getRoute);

@@ -35,12 +35,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; c
   const city = resolveCityScope(cityAbbr);
   if (!city) return Response.json({ error: "Unknown city." }, { status: 400 });
 
-  if (!auth.isAdmin || auth.confinedCity) {
+  if (!auth.isOpsAdmin || auth.confinedCity) {
     console.warn(`[members] 403: ${auth.email} attempted to set the ${city.identifier} strike fine without admin`);
     return Response.json({ error: "Only an admin can change a city's strike fine." }, { status: 403 });
   }
   const body = (await req.json().catch(() => null)) as Body | null;
-  const actor = { canEditMatches: auth.canEditMatches, isAdmin: auth.isAdmin, email: auth.email, userId: auth.appUserId };
+  const actor = { canEditMatches: auth.canEditMatches, isAdmin: auth.isOpsAdmin, email: auth.email, userId: auth.appUserId };
   const finePath = `/strikes/cities/${city.identifier}`;
 
   try {

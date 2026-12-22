@@ -18,7 +18,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { useAuth, canEditMemberships, canManagePlayers } from "@/lib/useAuth";
+import { useAuth, canEditMemberships, canManagePlayers, isOpsAdmin } from "@/lib/useAuth";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { envBadge } from "@/lib/matchEnvBadge";
 import { centsFromDollars, dollarsFromCents, priceRefusal, endRefusal } from "@/lib/membershipAdminModel";
@@ -82,7 +82,7 @@ type Result = { title: string; facts: Fact[]; allGood: boolean; note?: string };
 export default function MembersView() {
   const { appUser } = useAuth();
   const canMember = canEditMemberships(appUser);   // courtesy only — every route re-checks
-  const isAdmin = appUser?.is_admin === true;       // courtesy only — the city routes re-check
+  const isAdmin = isOpsAdmin(appUser);       // courtesy only — the city routes re-check
   const canManage = canManagePlayers(appUser);      // courtesy only — the strikes route re-checks (MANAGE PLAYERS)
   const badge = envBadge(ENV);
 

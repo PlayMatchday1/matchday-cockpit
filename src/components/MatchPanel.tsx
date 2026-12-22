@@ -31,7 +31,7 @@ import { useCreditEveryone, creditStakes } from "@/lib/useCreditEveryone";
 import { fmtUsd } from "@/lib/creditsModel";
 import { can } from "@/lib/capabilities";
 import MoneyInput from "@/components/MoneyInput";
-import { useAuth } from "@/lib/useAuth";
+import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 import { matchEditAccess } from "@/lib/matchEditAccess";
 import { supabase } from "@/lib/supabase";
 import MatchCoverField from "@/components/covers/MatchCoverField";
@@ -190,7 +190,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
   /* FREE FIRST MATCH IS ADMIN-ONLY (the PUT route refuses anyone else). A city manager sees the
    * current state, greyed, as courtesy; the rest of their form saves normally because an unchanged
    * value is never in the diff. */
-  const isAdmin = appUser?.is_admin === true;
+  const isAdmin = isOpsAdmin(appUser); // an admin or an Ops lead (opsLead.ts)
   const [orig, setOrig] = useState<MatchData | null>(null);
   const [cur, setCur] = useState<Record<string, unknown>>({});
   const [when, setWhen] = useState<{ date: string; time: string; endDate: string; endTime: string }>(

@@ -1,6 +1,6 @@
 // GET /api/admin/disputes/[id]/record?kind=signup&page=1: one page of a generated record, as PNG, for the page's
 // preview. Admins only. Built from our data for this dispute alone; never cached by the browser.
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { recordPages } from "@/lib/disputePacket";
 import type { RecordKind } from "@/lib/disputeRecords";
 
@@ -11,7 +11,7 @@ export const maxDuration = 60;
 const KINDS: RecordKind[] = ["timeline", "signup", "cancel", "usage", "booking", "payments", "chats"];
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const { id } = await ctx.params;
   if (!/^(dp|du)_[A-Za-z0-9]+$/.test(id)) return Response.json({ error: "not a dispute id" }, { status: 400 });

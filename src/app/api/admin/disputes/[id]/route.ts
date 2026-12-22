@@ -1,7 +1,7 @@
 // GET /api/admin/disputes/[id]: one dispute with its evidence. Admins only. The ONLY route that carries the
 // saved IP address and user agent (for the detail panel and the copied packet). Every call is a VIEW row
 // in change_log (who, which dispute; never the evidence). Evidence is read for this dispute alone.
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { disputeDetail, logDisputeEvent, DisputesReadError } from "@/lib/disputesServer";
 import { readScreens } from "@/lib/disputePacket";
 import { alertState } from "@/lib/disputeAlerts";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const { id } = await ctx.params;
   if (!/^(dp|du)_[A-Za-z0-9]+$/.test(id)) return Response.json({ error: "not a dispute id" }, { status: 400 });

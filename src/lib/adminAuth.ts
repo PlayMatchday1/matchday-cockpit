@@ -18,6 +18,7 @@ import { isConfined, CONFINED_ERROR } from "./cityConfinement";
 import { applyViewAs, type ViewAsInfo } from "./viewAs";
 import { appForwardState, markStaffApp, STAFF_APP_KEY } from "./staffAppForward";
 import { CM_MATCH_KEY, markCmMatch, shouldMarkCmMatch } from "./cityManagerMatchAccess";
+import { isOpsAdmin, withOpsLead } from "./opsLead";
 
 export type AdminAuthResult =
   | { ok: true; supabase: SupabaseClient; appUserId: string; email: string; canEditMatches: boolean; canManagePlayers: boolean; canManagePromos: boolean }
@@ -134,13 +135,25 @@ export async function resolveSessionUser(req: Request, opts: { ignoreViewAs?: bo
   // A staff-app forward, vouched for by the server (staffAppForward.ts). A forged marker is refused.
   const fwd = appForwardState(req);
   if (fwd === "invalid") return { ok: false, status: 403, error: "This request's staff-app marker is not valid." };
-  let row = fwd === "valid" ? markStaffApp(va.row) : va.row;
+  // AN OPS LEAD'S ROW READS WITH EVERY OPS BOX TICKED (opsLead.ts), from here on, for every gate built on this.
+  let row = withOpsLead(fwd === "valid" ? markStaffApp(va.row) : va.row);
   // A city manager on one of the desktop's match-management routes (cityManagerMatchAccess.ts).
   // Decided on the PARSED pathname of the request itself, never on a header or the body.
   let pathname = "";
   try { pathname = new URL(req.url).pathname; } catch { pathname = ""; }
   if (fwd !== "valid" && shouldMarkCmMatch(row, pathname)) row = markCmMatch(row);
   return { ok: true, supabase: sb, row, email: va.email, viewAs: va.viewAs };
+}
+
+/** THE ADMIN GATE FOR AN OPS ROUTE (opsLead.ts): authenticateAdmin, and an Ops lead passes it too. Use this,
+ *  not authenticateAdmin, for any route behind a Match Ops page. */
+export async function authenticateOpsAdmin(req: Request): Promise<AdminAuthResult> {
+  const r = await resolveSessionUser(req);
+  if (!r.ok) return r;
+  if (isCityManagerConfined(r.row)) return { ok: false, status: 403, error: CITY_MANAGER_CONFINED_ERROR };
+  if (isConfined(r.row)) return { ok: false, status: 403, error: CONFINED_ERROR };
+  if (!isOpsAdmin(r.row)) return { ok: false, status: 403, error: "Admin access required" };
+  return { ok: true, supabase: r.supabase, appUserId: r.row.id as string, email: r.email, ...deriveMatchOpsFlags(r.row) };
 }
 
 export async function authenticateAdmin(req: Request): Promise<AdminAuthResult> {

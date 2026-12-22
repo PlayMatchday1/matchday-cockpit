@@ -170,7 +170,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
    * The body is the diff, so the key is only present when someone changed it; an unchanged value
    * is never sent and a city manager's save of other fields is unaffected. */
   if (keys.includes(FIRST_MATCH_FREE_KEY)) {
-    if (!auth.isAdmin) {
+    if (!auth.isOpsAdmin) {
       return Response.json({ error: "Only an admin can turn the free first match on or off for a match.", errorCode: "FIRST_MATCH_FREE_ADMIN_ONLY" }, { status: 403 });
     }
     if (typeof changes[FIRST_MATCH_FREE_KEY] !== "boolean") {

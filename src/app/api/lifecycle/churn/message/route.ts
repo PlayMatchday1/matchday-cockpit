@@ -23,7 +23,7 @@ export async function POST(req: Request) {
   const auth = await authenticateCrm(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   if (!auth.email) return Response.json({ error: "Couldn't confirm who you are. Sign in again." }, { status: 401 });
-  if (!(auth.isAdmin || auth.canAccessChats) || !auth.canSendMessages) {
+  if (!(auth.isOpsAdmin || auth.canAccessChats) || !auth.canSendMessages) {
     return Response.json({ error: "Messaging a player needs Player Chats and SEND MESSAGES." }, { status: 403 });
   }
   const body = (await req.json().catch(() => null)) as { personId?: unknown } | null;

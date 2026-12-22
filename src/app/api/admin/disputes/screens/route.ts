@@ -9,7 +9,7 @@
  *   POST {action:"remove", screenId}                                   -> soft remove
  *   POST {action:"open",   screenId}                                   -> a signed URL for 5 minutes
  */
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { readScreens } from "@/lib/disputePacket";
 import { checkUpload, isScreenPathFor, screenPath, APP_VERSION_RE, compareVersions, rangeLabel } from "@/lib/disputePacketModel";
@@ -21,7 +21,7 @@ export const maxDuration = 30;
 const SOURCE = "Disputes · app screens";
 
 export async function GET(req: Request) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return json({ error: auth.error }, auth.status);
   try {
     const { enabled, screens } = await readScreens();
@@ -30,7 +30,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return json({ error: auth.error }, auth.status);
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return json({ error: "A JSON body is required." }, 400);

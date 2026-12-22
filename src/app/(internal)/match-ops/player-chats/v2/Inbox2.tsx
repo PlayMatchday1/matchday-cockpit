@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CircleDollarSign, X as XIcon, XCircle } from "lucide-react";
-import { useAuth, canEditCredits, canViewActivity } from "@/lib/useAuth";
+import { useAuth, canEditCredits, canViewActivity, isOpsAdmin } from "@/lib/useAuth";
 import { useCrmConversation, markThreadRead, type ThreadListRow, type ThreadDetail } from "@/lib/crmConversation";
 import { whatsappWindowExpired, whatsappWindowRemainingMs } from "@/lib/crmWindow";
 import { isAwaitingReply } from "@/lib/awaitingReply";
@@ -54,7 +54,7 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
   const actions = useThreadActions();
   const appUserId = appUser?.id ?? null;
   const canSendMessages = appUser?.can_send_messages === true;
-  const canManageStatus = appUser?.is_admin === true || appUser?.can_access_chats === true;
+  const canManageStatus = isOpsAdmin(appUser) || appUser?.can_access_chats === true;
   const canActivity = canViewActivity(appUser);
 
   // ── tabs, on the URL: Done = ?view=closed, Waiting = ?tab=waiting, Needs reply = neither. The old
@@ -344,7 +344,7 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
     ...(canManageStatus && selectedThread.status === "open" ? [{ key: "handback", label: "Hand back to the bot", title: "The bot answers this player again until a person replies here", onClick: () => void handBack(selectedId) }] : []),
     { key: "dock", label: dockedThreadId === selectedId ? "Docked: follows you across Match Ops" : "Dock this chat", onClick: () => dockThread(selectedId), disabled: dockedThreadId === selectedId },
     { key: "stats", label: "Chat stats", onClick: () => setStatsOpen(true) },
-    ...(appUser?.is_admin === true ? [{ key: "autosend", label: "Auto-send settings", onClick: () => setAutoSendOpen(true) }] : []),
+    ...(isOpsAdmin(appUser) ? [{ key: "autosend", label: "Auto-send settings", onClick: () => setAutoSendOpen(true) }] : []),
     { key: "city", node: (
       <span className="flex items-center justify-between gap-2 text-[13px]" style={{ color: INK }}>
         City of this thread
@@ -488,7 +488,7 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
           <ChatStats />
         </Modal>
       )}
-      {autoSendOpen && appUser?.is_admin === true && (
+      {autoSendOpen && isOpsAdmin(appUser) && (
         <Modal title="Auto-send settings" onClose={() => setAutoSendOpen(false)}>
           <AutoSendPanel />
         </Modal>

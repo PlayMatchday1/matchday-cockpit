@@ -59,7 +59,7 @@ import {
   type Message,
   type ThreadDetail,
 } from "@/lib/crmConversation";
-import { useAuth } from "@/lib/useAuth";
+import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 import { UNKNOWN_CITY } from "@/lib/cityColors";
 import AssigneeChip, { type Assignee } from "@/components/AssigneeChip";
 import ChannelChip, {
@@ -739,7 +739,7 @@ export default function CrmClient({ onTryNew }: { onTryNew?: () => void } = {}) 
   // workflow — close/reopen and bulk-close. Mirrors the status +
   // bulk-status API gates; canned-response editing stays admin-only.
   const canManageStatus =
-    appUser?.is_admin === true || appUser?.can_access_chats === true;
+    isOpsAdmin(appUser) || appUser?.can_access_chats === true;
   // Bulk-select checkboxes only make sense in the Open view for
   // operators who can act on the selection.
   const bulkSelectable = canManageStatus && view === "open";
@@ -842,9 +842,9 @@ export default function CrmClient({ onTryNew }: { onTryNew?: () => void } = {}) 
                 <button
                   type="button"
                   data-testid="chats-info"
-                  onClick={() => (appUser?.is_admin === true ? setInfoOpen((o) => !o) : setContextHidden((h) => !h))}
-                  title={appUser?.is_admin === true ? "Player details and auto-send" : contextHidden ? "Show player details" : "Hide player details"}
-                  aria-label={appUser?.is_admin === true ? "Player details and auto-send" : contextHidden ? "Show player details" : "Hide player details"}
+                  onClick={() => (isOpsAdmin(appUser) ? setInfoOpen((o) => !o) : setContextHidden((h) => !h))}
+                  title={isOpsAdmin(appUser) ? "Player details and auto-send" : contextHidden ? "Show player details" : "Hide player details"}
+                  aria-label={isOpsAdmin(appUser) ? "Player details and auto-send" : contextHidden ? "Show player details" : "Hide player details"}
                   className="hidden h-[31px] w-[31px] items-center justify-center rounded-[10px] transition hover:bg-white/85 min-[1260px]:flex"
                   style={{ color: contextHidden ? "#93a49b" : "#12704a" }}
                 >
@@ -862,7 +862,7 @@ export default function CrmClient({ onTryNew }: { onTryNew?: () => void } = {}) 
                 </button>
               </div>
             )}
-            {infoOpen && appUser?.is_admin === true && (
+            {infoOpen && isOpsAdmin(appUser) && (
               <div className="relative">
                 <div data-testid="chats-info-menu" className="absolute right-0 top-1 z-30 rounded-lg border bg-white shadow-lg" style={{ borderColor: "#d9e4dd" }}>
                   <button

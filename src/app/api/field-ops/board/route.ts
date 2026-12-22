@@ -22,6 +22,7 @@ import { cityToAbbr } from "@/lib/cityMap";
 import { buildWeeks, UPCOMING_DAYS, DAY_MS } from "@/lib/fieldsOps";
 import { staffOptions, staffName } from "@/lib/fieldOwners";
 import { canEditFieldRecords } from "@/lib/fieldOpsWriteRules";
+import { isOpsAdmin } from "@/lib/opsLead";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,7 +56,7 @@ export async function GET(req: Request) {
     venueIds.length ? sb.from("venue_schedule_marks").select("venue_id, marked_at, marked_by").in("venue_id", venueIds) : Promise.resolve({ data: [], error: null }),
     venueIds.length ? sb.from("venue_owners").select("venue_id, owner_user_id, assigned_by, assigned_at").in("venue_id", venueIds) : Promise.resolve({ data: [], error: null }),
     sb.from("app_users").select("id, email, full_name, is_service_account"),
-    sb.from("app_users").select("id, is_admin, is_city_manager").eq("id", auth.appUserId).maybeSingle(),
+    sb.from("app_users").select("*").eq("id", auth.appUserId).maybeSingle(),
   ]);
   if (cmRes.error) return fail("the city managers", cmRes.error);
   if (linkRes.error) return fail("the field links", linkRes.error);
@@ -109,11 +110,11 @@ export async function GET(req: Request) {
     }
   }
 
-  const me = meRes.data as { id: string; is_admin: boolean | null; is_city_manager: boolean | null } | null;
+  const me = meRes.data as Record<string, unknown> | null;
   return json({
     me: auth.appUserId,
     scopeCity: scope,
-    canEditFields: canEditFieldRecords({ isAdmin: me?.is_admin === true, isCityManager: me?.is_city_manager === true }),
+    canEditFields: canEditFieldRecords({ isAdmin: isOpsAdmin(me), isCityManager: me?.is_city_manager === true }),
     nowMs: now,
     venues,
     roster: cmRes.data ?? [],

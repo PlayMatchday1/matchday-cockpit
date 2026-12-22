@@ -61,6 +61,7 @@ export const LABEL: Record<Capability, string> = {
 
 // Keyed on EMAIL, not full_name — a machine account must never hold a write, whatever its row says.
 import { isConfined, CONFINED_CAPABILITIES, CONFINED_ERROR, type ConfinableRow } from "./cityConfinement";
+import { withOpsLead } from "./opsLead";
 
 export const E2E_SERVICE_EMAIL = "clubhouse-e2e@playmatchday.com";
 
@@ -147,8 +148,11 @@ function isServiceAccount(row: CapRow | null | undefined, email?: string | null)
  * opening a page they hold no box for is not a privilege escalation, it is the tool working. What
  * changed is that the flag alone is now enough for everyone else.
  */
-export function can(row: CapRow | null | undefined, cap: Capability, email?: string | null): boolean {
-  if (!row) return false;
+export function can(rawRow: CapRow | null | undefined, cap: Capability, email?: string | null): boolean {
+  if (!rawRow) return false;
+  // AN OPS LEAD HOLDS EVERY OPS BOX (opsLead.ts). Applied here as well as where rows are loaded, so a
+  // route that reads its own fresh row and asks can() gets the same answer.
+  const row = withOpsLead(rawRow);
   if (isServiceAccount(row, email)) return false;
   if (isCityManagerConfined(row)) return false;
   // BEFORE the is_admin term below, and before grantAccess — the boundary beats the flag.

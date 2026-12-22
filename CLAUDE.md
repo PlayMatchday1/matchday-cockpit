@@ -87,6 +87,15 @@ scheduled run. Full reads of a whole list happen only in the night pass (`src/li
 city, scoped on the server. Only Finance, Growth, Tech, pay and staff admin are locked. Never lock an
 ops feature from city managers without Ryan asking for it.
 
+**Ops lead (Ryan, 2026-12-22).** An Ops lead (`app_users.is_ops_lead`, migration 0288; Deonna Garcia) does
+everything in Ops: every page and every action under Match Ops, in every city, the same as an admin there.
+Not Finance, Growth, Tech, Home, Org or User access. `src/lib/opsLead.ts` is the rule. **A check inside Ops
+never asks `is_admin`: it asks `isOpsAdmin`** (the gates return it; `useAuth` exports it for pages), and a
+page under Match Ops that is not gated on the Match Ops box passes `ops` to its guard. `scripts/ops-lead-test.ts`
+lists every `is_admin` term left in the Ops files and fails on a new one. The database's own policies read
+columns, not the app's reading of the row: a table an Ops page reads or writes from the browser under an
+admin-only policy needs a policy for `is_ops_lead` too.
+
 New rights follow the Phase 17 pattern: a migration adding the column off by
 default, read **fresh from the database on every request** with no JWT caching,
 granted to Ryan only, the E2E service account blocked at the database **keyed on

@@ -40,12 +40,12 @@ export async function POST(req: Request, ctx: RouteCtx) {
   if (!auth.ok) {
     return Response.json({ error: auth.error }, { status: auth.status });
   }
-  const { supabase, appUserId, isAdmin, canAccessChats } = auth;
+  const { supabase, appUserId, isOpsAdmin, canAccessChats } = auth;
 
   // Chat operators only (is_admin OR can_access_chats), and only from
   // an attributable operator session — the cron path carries no human
   // actor for the audit row.
-  if (!isAdmin && !canAccessChats) {
+  if (!isOpsAdmin && !canAccessChats) {
     return Response.json(
       { error: "Chat operator access required" },
       { status: 403 },

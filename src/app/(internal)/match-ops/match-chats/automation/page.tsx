@@ -12,7 +12,7 @@ export const metadata: Metadata = { title: "Automated Chat Messaging" };
 
 export default function AutomationPage() {
   return (
-    <AdminGuard>
+    <AdminGuard ops>
       <AutomationClient />
     </AdminGuard>
   );

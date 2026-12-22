@@ -6,7 +6,7 @@
 //
 // Reads Stripe once for the dispute (cached 30 s) and, through buildPacket, the charge and invoices for the payment
 // record (cached 3 min). Evidence is built for this dispute only.
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { buildPacket } from "@/lib/disputePacket";
 import { packetPdf } from "@/lib/disputePacket";
 import { readStripeDispute, planDiff } from "@/lib/disputeStage";
@@ -28,7 +28,7 @@ function togglesOf(raw: unknown): Record<string, boolean> {
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const { id } = await ctx.params;
   if (!ID.test(id)) return Response.json({ error: "not a dispute id" }, { status: 400 });
@@ -73,7 +73,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
 }
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const { id } = await ctx.params;
   if (!ID.test(id)) return Response.json({ error: "not a dispute id" }, { status: 400 });

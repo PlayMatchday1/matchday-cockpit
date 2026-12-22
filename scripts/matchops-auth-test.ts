@@ -95,7 +95,11 @@ const code = (f: string) => readFileSync(f, "utf8")
   .replace(/^\s*\/\/.*$/gm, "");      // line comments
 const importsMatchOpsRead = routeFiles.filter((f) => code(f).includes("authenticateMatchOpsRead"));
 const importsCredits = routeFiles.filter((f) => readFileSync(f, "utf8").includes("authenticateCredits"));
-const importsAdmin = routeFiles.filter((f) => /authenticateAdmin\b/.test(code(f)));
+/* THE ADMIN GATES: authenticateAdmin, and authenticateOpsAdmin (2026-12-22, opsLead.ts), which is the
+ * same gate with one more way in: an Ops lead, on the routes behind a Match Ops page. The census below
+ * still lists every route on either; the Ops ones are named separately, right after it. */
+const importsAdmin = routeFiles.filter((f) => /authenticate(Ops)?Admin\b/.test(code(f)));
+const importsOpsAdmin = routeFiles.filter((f) => /authenticateOpsAdmin\b/.test(code(f)));
 const rel = (p: string) => p.replace("src/app/api/", "");
 
 // EXACTLY the intended routes are on the read gate — no more (a further move must edit this test).
@@ -373,6 +377,10 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
  * Nothing security-critical keys on the prefix: confinement is an ALLOWLIST
  * (isConfinedRouteAllowed), so a path absent from it is refused whatever it is called. The
  * adminAuth.ts comment about "/api/admin/*" is an observation, not a rule anything enforces. */
+is("  …of those, the Ops admin gate (an admin or an Ops lead) is on Disputes and the check-in delete, and nothing else",
+   importsOpsAdmin.map(rel).sort(),
+   importsAdmin.map(rel).filter((f) => f.startsWith("admin/disputes/") || f === "city-check-ins/[id]/route.ts").sort());
+is("  …and no Ops-gated route also calls the plain admin gate", importsOpsAdmin.filter((f) => /authenticateAdmin\b/.test(code(f))).map(rel), []);
 const ADMIN_OUTSIDE_ADMIN_DIR = ["city-check-ins/[id]/route.ts"];
 is("  …and every one of those is under admin/, bar the one named exception",
    importsAdmin.map(rel).filter((f) => !f.startsWith("admin/")).sort(), ADMIN_OUTSIDE_ADMIN_DIR.sort());

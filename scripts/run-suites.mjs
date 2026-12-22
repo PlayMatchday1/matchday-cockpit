@@ -37,6 +37,9 @@ const NODE_SUITES = [
   // The city boundary's decision table — including the one rule that disagrees with the
   // city-manager tier on purpose (confinement beats is_admin).
   "scripts/city-confinement-test.ts",
+  // Ops lead (opsLead.ts): everything in Match Ops as an admin there, and the inventory of is_admin
+  // terms left in the Ops pages and routes. A new "admins only" inside Ops fails here.
+  "scripts/ops-lead-test.ts",
   // City managers in the staff app: the preset's grants, marked vs unmarked, and the scoped week.
   "scripts/city-manager-staff-app-test.ts",
   // The All tabs preset and the staff app's per-person manager pay rule (0260).

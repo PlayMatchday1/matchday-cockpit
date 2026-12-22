@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
-import { useAuth } from "@/lib/useAuth";
+import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 import type { YearReport, ManagerOption } from "@/lib/managerYearReport";
 
 const money = (n: number) => (n < 0 ? "−$" : "$") + Math.abs(n).toLocaleString("en-US");
@@ -76,7 +76,7 @@ export default function ManagerYearView() {
     ? `${report.year} · organised by when matches were worked, not when they were paid · generated ${report.generatedAt} · times shown in Central`
     : "", [report]);
 
-  if (!isLoading && appUser && !appUser.is_admin) {
+  if (!isLoading && appUser && !isOpsAdmin(appUser)) {
     return <div className="myr"><div className="wrap"><div className="card" style={{ padding: 24 }}>The manager year report is admin-only.</div></div></div>;
   }
 

@@ -189,11 +189,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
     if (FIRST_MATCH_FREE_KEY in match) {
       let sourceValue: boolean | null = null;
       const from = Number(body?.copiedFrom);
-      if (match[FIRST_MATCH_FREE_KEY] === false && !auth.isAdmin && Number.isInteger(from) && from > 0) {
+      if (match[FIRST_MATCH_FREE_KEY] === false && !auth.isOpsAdmin && Number.isInteger(from) && from > 0) {
         const src = await apiGet<Record<string, unknown>>(env, `/admin/matches/${from}`).catch(() => null);
         sourceValue = hasFirstMatchFree(src) ? (src![FIRST_MATCH_FREE_KEY] as boolean) : null;
       }
-      const ok = firstMatchFreeOnCreate(match[FIRST_MATCH_FREE_KEY], auth.isAdmin, sourceValue);
+      const ok = firstMatchFreeOnCreate(match[FIRST_MATCH_FREE_KEY], auth.isOpsAdmin, sourceValue);
       if (!ok.ok) return Response.json({ error: ok.error, field: FIRST_MATCH_FREE_KEY }, { status: ok.status });
     }
 

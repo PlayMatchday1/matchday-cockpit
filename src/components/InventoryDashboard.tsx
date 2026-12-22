@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw, Link2, Check, Pencil, Trash2, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { isCityManager } from "@/lib/useAuth";
+import { isCityManager, isOpsAdmin } from "@/lib/useAuth";
 import { useAuth } from "@/lib/useAuth";
 import CityChip from "@/components/CityChip";
 import { CITIES } from "@/lib/types";
@@ -143,7 +143,7 @@ export default function InventoryDashboard() {
   const { appUser } = useAuth();
   /* A CITY MANAGER EDITS THEIR OWN CITY'S SUBMISSIONS (Ryan, 2026-12-10). The list they see is
    * already their city only (/api/inventory/list), and every edit route checks the stored row's city. */
-  const isAdmin = appUser?.is_admin === true || isCityManager(appUser);
+  const isAdmin = isOpsAdmin(appUser) || isCityManager(appUser);
   const [editRow, setEditRow] = useState<InventoryRow | null>(null);
   const [deleteRow, setDeleteRow] = useState<InventoryRow | null>(null);
   const [busy, setBusy] = useState(false);

@@ -5,6 +5,7 @@ import type { User as SupabaseUser } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 
 import { isConfined } from "./cityConfinement";
+import { isOpsAdmin as rowIsOpsAdmin, withOpsLead } from "./opsLead";
 
 export type AppUser = {
   id: string;
@@ -32,6 +33,7 @@ export type AppUser = {
   can_send_messages?: boolean;     // Phase 19 — the chat SEND permission (read is can_access_chats)
   can_view_activity?: boolean;     // 0257 — read a player's app activity (API request log). Read only
   is_service_account?: boolean;    // the Clubhouse E2E account (never holds a write permission)
+  is_ops_lead?: boolean;           // 0288 — everything in Match Ops, every city, as an admin there (opsLead.ts)
   created_at: string;
   last_login_at: string | null;
 };
@@ -76,7 +78,8 @@ async function applyUser(user: SupabaseUser | null) {
     .maybeSingle();
   publish({
     user,
-    appUser: (data as AppUser | null) ?? null,
+    // An Ops lead's row reads with every Ops box ticked (opsLead.ts), as the server reads it.
+    appUser: data ? withOpsLead(data as AppUser) : null,
     isLoading: false,
   });
 }
@@ -250,6 +253,11 @@ export function hasAnyAccess(appUser: AppUser | null): boolean {
 
 // The city-manager tier: the flag AND a scope. A tier with no city is not partially valid — the
 // server refuses it, so the client must not route to a page that will 403.
+/** An admin or an Ops lead (opsLead.ts). WHAT AN OPS PAGE ASKS for "admins only"; never appUser.is_admin. */
+export function isOpsAdmin(appUser: AppUser | null | undefined): boolean {
+  return rowIsOpsAdmin(appUser as unknown as Record<string, unknown> | null | undefined);
+}
+
 export function isCityManager(appUser: AppUser | null | undefined): boolean {
   return !!appUser && appUser.is_city_manager === true && !!(appUser.city_identifier ?? "").trim();
 }

@@ -25,6 +25,7 @@ import { makeServerClient } from "@/lib/supabaseServer";
 import { cityToAbbr } from "@/lib/cityMap";
 import { buildFieldPayload, resolveDeleteAction, type FieldFormInput } from "@/lib/fieldsAdmin";
 import { isOwnerCandidate, staffName, ownerChangeWords } from "@/lib/fieldOwners";
+import { isOpsAdmin } from "@/lib/opsLead";
 import { canEditFieldRecords, fieldChanges, diffPayload, type FieldChange } from "@/lib/fieldOpsWriteRules";
 
 export const runtime = "nodejs";
@@ -71,11 +72,11 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return json({ error: "A JSON body is required." }, 400);
   const sb = makeServerClient();
-  const meRes = await sb.from("app_users").select("id, email, full_name, is_admin, is_city_manager").eq("id", auth.appUserId).maybeSingle();
+  const meRes = await sb.from("app_users").select("*").eq("id", auth.appUserId).maybeSingle();
   if (meRes.error || !meRes.data) return json({ error: "Could not read your account." }, 500);
-  const me = meRes.data as { id: string; email: string; full_name: string | null; is_admin: boolean | null; is_city_manager: boolean | null };
+  const me = meRes.data as Record<string, unknown> & { id: string; email: string; full_name: string | null };
   const actor = staffName(me);
-  const mayEditRecord = canEditFieldRecords({ isAdmin: me.is_admin === true, isCityManager: me.is_city_manager === true });
+  const mayEditRecord = canEditFieldRecords({ isAdmin: isOpsAdmin(me), isCityManager: me.is_city_manager === true });
   const action = body.action;
 
   // ── OWNER ──
