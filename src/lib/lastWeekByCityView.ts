@@ -15,7 +15,12 @@ export type FieldMoney = { place: string; rateLabel: string; launched: string | 
   /** Free split by why (slateFree.classifySpot), biggest first; the counts sum to free. Absent on a report cached before 2026-12-17. */
   freeBy?: FreeCount[];
   /** The field's offers that week, one Notes line each ("Offer: Starting 11 December, 30 players, 4 used this week"). */
-  offers?: string[] };
+  offers?: string[];
+  /** Total revenue and Net for the 4 weeks ending with this one (2026-12-21). Absent on an earlier week's own build and on old caches. */
+  trend?: MoneyTrend };
+/** One figure per week of LwReport.weeks, oldest first; the last is this week's, the table's own. null: the
+ *  field did not run that week (no bar, not $0). */
+export type MoneyTrend = { revenue: (number | null)[]; net: (number | null)[] };
 /** Why a Free spot cost nothing (slateFree.ts decides). */
 export type FreeKind = "offer" | "firstMatch" | "promo" | "staff" | "other";
 /** One reason a Free spot cost nothing, and how many. label carries the offer name or promo code. */
@@ -81,13 +86,89 @@ export const offerLines = (cm: CityMoney | undefined): { place: string; line: st
 export const offerLinesHtml = (lines: { place: string; line: string }[]) =>
   lines.length ? `<ul class="nl ol">${lines.map((x) => `<li><b>${esc(x.place)}</b> ${esc(x.line)}</li>`).join("")}</ul>` : "";
 
-/** The city's Money by Field table, for the bottom of its card. Scrolls sideways inside the card. */
-export const moneyTableHtml = (cm: CityMoney, freeDetail?: FreeDetail) => {
+/* ── REVENUE AND NET, 4 WEEKS (Ryan, 2026-12-21) ─────────────────────────────────────────────────
+ * The strip under a city's head and the two columns at the end of Money by Field. Only the Clubhouse page
+ * and its PDF draw them (they pass `trends`); the script's file is unchanged. This week's bar is dark,
+ * earlier weeks light; a negative Net hangs below the zero line in red; a null week has no bar. */
+const lastTwo = (xs: (number | null)[]) => [xs[xs.length - 1] ?? null, xs[xs.length - 2] ?? null] as const;
+/** Revenue against last week, in percent of last week: "▲ 2%". Nothing when either week is missing or last week took nothing. */
+const revChange = (xs: (number | null)[], tail = "") => {
+  const [now, prev] = lastTwo(xs);
+  if (now == null || prev == null || Math.round(prev) <= 0) return "";
+  const pct = Math.round(((now - prev) / prev) * 100);
+  return pct > 0 ? `<span class="tch up">▲ ${pct}%${tail}</span>` : pct < 0 ? `<span class="tch down">▼ ${-pct}%${tail}</span>` : `<span class="tch">0%${tail}</span>`;
+};
+/** Net against last week, in dollars as the table rounds them: "▲ $279". */
+const netChange = (xs: (number | null)[], tail = "") => {
+  const [now, prev] = lastTwo(xs);
+  if (now == null || prev == null) return "";
+  const d = Math.round(now) - Math.round(prev);
+  return d > 0 ? `<span class="tch up">▲ ${usd(d)}${tail}</span>` : d < 0 ? `<span class="tch down">▼ ${usd(-d)}${tail}</span>` : `<span class="tch">$0${tail}</span>`;
+};
+/** Where each bar sits in its plot, in percent of the plot's height, with zero placed for the 4 values together. */
+const barGeom = (xs: (number | null)[]) => {
+  const nums = xs.filter((v): v is number => v != null);
+  const max = Math.max(0, ...nums), min = Math.min(0, ...nums), range = max - min || 1;
+  const pct = (n: number) => Math.round(n * 1000) / 10;
+  return { zero: pct(max / range), hasNeg: min < 0,
+    of: (v: number) => { const h = Math.max(pct(Math.abs(v) / range), 3); return { top: v >= 0 ? Math.max(0, pct(max / range) - h) : pct(max / range), h, neg: Math.round(v) < 0 }; } };
+};
+const trendBlock = (label: string, xs: (number | null)[], weeks: string[], change: string, zeroLine: boolean) => {
+  const g = barGeom(xs), now = xs[xs.length - 1];
+  const cols = xs.map((v, i) => {
+    const b = v == null ? null : g.of(v);
+    const w = weeks[i] ?? "";
+    return `<div class="tc${i === xs.length - 1 ? " last" : ""}"><div class="tp">${b ? `<div class="tf${b.neg ? " neg" : ""}" style="top:${b.top}%;height:${b.h}%"></div>` : ""}${zeroLine ? `<div class="tz" style="top:${g.zero}%"></div>` : ""}</div>`
+      + `<span class="tvl">${v == null ? "&nbsp;" : usd(v)}</span><span class="tdt">${w ? `${MON[Number(w.slice(5, 7)) - 1]} ${Number(w.slice(8, 10))}` : ""}</span></div>`;
+  }).join("");
+  return `<div class="trb"><div class="th"><div class="tk">${label} · last 4 weeks</div><div class="tnow"><span class="tbig${now != null && Math.round(now) < 0 ? " neg" : ""}">${now == null ? "" : usd(now)}</span>${change}</div></div><div class="tcs">${cols}</div></div>`;
+};
+/** The city strip: Revenue and Net, last 4 weeks, side by side. Empty when the report carries no trend. */
+export const trendStripHtml = (cm: CityMoney | undefined, weeks: string[]) => {
+  const t = cm?.total.trend;
+  if (!t) return "";
+  return `<div class="trs">${trendBlock("Revenue", t.revenue, weeks, revChange(t.revenue, " vs last week"), false)}${trendBlock("Net", t.net, weeks, netChange(t.net, " vs last week"), true)}</div>`;
+};
+/** One table cell: 4 small bars and the change against last week. */
+const trendCell = (xs: (number | null)[] | undefined, change: string, zeroLine: boolean) => {
+  if (!xs) return `<td class="tr4"></td>`;
+  const g = barGeom(xs);
+  const bars = xs.map((v, i) => { if (v == null) return ""; const b = g.of(v); return `<i class="${i === xs.length - 1 ? "last" : ""}${b.neg ? " neg" : ""}" style="left:${i * 10}px;top:${b.top}%;height:${b.h}%"></i>`; }).join("");
+  return `<td class="tr4"><span class="mb">${bars}${zeroLine && g.hasNeg ? `<u style="top:${g.zero}%"></u>` : ""}</span>${change}</td>`;
+};
+export const lwTrendCss = (s = "") => `${s}.trs{display:flex;gap:32px;padding:10px 0;border-top:1px solid #f0ece2}
+${s}.trb{flex:1;min-width:0}
+${s}.tk{text-transform:uppercase;letter-spacing:.05em;font-size:11px;font-weight:700;color:#6b7a75}
+${s}.tnow{display:flex;align-items:baseline;gap:10px;margin:2px 0 6px;min-height:28px}
+${s}.tbig{font-size:23px;font-weight:700;color:#003326;font-variant-numeric:tabular-nums} ${s}.tbig.neg{color:#d93a25}
+${s}.tch{font-size:12px;font-weight:600;color:#6b7a75} ${s}.tch.up{color:#0f9d58} ${s}.tch.down{color:#d93a25}
+${s}.tcs{display:flex;gap:10px}
+${s}.tc{flex:1;max-width:96px;display:flex;flex-direction:column;align-items:center;font-size:11px;color:#4a5a55}
+${s}.tp{position:relative;width:100%;height:46px}
+${s}.tf{position:absolute;left:0;right:0;background:#d9e7e0;border-radius:3px} ${s}.tc.last .tf{background:#003326}
+${s}.tf.neg{background:#f6c4bb} ${s}.tc.last .tf.neg{background:#d93a25}
+${s}.tz{position:absolute;left:-5px;right:-5px;height:1px;background:#9aa6a1}
+${s}.tvl{margin-top:3px;font-variant-numeric:tabular-nums} ${s}.tc.last .tvl{font-weight:700;color:#15241f} ${s}.tdt{font-size:10.5px;color:#9aa6a1}
+${s}.money td.tr4{line-height:1.1}
+${s}.mb{display:block;position:relative;width:38px;height:18px;margin:1px 0 1px auto}
+${s}.mb i{position:absolute;width:8px;background:#d9e7e0;border-radius:1.5px} ${s}.mb i.last{background:#003326}
+${s}.mb i.neg{background:#f6c4bb} ${s}.mb i.last.neg{background:#d93a25}
+${s}.mb u{position:absolute;left:-2px;right:-2px;height:1px;background:#9aa6a1}
+${s}.money td.tr4 .tch{font-size:10px}
+@media (max-width:560px){${s}.trs{flex-direction:column;gap:12px}}
+@media print{${s}.trs{padding:5px 0;gap:24px} ${s}.trb{display:flex;align-items:flex-end;gap:16px} ${s}.th{flex:0 0 auto} ${s}.tcs{flex:1}
+${s}.tp{height:24px} ${s}.tbig{font-size:18px} ${s}.tnow{display:block;margin:0;min-height:0} ${s}.tnow .tch{display:block;font-size:11px}
+${s}.tc{font-size:10px} ${s}.tvl{margin-top:2px} ${s}.tdt{font-size:9.5px} ${s}.money td.tr4 .tch{font-size:8.5px}}`;
+
+/** The city's Money by Field table, for the bottom of its card. Scrolls sideways inside the card. `trends`
+ *  (the page and its PDF) adds the two 4-week columns at the end. */
+export const moneyTableHtml = (cm: CityMoney, freeDetail?: FreeDetail, trends = false) => {
   const tr = (r: FieldMoney, total = false) => `<tr${total ? ` class="tot"` : ""}><td class="f">${total ? "Total" : `<b>${esc(r.place)}</b> <span class="t">${esc(r.rateLabel)}</span>`}</td>`
     + `<td class="d">${total ? "" : r.launched ? fmtLaunch(r.launched) : "Not launched"}</td><td>${r.liveWeeks ?? ""}</td><td>${r.total}</td><td>${r.made}</td><td>${r.cxl}</td><td>${usd(r.cash)}</td><td>${r.members}</td><td>${usd(r.memberValue)}</td><td>${usd(r.revenue)}</td>`
-    + `<td>${usd(r.cost)}</td><td class="nt${Math.round(r.net) < 0 ? " neg" : Math.round(r.net) > 0 ? " pos" : ""}">${usd(r.net)}</td>${freeCell(r, freeDetail)}<td>${r.paid}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td></tr>`;
+    + `<td>${usd(r.cost)}</td><td class="nt${Math.round(r.net) < 0 ? " neg" : Math.round(r.net) > 0 ? " pos" : ""}">${usd(r.net)}</td>${freeCell(r, freeDetail)}<td>${r.paid}</td><td>${r.fresh}</td><td>${usd(r.credits)}</td>`
+    + `${trends ? trendCell(r.trend?.revenue, r.trend ? revChange(r.trend.revenue) : "", false) + trendCell(r.trend?.net, r.trend ? netChange(r.trend.net) : "", true) : ""}</tr>`;
   return `<div class="money"><div class="k">Money by Field</div><div class="tw"><table>
-<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Cash</th><th>Members</th><th>Member<br>value</th><th>Total<br>revenue</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>Paid</th><th>New</th><th>Credits</th></tr></thead>
+<thead><tr><th class="f">Field</th><th class="d">Launched</th><th>Live<br>(w)</th><th>Total</th><th>Played</th><th>Cancelled<br>(charged)</th><th>Cash</th><th>Members</th><th>Member<br>value</th><th>Total<br>revenue</th><th>Field<br>cost</th><th>Net</th><th>Free</th><th>Paid</th><th>New</th><th>Credits</th>${trends ? `<th>Revenue<br>· 4 wk</th><th>Net<br>· 4 wk</th>` : ""}</tr></thead>
 <tbody>${cm.rows.map((r) => tr(r)).join("")}${tr(cm.total, true)}</tbody></table></div></div>`;
 };
 
@@ -130,8 +211,8 @@ export function noteBodyHtml(body: string): string {
   return `<ul class="nl">${lines.map((l) => `<li>${esc(l.replace(/^[-•]\s*/, ""))}</li>`).join("")}</ul>`;
 }
 
-export const cardHtml = (c: LwCity, cm: CityMoney | undefined, note?: string | null, withOffers = false, freeDetail?: FreeDetail) => `<section class="card ${c.colour}">
-${cardTopHtml(c)}${noteRowHtml(note, withOffers ? offerLines(cm) : [])}${cardRowsHtml(c)}${cm ? moneyTableHtml(cm, freeDetail) : ""}</section>`;
+export const cardHtml = (c: LwCity, cm: CityMoney | undefined, note?: string | null, withOffers = false, freeDetail?: FreeDetail, trendWeeks?: string[]) => `<section class="card ${c.colour}">
+${cardTopHtml(c)}${trendWeeks ? trendStripHtml(cm, trendWeeks) : ""}${noteRowHtml(note, withOffers ? offerLines(cm) : [])}${cardRowsHtml(c)}${cm ? moneyTableHtml(cm, freeDetail, !!trendWeeks) : ""}</section>`;
 
 /** The page CSS. `s` scopes every rule under a wrapper (".lwbc ") for the Clubhouse page; "" is the
  *  standalone file, byte for byte the script's. */
@@ -195,20 +276,21 @@ ${s}.tw{overflow:visible}${s}.money table{width:100%;font-size:11px}${s}.foot{di
 
 /** The standalone page: exactly the script's file when `notes` is absent. With `notes` (the Clubhouse's
  *  PDF) the Notes rows and the notes page's print block are added, and each city starts a new page. */
-export function lwPageHtml(r: Pick<LwReport, "range" | "cities" | "money">, opts?: { notes?: Record<string, string>; onePerPage?: boolean; title?: string; docTitle?: string }) {
+export function lwPageHtml(r: Pick<LwReport, "range" | "cities" | "money">, opts?: { notes?: Record<string, string>; onePerPage?: boolean; title?: string; docTitle?: string;
+  /** The report's 4 weeks (LwReport.weeks): draws the 4-week strip and columns (the Clubhouse's PDF). */ trendWeeks?: string[] }) {
   /* THE NAME (Ryan, 2026-12-14): the Clubhouse page and its PDF are "Slate Review" and pass it; the
    * script's file keeps "Last Week by City", so it stays byte for byte what it was. */
   const title = opts?.title ?? "Last Week by City";
   const moneyByKey = new Map(r.money.map((m) => [m.key, m]));
-  const extra = opts?.notes || opts?.onePerPage
-    ? `<style>${lwNotesCss()}${opts?.onePerPage ? `\n@media print{.card{break-after:page;page-break-after:always}.card:last-child{break-after:auto;page-break-after:auto}}` : ""}</style>\n`
+  const extra = opts?.notes || opts?.onePerPage || opts?.trendWeeks
+    ? `<style>${lwNotesCss()}${opts?.trendWeeks ? `\n${lwTrendCss()}` : ""}${opts?.onePerPage ? `\n@media print{.card{break-after:page;page-break-after:always}.card:last-child{break-after:auto;page-break-after:auto}}` : ""}</style>\n`
     : "";
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(opts?.docTitle ?? title)}</title>
 <style>
 ${lwCss()}
 </style>${extra ? "\n" + extra.trimEnd() : ""}</head><body><div class="wrap">
 <header><h1>${esc(title)}</h1><p>${r.range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
-${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key], !!opts?.notes, opts?.notes ? "line" : undefined)).join("")}
+${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key], !!opts?.notes, opts?.notes ? "line" : undefined, opts?.trendWeeks)).join("")}
 </div></body></html>
 `;
 }

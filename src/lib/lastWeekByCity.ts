@@ -36,7 +36,7 @@ import { fetchLegacyMatchRegistrations, hasMembershipAtMatchTime, loadMembership
 import { classifySpot, offerLiveIn, offerNoteLine, type OfferLite } from "./slateFree";
 import { buildPartnerPayoutsByVenueMonth, fetchAllEnabledPartnerDashboards, modelForPeriod, periodOwed, rentalParamsOf } from "./partnerStats";
 import { reasonsFor, toCancelled } from "./cancelChargeServer";
-import { addDaysYmd as addDays, dowOfYmd as dowOf, rangeLabel, usd, WATCH_MAX, freeByText, mergeFreeBy, sortFreeBy, type CityMoney, type FieldMoney, type FreeCount, type LwCity, type LwReport } from "./lastWeekByCityView";
+import { addDaysYmd as addDays, dowOfYmd as dowOf, rangeLabel, usd, WATCH_MAX, freeByText, mergeFreeBy, sortFreeBy, type CityMoney, type FieldMoney, type FreeCount, type LwCity, type LwReport, type MoneyTrend } from "./lastWeekByCityView";
 
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 type Row = Record<string, unknown>;
@@ -98,7 +98,9 @@ const MIN_PAID = 5;
 /** Build the report for the Monday to Sunday week starting `weekStart` (a Monday, YYYY-MM-DD). Throws on the
  *  first read error; nothing is written. */
 export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string, opts?: { history?: boolean; offers?: OfferLite[] | null; offersError?: string | null }): Promise<LwReport> {
-  /** history false: the two weeks before are not built (their Net is only read for this week's Watch). */
+  /** history false: the weeks before are not built. Such a build is itself one of another week's earlier
+   *  weeks, read only for its Money by Field (the Watch's Net and the 4-week trends), so it reads its own
+   *  week's matches only; its bars and slot history are not for showing. */
   const history = opts?.history !== false;
   /** The Offers campaigns (GET /admin/offers/page, read by the caller). null or absent: not readable, said on the page. */
   const offers = opts?.offers ?? null;
@@ -107,7 +109,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
   const log: string[] = [];
   /** Four weeks ending with the given one, oldest first; plus the week before for the review arrow. */
   const weeks = [-21, -14, -7, 0].map((d) => addDays(weekStart, d));
-  const readFrom = weeks[0], readTo = weekEnd;
+  const readFrom = history ? weeks[0] : weekStart, readTo = weekEnd;
 
   /** Every row of a query, 1000 at a time, ordered for stable paging. Throws on the first error. */
   async function all(label: string, q: () => { order: (c: string, o: { ascending: boolean }) => { range: (a: number, b: number) => PromiseLike<{ data: Row[] | null; error: { message: string } | null }> } }, orderCol: string): Promise<Row[]> {
@@ -667,12 +669,26 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
 
   /* NET NEGATIVE 3 WEEKS RUNNING (Ryan, 2026-12-14): a field (same city, same short name) whose Money by
    * Field Net rounds below $0 this week and in each of the two weeks before, each week built by this same
-   * function without its own history. A field missing from either earlier week's table is not flagged. */
+   * function without its own history. A field missing from either earlier week's table is not flagged.
+   *
+   * REVENUE AND NET, 4 WEEKS (Ryan, 2026-12-21): the same earlier builds, one week further back (three
+   * instead of two), give each field and each city total its Total revenue and Net for the 4 weeks ending
+   * with this one, oldest first, so this week's figure is the table's own. A week the field did not run
+   * (no row in that week's table, or a row with nothing played and nothing charged) is null: no bar, not $0. */
   const negNet: string[] = [];
   if (history) {
-    const prior = await Promise.all([addDays(weekStart, -14), addDays(weekStart, -7)].map((w) => buildLastWeekByCity(sb, w, { history: false, offers, offersError: opts?.offersError ?? null })));
+    const prior = await Promise.all(weeks.slice(0, 3).map((w) => buildLastWeekByCity(sb, w, { history: false, offers, offersError: opts?.offersError ?? null })));
     const netOf = (r: LwReport) => new Map<string, number>(r.money.flatMap((cmo) => cmo.rows.map((row) => [`${cmo.key}|${row.place}`, row.net] as const)));
-    const [n2, n1] = prior.map(netOf);
+    const [, n2, n1] = prior.map(netOf);
+    const trendOf = (rs: (FieldMoney | undefined)[]): MoneyTrend => {
+      const ran = rs.map((r) => (r && (r.made > 0 || r.cxl > 0) ? r : null));
+      return { revenue: ran.map((r) => (r ? r.revenue : null)), net: ran.map((r) => (r ? r.net : null)) };
+    };
+    for (const cmo of money) {
+      const cms = [...prior.map((p) => p.money.find((x) => x.key === cmo.key)), cmo];
+      cmo.total.trend = trendOf(cms.map((x) => x?.total));
+      for (const row of cmo.rows) row.trend = trendOf(cms.map((x) => x?.rows.find((r) => r.place === row.place)));
+    }
     for (const cmo of money) for (const row of cmo.rows) {
       const k = `${cmo.key}|${row.place}`;
       const nets = [n2.get(k), n1.get(k), row.net];
