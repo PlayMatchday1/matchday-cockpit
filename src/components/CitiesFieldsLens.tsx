@@ -14,6 +14,9 @@
 // iff is_cancelled=false (NEVER auto_canceled, a policy flag). Attendance counts valid play only
 // (non-fake, non-cancelled, user_type=PLAYER). No money renders on this page.
 //
+// THE RESERVATION COLUMN (2026-12-22) is two plain lines per field: when the reservation ends and the
+// schedule, with one popover to edit both. It replaced the Schedule ends and Schedule cards.
+//
 // EVERY CHANGE GOES THROUGH /api/field-ops/write: owner, No document, the reservation end, the field
 // record, Add field and Remove. It scopes to the caller's city, sends only what changed, reads it
 // back and writes the Change Log. The record, add, remove and the end date take an admin or a city
@@ -209,7 +212,7 @@ export default function CitiesFieldsLens() {
   const [canEditFields, setCanEditFields] = useState(false);
   const [scopeCity, setScopeCity] = useState<string | null>(null);
   const [coveredBy, setCoveredBy] = useState<Map<number, { fieldId: number; title: string | null }[]>>(new Map());
-  const [editingEnds, setEditingEnds] = useState<number | null>(null); // only one row edits at a time
+  const [reservationFor, setReservationFor] = useState<number | null>(null); // the one open Reservation popover
   const [editingOwner, setEditingOwner] = useState<number | null>(null);
   /* SCHEDULE FILES (0281, Ryan 2026-12-09): an attached file in the private field-schedules bucket.
      A file wins over a link, a link over a "No document" mark. One upload at a time per field. */
@@ -332,8 +335,27 @@ export default function CitiesFieldsLens() {
     await load();
   }, [load]);
   const setNoDocument = useCallback((venueId: number) => runWrite("No document", { action: "mark", venueId }), [runWrite]);
-  const setEnds = useCallback((venueId: number, next: { date: string | null; indefinite: boolean }) =>
-    runWrite("Schedule ends", { action: "ends", venueId, date: next.indefinite ? null : next.date, indefinite: next.indefinite }), [runWrite]);
+  /* THE RESERVATION POPOVER'S SAVE: the end and the schedule link, each only if it changed, each through
+   * the route (the end as "ends", the link as an "update" of the field record carrying nothing else new). */
+  const saveReservation = useCallback(async (venueId: number, next: { ends?: { date: string | null; indefinite: boolean }; link?: string }) => {
+    setRowMsg(null);
+    try {
+      let logged = true;
+      if (next.ends) { const r = await writeFieldOps({ action: "ends", venueId, date: next.ends.indefinite ? null : next.ends.date, indefinite: next.ends.indefinite }); if (r.outcome === "landed" && r.logged === false) logged = false; }
+      const raw = rawById.get(venueId);
+      if (next.link !== undefined && raw) {
+        const r = await writeFieldOps({ action: "update", venueId, form: {
+          venue_name: raw.venue_name, city: raw.city, contact_name: raw.contact_name ?? "", contact_number: raw.contact_number ?? "",
+          min_players: raw.min_players?.toString() ?? "", max_players: raw.max_players?.toString() ?? "", schedule_url: next.link, neighborhood: raw.neighborhood ?? "",
+        } });
+        if (r.outcome === "landed" && r.logged === false) logged = false;
+      }
+      if (!logged) setRowMsg({ tone: "err", text: "Reservation: saved, but the Change Log entry did not write." });
+    } catch (e) {
+      setRowMsg({ tone: "err", text: `Reservation: ${errorText(e)}` });
+    }
+    await load();
+  }, [load, rawById]);
   const setOwner = useCallback((venueId: number, ownerUserId: string | null) =>
     runWrite("Owner", { action: "owner", venueId, ownerUserId }), [runWrite]);
 
@@ -452,64 +474,37 @@ export default function CitiesFieldsLens() {
   return (
     <div className="min-w-0" style={{ color: C.ink }}>
       <style>{`
-        .fo-grid{display:grid;align-items:center;grid-template-columns:minmax(200px,1fr) 148px 164px 150px 150px 206px 236px 66px;gap:0 14px;padding:0 16px}
+        .fo-grid{display:grid;align-items:center;grid-template-columns:minmax(200px,1fr) 148px 164px 150px 150px 236px 66px;gap:0 14px;padding:0 16px}
         @media(max-width:1480px){
-          .fo-grid{grid-template-columns:minmax(176px,1fr) 128px 144px 132px 126px 192px 216px 64px;gap:0 10px;padding:0 12px}
+          .fo-grid{grid-template-columns:minmax(176px,1fr) 128px 144px 132px 126px 216px 64px;gap:0 10px;padding:0 12px}
         }
-        /* ── Schedule + Schedule-ends cells: one fixed 88px slot each. State
-           changes COLOUR and WORDS, never position, order, or height. ── */
-        .se-sc,.se-ec,.se-edit{border:1px solid ${SE.line};border-radius:11px;padding:9px 11px;min-height:88px;display:flex;flex-direction:column;background:#fff}
-        .se-sc{gap:7px}
-        .se-ec,.se-edit{gap:6px}
-        .se-sl,.se-el{font-size:8.5px;font-weight:900;letter-spacing:.9px;text-transform:uppercase;display:flex;align-items:center;gap:6px;color:${SE.muted}}
-        .se-sl i,.se-el i{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
-        .se-sc.linked{background:${SE.linkedBg};border-color:${SE.linkedBd}}
-        .se-sc.linked .se-sl{color:${SE.linkedInk}}
-        .se-open{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;background:${SE.linkedBg};border:1px solid ${SE.linkedBd};color:${SE.forest};font-family:inherit;font-size:12px;font-weight:900;border-radius:8px;padding:7px 11px;cursor:pointer;text-decoration:none;width:100%}
-        .se-open:hover{background:#DCF6E8;border-color:#8DDCB6}
-        .se-sc.linked .se-open{background:#fff}
-        .se-sc.missing{background:${SE.amberBg};border-color:${SE.amberBd}}
-        .se-sc.missing .se-sl{color:${SE.amberInk}}
-        .se-addlink{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:${SE.forest};border:1px solid ${SE.forest};color:#fff;font-family:inherit;font-size:12px;font-weight:900;border-radius:8px;padding:7px 11px;cursor:pointer;width:100%}
-        .se-addlink:hover{background:#014C39}
-        .se-sc.nodoc{background:${SE.greyBg};border-color:${SE.greyBd}}
-        .se-sc.nodoc .se-sl{color:${SE.greyInk}}
-        .se-who{font-size:10.5px;color:${SE.muted};line-height:1.4}
-        .se-link{background:none;border:0;padding:0;font-family:inherit;font-size:11px;font-weight:850;color:${SE.linkedInk};cursor:pointer;text-decoration:underline;text-underline-offset:2px;align-self:flex-start;text-align:left}
-        .se-link:disabled,.se-addlink:disabled,.se-repl:disabled{opacity:.55;cursor:default}
-        .se-links{display:flex;gap:12px;flex-wrap:wrap}
-        .se-sc.missing .se-link{color:${SE.amberInk}}
-        .se-sc.nodoc .se-link{color:${SE.greyInk}}
-        .se-sc.dz{outline:2px dashed ${SE.forest};outline-offset:-3px}
-        .se-sc[data-sched=attached]{gap:4px}
-        .se-hist{margin-left:auto;background:none;border:0;padding:0;font-family:inherit;font-size:10px;font-weight:850;letter-spacing:0;text-transform:none;color:${SE.linkedInk};text-decoration:underline;text-underline-offset:2px;cursor:pointer}
-        .se-file{font-size:12px;font-weight:850;color:${SE.forest};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-        .se-sc[data-sched=attached] .se-who{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-2px}
-        .se-row2{display:flex;gap:6px;margin-top:2px}
-        .se-row2 .se-open{flex:1;width:auto;padding:6px 9px}
-        .se-repl{flex:none;background:#fff;border:1px solid ${SE.linkedBd};color:${SE.linkedInk};font-family:inherit;font-size:11px;font-weight:850;border-radius:8px;padding:6px 8px;cursor:pointer}
-        .se-ec{cursor:pointer;text-align:left;font-family:inherit;width:100%}
-        .se-ec:hover{border-color:#BCC9C0}
-        .se-ev{font-size:13px;font-weight:900;color:${SE.forest};white-space:nowrap}
-        .se-er{font-size:11px;font-weight:850;color:${SE.muted};white-space:nowrap}
-        .se-eedit{font-size:10.5px;font-weight:850;color:${SE.linkedInk};text-decoration:underline;text-underline-offset:2px;margin-top:auto}
-        .se-ec.soon{background:${SE.amberBg};border-color:${SE.amberBd}}
-        .se-ec.soon .se-el,.se-ec.soon .se-er{color:${SE.amberInk}}
-        .se-ec.over{background:${SE.coralBg};border-color:${SE.coralBd}}
-        .se-ec.over .se-el,.se-ec.over .se-er,.se-ec.over .se-ev{color:${SE.coralInk}}
-        .se-ec.forever{background:${SE.linkedBg};border-color:${SE.linkedBd}}
-        .se-ec.forever .se-el{color:${SE.linkedInk}}
-        .se-ec.unset{background:#fff;border-style:dashed;border-color:${SE.dash}}
-        .se-ec.unset .se-ev{color:${SE.muted};font-weight:800}
-        .se-edit{border-color:${SE.forest}}
-        .se-edit input[type=date]{font-family:inherit;font-size:12px;font-weight:800;color:#0d1f18;border:1px solid ${SE.line};border-radius:7px;padding:5px 7px;width:100%}
-        .se-erow{display:flex;gap:6px}
-        .se-eb{flex:1;font-family:inherit;font-size:10.5px;font-weight:900;border-radius:7px;padding:5px 8px;cursor:pointer;border:1px solid ${SE.line};background:#fff;color:${SE.muted}}
-        .se-eb.pri{background:${SE.forest};border-color:${SE.forest};color:#fff}
-        .se-eb.inf{border-color:${SE.linkedBd};background:${SE.linkedBg};color:${SE.linkedInk}}
-        .se-legend{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-        .se-legend span{display:inline-flex;align-items:center;gap:6px;font-size:10px;font-weight:800;color:${SE.muted};white-space:nowrap}
-        .se-legend i{width:10px;height:10px;border-radius:3px;flex:none;border:1px solid rgba(0,51,38,.14)}
+        /* ── Reservation: two plain lines, no card. The popover is the only box. ── */
+        .rs{position:relative;padding:11px 0;border-radius:6px}
+        .rs.dz{outline:2px dashed ${SE.forest};outline-offset:2px}
+        .rs-1{display:flex;align-items:baseline;gap:6px;font-size:12.5px;font-weight:700;white-space:nowrap}
+        .rs-1 i{width:7px;height:7px;border-radius:50%;flex:none;align-self:center;background:currentColor}
+        .rs-1 small{font-size:11.5px;font-weight:600;color:${C.muted}}
+        .rs-1.ok{color:${C.ok}} .rs-1.ok b{color:${C.ink};font-weight:700}
+        .rs-1.over,.rs-1.over small{color:${C.critInk}}
+        .rs-1.unset{color:${C.warnInk}}
+        .rs-2{display:flex;align-items:baseline;gap:12px;margin-top:4px;padding-left:13px;font-size:12px}
+        .rs-2 a,.rs-2 button{background:none;border:0;padding:0;font:inherit;font-weight:700;cursor:pointer;text-decoration:none}
+        .rs-2 a:hover,.rs-2 button:hover{text-decoration:underline}
+        .rs-open{color:${C.ok}} .rs-add{color:${C.warnInk}} .rs-edit{color:${C.muted};font-weight:600!important} .rs-2 span{color:${C.muted}}
+        .rs-pop{position:absolute;right:0;top:calc(100% - 4px);z-index:30;width:286px;background:#fff;border:1px solid ${C.line};border-radius:12px;box-shadow:0 10px 30px rgba(9,40,30,.16);padding:14px}
+        .rs-pop h3{margin:0;font-size:13.5px;font-weight:800;color:${C.forestDeep};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .rs-pop h3 + div{font-size:11.5px;color:${C.muted};margin-bottom:10px}
+        .rs-pop label.l{display:block;font-size:10px;font-weight:800;letter-spacing:.08em;color:${C.muted};margin:10px 0 4px}
+        .rs-pop input[type=date],.rs-pop input[type=url]{width:100%;box-sizing:border-box;font:inherit;font-size:12.5px;font-weight:600;color:${C.ink};border:1px solid ${C.line};border-radius:8px;padding:6px 8px;background:#fff}
+        .rs-pop input:disabled{background:${C.railB};color:${C.muted2}}
+        .rs-pop .ck{display:flex;align-items:center;gap:7px;margin-top:8px;font-size:12px;font-weight:600;color:${C.ink}}
+        .rs-pop .lk{display:flex;gap:14px;margin-top:8px;font-size:12px}
+        .rs-pop .lk button{background:none;border:0;padding:0;font:inherit;font-weight:700;color:${C.ok};cursor:pointer}
+        .rs-pop .lk button:disabled{color:${C.muted2};cursor:default}
+        .rs-pop .bt{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+        .rs-pop .bt button{font:inherit;font-size:12.5px;font-weight:800;border-radius:8px;padding:6px 14px;cursor:pointer;border:1px solid ${C.line};background:#fff;color:${C.muted}}
+        .rs-pop .bt button.pri{background:${SE.forest};border-color:${SE.forest};color:#fff}
+        .rs-pop .bt button:disabled{opacity:.5;cursor:default}
       `}</style>
 
       {/* header */}
@@ -618,13 +613,6 @@ export default function CitiesFieldsLens() {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-3" style={{ borderColor: C.hair }}>
           <h2 className="m-0 text-[14.5px] font-[800] tracking-[-0.2px]" style={{ color: C.forestDeep }}>All fields</h2>
           <span className="text-[11.5px]" style={{ color: C.muted }}>{visible.length} shown, grouped by city</span>
-          {/* legend for the Schedule ends + Schedule columns — swatches are the SE fills verbatim */}
-          <div className="se-legend ml-auto" data-fo="legend">
-            <span><i data-swatch="linked" style={{ background: SE.linkedBg, borderColor: SE.linkedBd }} />Schedule attached or linked</span>
-            <span><i data-swatch="amber" style={{ background: SE.amberBg, borderColor: SE.amberBd }} />Needs a schedule (counts in Needs a look) · ends soon</span>
-            <span><i data-swatch="grey" style={{ background: SE.greyBg, borderColor: SE.greyBd }} />Marked: no document</span>
-            <span><i data-swatch="coral" style={{ background: SE.coralBg, borderColor: SE.coralBd }} />Reservation expired</span>
-          </div>
         </div>
         {rowMsg && (
           <div data-fo="rowmsg" className="flex items-start gap-3 border-b px-4 py-2 text-[12px] font-semibold"
@@ -643,7 +631,7 @@ export default function CitiesFieldsLens() {
 
         <div className="fo-grid sticky top-16 z-[12] h-[34px] border-b text-[10px] font-[800] tracking-[0.08em]" style={{ background: C.railB, borderColor: C.line, color: C.muted }}>
           <div>FIELD</div><div>CAPACITY &amp; TYPICAL FILL</div><div>FIELD CONTACT</div><div>OWNER</div>
-          <div>LAST 8 WEEKS</div><div>SCHEDULE ENDS</div><div>SCHEDULE</div><div />
+          <div>LAST 8 WEEKS</div><div>RESERVATION</div><div />
         </div>
 
         {visible.length === 0 ? (
@@ -683,13 +671,12 @@ export default function CitiesFieldsLens() {
                     canEditFields={canEditFields}
                     mark={scheduleMarks.get(r.venue.id)} marksEnabled={marksEnabled}
                     end={scheduleEnds.get(r.venue.id)} endsEnabled={endsEnabled}
-                    editingEnds={editingEnds === r.venue.id}
-                    onEditEnds={() => setEditingEnds(r.venue.id)}
-                    onCancelEnds={() => setEditingEnds(null)}
-                    onSaveEnds={(date, indefinite) => { setEditingEnds(null); void setEnds(r.venue.id, { date, indefinite }); }}
+                    reservationOpen={reservationFor === r.venue.id}
+                    onOpenReservation={() => setReservationFor(r.venue.id)}
+                    onCloseReservation={() => setReservationFor(null)}
+                    onSaveReservation={(next) => { setReservationFor(null); void saveReservation(r.venue.id, next); }}
                     onEdit={() => { const raw = rawById.get(r.venue.id); if (raw) openEdit(raw); }}
                     onAddContact={() => { const raw = rawById.get(r.venue.id); if (raw) openEdit(raw, "contact"); }}
-                    onAddLink={() => { const raw = rawById.get(r.venue.id); if (raw) openEdit(raw, "schedule"); }}
                     onNoDocument={() => setNoDocument(r.venue.id)}
                     files={schedFiles.byVenue.get(r.venue.id) ?? []} filesEnabled={schedFiles.enabled}
                     uploading={uploading.has(r.venue.id)}
@@ -727,14 +714,14 @@ export default function CitiesFieldsLens() {
 }
 
 // ── row ──
-function Row({ r, nowMs, owner, ownersEnabled, staff, editingOwner, onEditOwner, onCancelOwner, onSaveOwner, canEditFields, mark, marksEnabled, end, endsEnabled, editingEnds, onEditEnds, onCancelEnds, onSaveEnds, onEdit, onAddContact, onAddLink, onNoDocument, onRemove, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory }: {
+function Row({ r, nowMs, owner, ownersEnabled, staff, editingOwner, onEditOwner, onCancelOwner, onSaveOwner, canEditFields, mark, marksEnabled, end, endsEnabled, reservationOpen, onOpenReservation, onCloseReservation, onSaveReservation, onEdit, onAddContact, onNoDocument, onRemove, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory }: {
   r: FieldRow; nowMs: number;
   owner: Owner | undefined; ownersEnabled: boolean; staff: StaffOption[]; editingOwner: boolean;
   onEditOwner: () => void; onCancelOwner: () => void; onSaveOwner: (ownerUserId: string | null) => void; canEditFields: boolean;
   mark: ScheduleMark | undefined; marksEnabled: boolean;
-  end: ScheduleEnd | undefined; endsEnabled: boolean; editingEnds: boolean;
-  onEditEnds: () => void; onCancelEnds: () => void; onSaveEnds: (date: string | null, indefinite: boolean) => void;
-  onEdit: () => void; onAddContact: () => void; onAddLink: () => void; onNoDocument: () => void; onRemove: () => void;
+  end: ScheduleEnd | undefined; endsEnabled: boolean; reservationOpen: boolean;
+  onOpenReservation: () => void; onCloseReservation: () => void; onSaveReservation: (next: ReservationSave) => void;
+  onEdit: () => void; onAddContact: () => void; onNoDocument: () => void; onRemove: () => void;
   files: ScheduleFile[]; filesEnabled: boolean; uploading: boolean;
   onUpload: (file: File) => void; onOpenFile: (fileId: string) => void; onHistory: () => void;
 }) {
@@ -785,12 +772,11 @@ function Row({ r, nowMs, owner, ownersEnabled, staff, editingOwner, onEditOwner,
       {/* LAST 8 WEEKS */}
       <div className="py-[11px]"><Spark r={r} /></div>
 
-      {/* SCHEDULE ENDS — one fixed 88px slot; five states derived at render. */}
-      <div><EndsCell f={f} end={end} endsEnabled={endsEnabled} nowMs={nowMs} editing={editingEnds} onEdit={onEditEnds} onCancel={onCancelEnds} onSave={onSaveEnds} /></div>
-
-      {/* SCHEDULE — one fixed 88px slot; three states, same order, same footprint. */}
-      <div><SchedCell f={f} mark={mark} marksEnabled={marksEnabled} onAddLink={onAddLink} onNoDocument={onNoDocument}
-        files={files} filesEnabled={filesEnabled} uploading={uploading} onUpload={onUpload} onOpenFile={onOpenFile} onHistory={onHistory} /></div>
+      {/* RESERVATION: when it ends, and the schedule. Two plain lines; Edit opens the one popover. */}
+      <ReservationCell f={f} end={end} nowMs={nowMs} canEditRecord={endsEnabled && canEditFields} canEditLink={canEditFields}
+        mark={mark} marksEnabled={marksEnabled} onNoDocument={onNoDocument}
+        files={files} filesEnabled={filesEnabled} uploading={uploading} onUpload={onUpload} onOpenFile={onOpenFile} onHistory={onHistory}
+        open={reservationOpen} onOpen={onOpenReservation} onClose={onCloseReservation} onSave={onSaveReservation} />
 
       {/* actions */}
       <div className="flex gap-1 py-[11px]">
@@ -852,15 +838,19 @@ function OwnerCell({ owner, enabled, staff, editing, venueId, onEdit, onCancel, 
   );
 }
 
-// ── SCHEDULE cell — one fixed slot, the same parts in the same order (status label, primary
-// control, secondary links). State changes colour and words. Precedence: an attached FILE wins →
-// attached; else a link → linked; else a mark → no document; else → needs a schedule (the one
-// amber, loud state, because it is the only work). A file dropped anywhere on the card uploads
-// (on an attached card it replaces, and the old file stays under History). ──
-function SchedCell({ f, mark, marksEnabled, onAddLink, onNoDocument, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory }: {
-  f: Venue; mark: ScheduleMark | undefined; marksEnabled: boolean; onAddLink: () => void; onNoDocument: () => void;
+// ── RESERVATION cell (Ryan, 2026-12-22): one plain column in place of the Schedule ends and Schedule cards.
+// Line 1: a dot and one status (standing, through a date, expired, no end date), derived at render from
+// the stored date. Line 2: links only. "Schedule" opens the attached FILE, or the link when there is no
+// file (a file wins, as before); with neither and no "No document" mark it is "Add schedule". Edit opens
+// one popover: the end, the standing checkbox, the link, upload, History. A file dropped on the cell
+// uploads (and replaces; the old one stays under History). ──
+type ReservationSave = { ends?: { date: string | null; indefinite: boolean }; link?: string };
+function ReservationCell({ f, end, nowMs, canEditRecord, canEditLink, mark, marksEnabled, onNoDocument, files, filesEnabled, uploading, onUpload, onOpenFile, onHistory, open, onOpen, onClose, onSave }: {
+  f: Venue; end: ScheduleEnd | undefined; nowMs: number; canEditRecord: boolean; canEditLink: boolean;
+  mark: ScheduleMark | undefined; marksEnabled: boolean; onNoDocument: () => void;
   files: ScheduleFile[]; filesEnabled: boolean; uploading: boolean;
   onUpload: (file: File) => void; onOpenFile: (fileId: string) => void; onHistory: () => void;
+  open: boolean; onOpen: () => void; onClose: () => void; onSave: (next: ReservationSave) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -875,65 +865,87 @@ function SchedCell({ f, mark, marksEnabled, onAddLink, onNoDocument, files, file
       if (file && canUpload) onUpload(file);
     },
   } : {};
-  const fileInput = filesEnabled ? (
-    <input ref={input} type="file" accept={SCHEDULE_ACCEPT} hidden data-sched-input={f.id}
-      onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) onUpload(file); }} />
-  ) : null;
-  const dz = over ? " dz" : "";
   const current = files[0];
-
-  if (current) {
-    return (
-      <div className={`se-sc linked${dz}`} data-sched="attached" {...drop}>
-        {fileInput}
-        <div className="se-sl"><i />{uploading ? "Uploading…" : "Schedule attached"}
-          <button type="button" className="se-hist" onClick={onHistory}>History{files.length > 1 ? ` (${files.length})` : ""}</button>
-        </div>
-        <div className="se-file" title={`${current.fileName} · ${sizeLabel(current.sizeBytes)}`}>{current.fileName}</div>
-        <div className="se-who">{uploadedOn(current.uploadedAt)} · {current.uploadedBy}</div>
-        <div className="se-row2">
-          <button type="button" className="se-open" onClick={() => onOpenFile(current.id)} data-primary="open">Open schedule <span aria-hidden>↗</span></button>
-          <button type="button" className="se-repl" onClick={pick} disabled={!canUpload}>Replace file</button>
-        </div>
-      </div>
-    );
-  }
-  if (f.scheduleUrl) {
-    return (
-      <div className={`se-sc linked${dz}`} data-sched="linked" {...drop}>
-        {fileInput}
-        <div className="se-sl"><i />{uploading ? "Uploading…" : "Schedule linked"}</div>
-        <a className="se-open" href={f.scheduleUrl} target="_blank" rel="noopener noreferrer" data-primary="open">Open schedule <span aria-hidden>↗</span></a>
-        <div className="se-links">
-          <button type="button" className="se-link" onClick={onAddLink}>Replace link</button>
-          {filesEnabled && <button type="button" className="se-link" onClick={pick} disabled={!canUpload}>Upload a file</button>}
-        </div>
-      </div>
-    );
-  }
-  if (mark) {
-    return (
-      <div className={`se-sc nodoc${dz}`} data-sched="nodoc" {...drop}>
-        {fileInput}
-        <div className="se-sl"><i />{uploading ? "Uploading…" : "No document"}</div>
-        <div className="se-who">Marked by {mark.by} · {mark.on}</div>
-        <div className="se-links">
-          {filesEnabled && <button type="button" className="se-link" onClick={pick} disabled={!canUpload}>Upload a file</button>}
-          <button type="button" className="se-link" onClick={onAddLink}>Add a link</button>
-        </div>
-      </div>
-    );
-  }
+  const sched = current ? "attached" : f.scheduleUrl ? "linked" : mark ? "nodoc" : "missing";
+  const v = endsView(end, nowMs);
+  const attribution = end?.by ? `Set by ${end.by}${end.on ? ` · ${end.on}` : ""}` : undefined;
+  const state = v.kind === "forever" ? "forever" : v.kind === "unset" ? "unset" : v.days < 0 ? "over" : "ok";
+  // "Expired Dec 11": the year only when it is not this year's.
+  const thisYear = String(new Date(nowMs).getUTCFullYear());
+  const [ey, em, ed] = (end?.endDate ?? "").split("-");
+  const shortDate = v.kind === "dated" && ey ? `${MON[Number(em) - 1]} ${Number(ed)}${ey === thisYear ? "" : `, ${ey}`}` : "";
   return (
-    <div className={`se-sc missing${dz}`} data-sched="missing" {...drop}>
-      {fileInput}
-      <div className="se-sl"><i />{uploading ? "Uploading…" : "Needs a schedule"}</div>
-      {filesEnabled
-        ? <button type="button" className="se-addlink" onClick={pick} disabled={!canUpload} data-primary="upload">{uploading ? "Uploading…" : "+ Upload schedule"}</button>
-        : <button type="button" className="se-addlink" onClick={onAddLink} data-primary="addlink">+ Add link</button>}
-      <div className="se-links">
-        {filesEnabled && <button type="button" className="se-link" onClick={onAddLink}>Add link</button>}
-        {marksEnabled && <button type="button" className="se-link" onClick={onNoDocument}>Mark as no document</button>}
+    <div className={`rs${over ? " dz" : ""}`} data-res={state} data-sched={sched} data-days={v.days ?? ""} data-venue={f.id} {...drop}>
+      {filesEnabled && (
+        <input ref={input} type="file" accept={SCHEDULE_ACCEPT} hidden data-sched-input={f.id}
+          onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) onUpload(file); }} />
+      )}
+      <div className={`rs-1 ${state === "forever" ? "ok" : state}`} title={attribution}>
+        <i />
+        {v.kind === "forever" ? <b>Standing reservation</b>
+          : v.kind === "unset" ? <span>No end date</span>
+          : v.days < 0 ? <><span>Expired {shortDate}</span><small>{v.rel}</small></>
+          : <><b>Through {v.value}</b><small>{v.days === 0 ? "today" : `${v.days} day${v.days === 1 ? "" : "s"}`}</small></>}
+      </div>
+      <div className="rs-2">
+        {uploading ? <span>Uploading…</span>
+          : current ? <button type="button" className="rs-open" data-primary="open" title={current.fileName} onClick={() => onOpenFile(current.id)}>Schedule ↗</button>
+          : f.scheduleUrl ? <a className="rs-open" data-primary="open" href={f.scheduleUrl} target="_blank" rel="noopener noreferrer">Schedule ↗</a>
+          : mark ? <span title={`Marked by ${mark.by} · ${mark.on}`}>No document</span>
+          : <button type="button" className="rs-add" data-primary="add" onClick={onOpen}>Add schedule</button>}
+        <button type="button" className="rs-edit" onClick={onOpen} aria-label={`Edit reservation for ${f.name}`}>Edit</button>
+      </div>
+      {open && (
+        <ReservationPopover f={f} end={end} canEditRecord={canEditRecord} canEditLink={canEditLink}
+          canUpload={canUpload} showHistory={filesEnabled} historyCount={files.length}
+          canMarkNoDocument={marksEnabled && sched === "missing"}
+          onUpload={() => { onClose(); pick(); }} onHistory={() => { onClose(); onHistory(); }} onNoDocument={() => { onClose(); onNoDocument(); }}
+          onClose={onClose} onSave={onSave} />
+      )}
+    </div>
+  );
+}
+
+// The one small popover. Saves only what changed: the end (a date, or standing, never both; an empty
+// date with the box unticked is "No end date") and the schedule link (empty clears it).
+function ReservationPopover({ f, end, canEditRecord, canEditLink, canUpload, showHistory, historyCount, canMarkNoDocument, onUpload, onHistory, onNoDocument, onClose, onSave }: {
+  f: Venue; end: ScheduleEnd | undefined; canEditRecord: boolean; canEditLink: boolean; canUpload: boolean; showHistory: boolean; historyCount: number;
+  canMarkNoDocument: boolean; onUpload: () => void; onHistory: () => void; onNoDocument: () => void; onClose: () => void; onSave: (next: ReservationSave) => void;
+}) {
+  const was = { date: end?.indefinite ? "" : end?.endDate ?? "", standing: !!end?.indefinite, link: f.scheduleUrl ?? "" };
+  const [date, setDate] = useState(was.date);
+  const [standing, setStanding] = useState(was.standing);
+  const [link, setLink] = useState(was.link);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("mousedown", down); document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", down); document.removeEventListener("keydown", key); };
+  }, [onClose]);
+  const endsChanged = canEditRecord && (standing !== was.standing || (!standing && date !== was.date));
+  const linkChanged = canEditLink && link.trim() !== was.link;
+  const save = () => onSave({
+    ...(endsChanged ? { ends: { date: standing ? null : date || null, indefinite: standing } } : {}),
+    ...(linkChanged ? { link: link.trim() } : {}),
+  });
+  return (
+    <div ref={box} className="rs-pop" role="dialog" aria-label={`Reservation for ${f.name}`} data-fo="reservation">
+      <h3>{f.name}</h3>
+      <div>Reservation</div>
+      <label className="l" htmlFor={`rs-ends-${f.id}`}>ENDS</label>
+      <input id={`rs-ends-${f.id}`} type="date" value={standing ? "" : date} disabled={!canEditRecord || standing} onChange={(e) => setDate(e.target.value)} />
+      <label className="ck"><input type="checkbox" checked={standing} disabled={!canEditRecord} onChange={(e) => setStanding(e.target.checked)} />Standing reservation (no end date)</label>
+      <label className="l" htmlFor={`rs-link-${f.id}`}>SCHEDULE</label>
+      <input id={`rs-link-${f.id}`} type="url" value={link} disabled={!canEditLink} placeholder="https://" onChange={(e) => setLink(e.target.value)} />
+      <div className="lk">
+        {showHistory && <button type="button" disabled={!canUpload} onClick={onUpload}>Upload file instead</button>}
+        {showHistory && <button type="button" onClick={onHistory}>History{historyCount > 1 ? ` (${historyCount})` : ""}</button>}
+        {canMarkNoDocument && <button type="button" onClick={onNoDocument}>No document</button>}
+      </div>
+      <div className="bt">
+        <button type="button" onClick={onClose}>Cancel</button>
+        <button type="button" className="pri" disabled={!endsChanged && !linkChanged} onClick={save}>Save</button>
       </div>
     </div>
   );
@@ -979,50 +991,6 @@ function HistoryModal({ venueName, files, onOpen, onRemove, onClose }: {
           </ul>
         )}
       </div>
-    </div>
-  );
-}
-
-// ── SCHEDULE ENDS cell — same one-slot discipline. Five states derived at render
-// (never stored): standing / reserved-through / ends-soon / expired / not-set.
-// Clicking opens the inline editor in the same slot. Attribution rides on the
-// cell's title (who last set it + when), so the fixed footprint is preserved. ──
-function EndsCell({ f, end, endsEnabled, nowMs, editing, onEdit, onCancel, onSave }: {
-  f: Venue; end: ScheduleEnd | undefined; endsEnabled: boolean; nowMs: number;
-  editing: boolean; onEdit: () => void; onCancel: () => void; onSave: (date: string | null, indefinite: boolean) => void;
-}) {
-  if (editing) return <EndsEditor end={end} onCancel={onCancel} onSave={onSave} />;
-  const v = endsView(end, nowMs);
-  const attribution = end?.by ? `Set by ${end.by}${end.on ? ` · ${end.on}` : ""}` : undefined;
-  return (
-    <button type="button" className={`se-ec ${v.cls}`} data-ends={v.cls} data-days={v.days ?? ""} data-venue={f.id}
-      onClick={endsEnabled ? onEdit : undefined} disabled={!endsEnabled} title={attribution}
-      style={endsEnabled ? undefined : { cursor: "default" }}>
-      <div className="se-el"><i />{v.label}</div>
-      <div className="se-ev">{v.value}</div>
-      <div className="se-er">{v.rel}</div>
-      <span className="se-eedit">{endsEnabled ? v.edit : ""}</span>
-    </button>
-  );
-}
-
-// Inline reservation-end editor — a real date input, plus Indefinite as a
-// first-class choice beside Save (a standing reservation is one click, not a
-// tucked-away checkbox). Saving an empty date returns the row to Not set.
-// indefinite XOR dated is guaranteed by the three exits below (never both).
-function EndsEditor({ end, onCancel, onSave }: {
-  end: ScheduleEnd | undefined; onCancel: () => void; onSave: (date: string | null, indefinite: boolean) => void;
-}) {
-  const [date, setDate] = useState<string>(end?.indefinite ? "" : end?.endDate ?? "");
-  return (
-    <div className="se-edit" data-ends="editing">
-      <div className="se-el"><i />When does it run out?</div>
-      <input type="date" value={date} onChange={(e) => setDate(e.target.value)} aria-label="Reservation end date" />
-      <div className="se-erow">
-        <button type="button" className="se-eb inf" onClick={() => onSave(null, true)}>Indefinite</button>
-        <button type="button" className="se-eb pri" onClick={() => onSave(date || null, false)}>Save</button>
-      </div>
-      <button type="button" className="se-eb" onClick={onCancel}>Cancel</button>
     </div>
   );
 }
