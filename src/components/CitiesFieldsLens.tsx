@@ -702,22 +702,6 @@ export default function CitiesFieldsLens() {
             );
           })
         )}
-
-        <div className="border-t border-dashed px-4 py-3 text-[11px] leading-[1.5]" style={{ borderColor: C.hair, color: C.muted }}>
-          A field needs a look when any of five things is true: it has no contact on file, which shows as an Add contact button;
-          it has no schedule (no attached file, no link and not marked No document), which shows as an amber Schedule card;
-          its last match was {IDLE_DAYS}+ days ago with nothing booked, which shows as an Idle chip beside the name; or its typical
-          fill sits under its own minimum, which shows as an amber tick and note (measured only where there are at least {FILL_MIN_MATCH} matches
-          to average); or nobody on our team owns it, which shows as a grey Unassigned in the Owner column. Owner is who on our team owns the
-          relationship with that field; click it to pick someone or set it back to Unassigned, and every change is in the Change Log. The Needs a look tile counts each field once, under its most urgent flag, so those numbers add up to the fields and
-          not to the flags. On each capacity bar the shaded band is that field&apos;s own minimum-to-maximum and the tick is the average number
-          of players who actually turn up; a tick left of the band is a field running under its own minimum. Usage and fill cover the {TRAIL_WEEKS} weeks
-          from {dshort(weeks[0].aMs)} to {dshort(nowMs)}; the last bar is this week to date. Schedule ends shows when each field&apos;s reservation runs
-          out; the days-remaining figure is computed from the stored date on every load, so an expired reservation reads “N days ago”, never a stale
-          countdown. Click a cell to set a date or mark it a standing reservation. Schedule opens the field&apos;s attached file, or its link
-          when it has no file. Drop a file on a Schedule card to attach it (PDF, JPG, PNG, HEIC, Excel or CSV, up to 20 MB); a new file
-          replaces the old one on the card and the old one stays under History. Files open through a link that lasts five minutes.
-        </div>
       </div>
 
       {modal && (
