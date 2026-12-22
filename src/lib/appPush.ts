@@ -19,7 +19,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { confinedCity } from "./cityConfinement";
 import { cityNameFor } from "./cityScope";
 import { appAccess, cityAllowed } from "./appModel";
-import { isAwaitingReply } from "./awaitingReply";
+import { loadNeedsHuman, badgeCounts, type BadgeStaff } from "./crmNeedsHuman";
+import { withOpsLead } from "./opsLead";
 
 export type PushEvent = "player_chat" | "match_at_risk" | "sync_stale";
 /* sync_stale (migration 0247) is an alert to Ryan alone from the sync watchdog (lib/syncWatchdog.ts):
@@ -96,21 +97,63 @@ export function atRiskNow(m: RiskRow, nowMs: number): boolean {
   return nowMs >= cancelAt - 60 * 60_000 && nowMs < cancelAt;
 }
 
-/** PURE. Each staff member's waiting Player chats, by the listing's scope rule (the app's red badge). */
-export function waitingCounts(staff: StaffRow[], waitingAssignees: (string | null)[], ids: string[]): Map<string, number> {
-  const out = new Map<string, number>();
-  for (const id of ids) out.set(id, 0);
-  for (const assignee of waitingAssignees) for (const id of chatRecipients(staff, assignee)) if (out.has(id)) out.set(id, (out.get(id) ?? 0) + 1);
-  return out;
+/** The badge for each recipient: the Needs a human count their Chats screen shows (crmNeedsHuman, the
+ *  same source as /api/crm/threads/awaiting-count). Null when it cannot be read exactly: no badge is
+ *  sent then, so the icon keeps the number it had. */
+export async function badgesFor(sb: SupabaseClient, ids: string[]): Promise<Map<string, number> | null> {
+  try {
+    const staff = await sb.from("app_users").select("*").in("id", ids);
+    if (staff.error) return null;
+    const human = await loadNeedsHuman(sb);
+    if (!human.exact) return null;
+    return badgeCounts((staff.data ?? []).map((r) => withOpsLead(r as Record<string, unknown>)) as unknown as BadgeStaff[], human.threads, ids);
+  } catch { return null; }
 }
 
-/** The badge for each recipient: their waiting Player chats right now. Null when it cannot be read. */
-async function badgesFor(sb: SupabaseClient, ids: string[]): Promise<Map<string, number> | null> {
-  const staff = await sb.from("app_users").select("id, email, is_admin, can_access_chats, can_access_matchops, is_city_manager, is_service_account, city_identifier");
-  const open = await sb.from("crm_threads").select("assigned_to_user_id, last_message_preview, last_message_at, no_reply_needed_at").eq("status", "open").eq("last_message_direction", "inbound").limit(2000);
-  if (staff.error || open.error) return null;
-  const waiting = (open.data ?? []).filter((t) => isAwaitingReply({ ...t, status: "open", last_message_direction: "inbound" }));
-  return waitingCounts((staff.data ?? []) as StaffRow[], waiting.map((t) => (t.assigned_to_user_id as string | null) ?? null), ids);
+/* THE BADGE EACH PERSON'S PHONE WAS LAST SENT (app_push_badges, migration 0289). Every push carries the
+ * badge, and syncAppBadges sends a silent badge-only push when a person's count is no longer the number
+ * on their icon: a chat answered or closed lowers it, and it clears to 0 when nothing needs a human.
+ * Before 0289 is applied the table read fails and the sync does nothing. */
+async function rememberBadges(sb: SupabaseClient, badges: Map<string, number>, ids: string[]): Promise<void> {
+  const rows = ids.filter((id) => badges.has(id)).map((id) => ({ app_user_id: id, badge: badges.get(id)!, sent_at: new Date().toISOString() }));
+  if (!rows.length) return;
+  const up = await sb.from("app_push_badges").upsert(rows, { onConflict: "app_user_id" });
+  if (up.error && !/app_push_badges/.test(up.error.message)) console.error(`[app-push] badge record failed: ${up.error.message}`);
+}
+
+/** PURE. Who needs a badge-only push: a registered device, and a count that is not the one last sent. */
+export function badgesToSync(counts: Map<string, number>, lastSent: Map<string, number>): { id: string; badge: number }[] {
+  return [...counts].filter(([id, n]) => lastSent.get(id) !== n).map(([id, badge]) => ({ id, badge }));
+}
+
+/** Run every minute from the auto-send tick. Silent: no title, no body, no sound. Not a notification, so
+ *  it ignores the personal and admin push switches. Never throws. */
+export async function syncAppBadges(sb: SupabaseClient): Promise<{ sent: number; skipped?: string }> {
+  try {
+    const toks = await sb.from("app_push_tokens").select("token, app_user_id");
+    if (toks.error) return { sent: 0, skipped: `token read failed: ${toks.error.message}` };
+    const rows = (toks.data ?? []) as { token: string; app_user_id: string }[];
+    const ids = [...new Set(rows.map((r) => r.app_user_id))];
+    if (!ids.length) return { sent: 0, skipped: "no registered devices" };
+    const last = await sb.from("app_push_badges").select("app_user_id, badge").in("app_user_id", ids);
+    if (last.error) return { sent: 0, skipped: `app_push_badges unreadable: ${last.error.message}` };
+    const counts = await badgesFor(sb, ids);
+    if (!counts) return { sent: 0, skipped: "count unreadable" };
+    const due = badgesToSync(counts, new Map((last.data ?? []).map((r) => [String(r.app_user_id), Number(r.badge)])));
+    if (!due.length) return { sent: 0 };
+    const want = new Map(due.map((d) => [d.id, d.badge]));
+    const messages = rows.filter((r) => want.has(r.app_user_id)).map((r) => ({ to: r.token, badge: want.get(r.app_user_id) }));
+    for (let i = 0; i < messages.length; i += 100) {
+      const r = await fetch(EXPO_SEND, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(messages.slice(i, i + 100)), signal: AbortSignal.timeout(5000) });
+      if (!r.ok) return { sent: 0, skipped: `Expo HTTP ${r.status}` };
+    }
+    await rememberBadges(sb, want, [...want.keys()]);
+    console.log(`[app-push] badge sync: ${due.length} people, ${messages.length} devices`);
+    return { sent: messages.length };
+  } catch (e) {
+    console.error(`[app-push] badge sync failed: ${e instanceof Error ? e.message : String(e)}`);
+    return { sent: 0, skipped: "failed" };
+  }
 }
 
 /* ── SENDING ─────────────────────────────────────────────────────────────────────────────────── */
@@ -217,6 +260,7 @@ export async function sendAppPush(sb: SupabaseClient, args: {
       const ins = await sb.from("app_push_log").insert(logRows.map(({ _dead, ...rest }) => { void _dead; return rest; }));
       if (ins.error) console.error(`[app-push] log insert failed: ${ins.error.message}`);
     }
+    if (badges && !args.dryRun) await rememberBadges(sb, badges, ids);
     console.log(`[app-push] ${args.event} subject=${args.subject}${args.dryRun ? " DRY RUN" : ""} recipients=${res.recipients} tokens=${res.tokens} ok=${res.ok} errors=${res.errors} removed=${res.removed}`);
   } catch (e) {
     console.error(`[app-push] ${args.event} failed: ${e instanceof Error ? e.message : String(e)}`);

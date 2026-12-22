@@ -36,6 +36,7 @@ import { sendPushNotificationToMany, type StoredSubscription } from "@/lib/webPu
 import { isAwaitingReply } from "@/lib/awaitingReply";
 import { humanPushDue, humanPushPath, HUMAN_PUSH_WITHIN_MS } from "@/lib/crmAttention";
 import { notifyAppNeedsHuman } from "@/lib/appPushHuman";
+import { syncAppBadges } from "@/lib/appPush";
 import { humanRecipients } from "@/lib/appPushHumanRules";
 import { loadAttention, strikeHoldingThreadIds } from "@/lib/crmAttentionLoad";
 import { escalateAtMs, questionToSave } from "@/lib/botQuestions";
@@ -497,6 +498,9 @@ export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string
       console.error("[auto-send] app needs-human push failed", e instanceof Error ? e.message.slice(0, 200) : e);
       return null;
     });
+    // The icon badge follows the Needs a human count down as well as up (appPush.syncAppBadges).
+    const sync = await syncAppBadges(sb);
+    if (sync.skipped && sync.skipped !== "no registered devices") console.log(`[auto-send] badge sync skipped: ${sync.skipped}`);
     if (!r) return "error";
     const tally: Record<string, number> = {};
     for (const x of r) tally[x.action] = (tally[x.action] ?? 0) + 1;

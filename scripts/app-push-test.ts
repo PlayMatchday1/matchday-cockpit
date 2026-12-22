@@ -2,8 +2,9 @@
 /* STAFF APP PUSH: who is notified, what it says, and when a match is at risk (src/lib/appPush.ts).
  * Ryan, 2026-10-30. Pure rules, asserted offline; every refusal has a presence control beside it. */
 import { DRAFT_SETTLE_MS, humanPushText, humanRecipients, settledHuman, waitStartOf, type WaitMsg } from "../src/lib/appPushHumanRules";
+import { badgeCounts, needsHumanCount } from "../src/lib/crmNeedsHuman";
 import { NO_DRAFT_YET } from "../src/lib/crmAttention";
-import { atRiskNow, chatPushText, chatRecipients, finalRecipients, matchRecipients, matchRiskText, waitingCounts, wallClockOf, type StaffRow } from "../src/lib/appPush";
+import { atRiskNow, chatPushText, chatRecipients, finalRecipients, matchRecipients, matchRiskText, badgesToSync, wallClockOf, type StaffRow } from "../src/lib/appPush";
 
 let pass = 0, fail = 0;
 const ok = (m: string) => { pass++; console.log(`  ok  ${m}`); };
@@ -63,11 +64,25 @@ is("a match that does not auto-cancel is not", atRiskNow({ ...m, autoCanceled: f
 is("a match with no capacity is not", atRiskNow({ ...m, capacity: null }, at("2026-10-30T21:00:00Z")), false);
 void start;
 
-console.log("\nthe badge: each person's waiting chats, by the listing's scope");
-const counts = waitingCounts(staff, [null, null, "waw2"], ["admin", "waw", "noaccess"]);
-is("unconfined admin: every waiting thread (3)", counts.get("admin"), 3);
-is("Warsaw: only the thread assigned in Warsaw (1)", counts.get("waw"), 1);
+console.log("\nthe icon badge: the Needs a human count that person's Chats screen shows (crmNeedsHuman)");
+const human = [{ id: "t1", city_code: "ATX" }, { id: "t2", city_code: "WAW" }, { id: "t3", city_code: null }];
+const counts = badgeCounts(staff, human, ["admin", "chats", "waw", "noaccess", "svc", "bad", "gone"]);
+is("unconfined admin: every Needs a human thread (3)", counts.get("admin"), 3);
+is("unconfined Chats account: the same (3)", counts.get("chats"), 3);
+is("Warsaw: only threads carrying Warsaw (1), whoever they are assigned to", counts.get("waw"), 1);
 is("no Chats access: 0", counts.get("noaccess"), 0);
+is("a service account: 0", counts.get("svc"), 0);
+is("a city that cannot be resolved: 0, never every city", counts.get("bad"), 0);
+is("an account that no longer exists: 0", counts.get("gone"), 0);
+is("nothing needs a human: 0 for everyone", [...badgeCounts(staff, [], ["admin", "waw"]).values()], [0, 0]);
+is("the count in a scope is the route's own rule", [needsHumanCount(human, null), needsHumanCount(human, "ATX"), needsHumanCount(human, "HOU")], [3, 1, 0]);
+
+console.log("\nthe badge sync: a silent push only when the count is not the number last sent");
+const due = badgesToSync(new Map([["a", 2], ["b", 0], ["c", 0], ["d", 5]]), new Map([["a", 4], ["b", 0], ["d", 5]]));
+is("4 on the icon, 2 need a human: sent 2", due.find((x) => x.id === "a")?.badge, 2);
+is("PRESENCE CONTROL: unchanged counts are not sent", due.some((x) => x.id === "b" || x.id === "d"), false);
+is("never sent before: sent, even 0 (clears a stale icon)", due.find((x) => x.id === "c")?.badge, 0);
+is("answered down to nothing: sent 0", badgesToSync(new Map([["a", 0]]), new Map([["a", 2]])), [{ id: "a", badge: 0 }]);
 
 console.log("\nNEEDS A HUMAN push (appPushHuman, 2026-10-31): who");
 is("assigned: the assignee only", humanRecipients(staff, "chats"), ["chats"]);
