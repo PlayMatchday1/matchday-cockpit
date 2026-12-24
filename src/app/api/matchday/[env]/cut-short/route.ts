@@ -31,7 +31,7 @@ async function who(req: Request): Promise<{ ok: true; w: Who } | { ok: false; st
   if (cm.ok) return { ok: true, w: { supabase: cm.supabase, appUserId: cm.appUserId, email: cm.email, scopeCity: cm.cityIdentifier, canWrite: true } };
   const mo = await authenticateMatchOpsRead(req);
   if (!mo.ok) return mo;
-  return { ok: true, w: { supabase: mo.supabase, appUserId: mo.appUserId, email: mo.email, scopeCity: mo.confinedCity, canWrite: mo.isAdmin || mo.canEditMatches } };
+  return { ok: true, w: { supabase: mo.supabase, appUserId: mo.appUserId, email: mo.email, scopeCity: mo.confinedCity, canWrite: mo.isOpsAdmin || mo.canEditMatches } };
 }
 
 const isEnv = (e: string): e is "production" | "staging" => e === "production" || e === "staging";

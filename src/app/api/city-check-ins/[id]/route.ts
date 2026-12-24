@@ -20,7 +20,7 @@
 // buildCheckInsData naturally surfaces that city's previous submission — or returns the card to
 // No Response if none remains, because it builds statuses from MANAGERS regardless of rows.
 
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 
 export const runtime = "nodejs";
 export const maxDuration = 10;
@@ -30,7 +30,7 @@ const UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 type Ctx = { params: Promise<{ id: string }> };
 
 export async function DELETE(req: Request, ctx: Ctx) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 
   const { id } = await ctx.params;

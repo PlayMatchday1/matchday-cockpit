@@ -12,6 +12,7 @@
 // id is read; any other error stops the lookups.
 
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
+import { isOpsAdmin, isOpsLead } from "@/lib/opsLead";
 import { apiGet, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { matchIdOf, type ActivityRow, type BackgroundHour, type MatchInfo } from "@/lib/appActivity";
 
@@ -39,10 +40,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
   const fresh = await auth.supabase.from("app_users").select("*").eq("id", auth.appUserId).maybeSingle();
   if (fresh.error || !fresh.data) return Response.json({ error: "Not a cockpit user" }, { status: 403 });
   const me = fresh.data as Record<string, unknown>;
-  if (me.can_view_activity !== true || me.is_service_account === true) {
+  if ((me.can_view_activity !== true && !isOpsLead(me)) || me.is_service_account === true) {
     return Response.json({ error: "App activity needs VIEW ACTIVITY. Ask an admin." }, { status: 403 });
   }
-  const isAdmin = me.is_admin === true;
+  const isAdmin = isOpsAdmin(me); // an admin or an Ops lead (opsLead.ts)
 
   const url = new URL(req.url);
   const id = url.searchParams.get("id") ?? "";

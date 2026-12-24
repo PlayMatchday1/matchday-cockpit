@@ -14,9 +14,12 @@ import { type SupabaseClient } from "@supabase/supabase-js";
 import { resolveSessionUser, deriveMatchOpsFlags, isCityManagerConfined, CITY_MANAGER_CONFINED_ERROR, type AppUserRow } from "./adminAuth";
 import { confinedCity, isConfined, assertConfinedRoute, CONFINED_CITY_ERROR } from "./cityConfinement";
 import { cityNameFor } from "./cityScope";
+import { isOpsAdmin } from "./opsLead";
 
 export type MatchOpsAuthResult =
   | { ok: true; supabase: SupabaseClient; appUserId: string; email: string; isAdmin: boolean;
+      /** An admin or an Ops lead (opsLead.ts). WHAT AN OPS ROUTE ASKS for "admins only"; isAdmin is is_admin alone. */
+      isOpsAdmin: boolean;
       canEditMatches: boolean; canManagePlayers: boolean; canManagePromos: boolean;
       // 0195 — NOT gated on Match Ops; see deriveMatchOpsFlags. Moves money, stands alone.
       canEditMemberships: boolean;
@@ -74,6 +77,7 @@ export async function authenticateMatchOpsRead(req: Request): Promise<MatchOpsAu
     appUserId: r.row.id as string,
     email: r.email,
     isAdmin: r.row.is_admin === true,
+    isOpsAdmin: isOpsAdmin(r.row),
     confinedCity: confinedCity(r.row),
     confined: isConfined(r.row),
     ...deriveMatchOpsFlags(r.row),

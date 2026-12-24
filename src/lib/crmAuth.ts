@@ -16,6 +16,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { confinedCity, assertConfinedRoute } from "./cityConfinement";
 import { applyViewAs, VIEW_AS_HEADER, VIEW_AS_ADMINS_ONLY } from "./viewAs";
+import { isOpsAdmin, withOpsLead } from "./opsLead";
 
 export type CrmAuthOk = {
   /** TEACH THE BOT (0277), read fresh. */
@@ -34,6 +35,8 @@ export type CrmAuthOk = {
   // sub-features inside the chats domain (e.g. canned-response
   // mutations) check this flag explicitly.
   isAdmin: boolean;
+  /** An admin or an Ops lead (opsLead.ts). WHAT AN OPS ROUTE ASKS for "admins only"; isAdmin is is_admin alone. */
+  isOpsAdmin: boolean;
   // True iff the authenticated app_user has can_access_chats = true
   // (independently of is_admin). Cron path sets this true. Routes for
   // chat-operator actions that used to be admin-only — close/reopen,
@@ -90,6 +93,7 @@ export async function authenticateCrm(req: Request): Promise<CrmAuthResult> {
       appUserId: null,
       email: null,
       isAdmin: true,
+      isOpsAdmin: true,
       canAccessChats: true,
       canSendMessages: true, // cron runs with full server authority
       supabase: sb,
@@ -125,7 +129,7 @@ export async function authenticateCrm(req: Request): Promise<CrmAuthResult> {
   // only reads get this far. A bad header is a refusal, never the admin's own access.
   const va = await applyViewAs(req, sb, appUser.data as Record<string, unknown>, email);
   if (!va.ok) return { ok: false, status: va.status, error: va.error };
-  const row = va.row;
+  const row = withOpsLead(va.row); // an Ops lead's row reads with every Ops box ticked (opsLead.ts)
   const isAdmin = row.is_admin === true;
   const canAccessChats = row.can_access_chats === true;
   // Send is its own right (Phase 19 Step 1) — NOT implied by is_admin or can_access_chats. Read
@@ -153,6 +157,7 @@ export async function authenticateCrm(req: Request): Promise<CrmAuthResult> {
     appUserId: row.id as string,
     email: va.email,
     isAdmin,
+    isOpsAdmin: isOpsAdmin(row),
     canAccessChats,
     canSendMessages,
     canTeachBot,

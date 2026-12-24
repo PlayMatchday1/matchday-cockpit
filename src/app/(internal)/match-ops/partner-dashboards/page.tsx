@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 export default function PartnerDashboardsPage() {
   return (
-    <PagePermissionGuard page="tech">
+    <PagePermissionGuard page="tech" ops>
       <PartnerDashboardsIndex />
     </PagePermissionGuard>
   );

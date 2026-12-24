@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { ManagerStatus } from "@/lib/checkIns";
-import { useAuth } from "@/lib/useAuth";
+import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 import { supabase } from "@/lib/supabase";
 
 // THE PAY DAY, carried onto the card. It used to live only in the Payment Calendar and Next
@@ -30,7 +30,7 @@ export default function CheckInsStatusCard({
      /api/city-check-ins/[id] uses authenticateAdmin, so this button is hidden from exactly the
      accounts the server refuses — it is a courtesy, and the refusal behind it is real. */
   const { appUser } = useAuth();
-  const isAdmin = appUser?.is_admin === true;
+  const isAdmin = isOpsAdmin(appUser);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);

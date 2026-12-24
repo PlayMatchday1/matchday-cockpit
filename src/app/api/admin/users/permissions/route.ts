@@ -30,6 +30,7 @@ import { authenticateAdmin } from "@/lib/adminAuth";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import type { Change } from "@/lib/changeLogModel";
 import { mapAppUsersConstraint } from "@/lib/appUsersConstraint";
+import { OPS_LEAD_GRANTS } from "@/lib/opsLead";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,6 +46,7 @@ const BOOLEAN_KEYS = [
   "can_manage_promos", "can_edit_matches", "can_edit_credits", "can_edit_memberships", "can_send_messages",
   // 0260: the staff app's manager pay changes, per person.
   "can_change_manager_pay",
+  "is_ops_lead", // 0288: everything under Match Ops, every city (opsLead.ts)
 ] as const;
 const TEXT_KEYS = ["full_name"] as const;
 
@@ -58,6 +60,7 @@ const LABEL: Record<string, string> = {
   can_edit_credits: "Edit credits", can_edit_memberships: "Edit memberships",
   can_send_messages: "Send messages",
   can_change_manager_pay: "Manager pay (staff app)",
+  is_ops_lead: "Ops lead",
   full_name: "Name",
 };
 
@@ -84,8 +87,21 @@ export async function POST(req: Request) {
     : (typeof body?.value === "string" && body.value.trim() ? body.value.trim() : null);
 
   const { data: target } = await supabase
-    .from("app_users").select("id, email, is_admin").eq("id", id).maybeSingle();
+    .from("app_users").select("*").eq("id", id).maybeSingle();
   if (!target) return Response.json({ error: "No such user", outcome: "NOT APPLIED" }, { status: 404 });
+  /* OPS LEAD (0288, opsLead.ts), THE SAME RULES AS THE DATABASE TRIGGER, said before the write: never a
+   * service account, a city manager or a city-limited account. And while someone is an Ops lead their Ops
+   * boxes stay ticked (the trigger re-ticks them), so unticking one is refused with the reason. */
+  if (key === "is_ops_lead" && value === true) {
+    const why = target.is_service_account === true ? "A service account cannot be an Ops lead."
+      : target.is_city_manager === true ? "A city manager cannot be an Ops lead. Remove the city manager role first."
+      : String(target.city_identifier ?? "").trim() !== "" ? "A city-limited account cannot be an Ops lead. Clear the city first."
+      : null;
+    if (why) return Response.json({ ok: false, error: why, outcome: "NOT APPLIED" }, { status: 409 });
+  }
+  if (value === false && target.is_ops_lead === true && OPS_LEAD_GRANTS.includes(key)) {
+    return Response.json({ ok: false, error: `${LABEL[key] ?? key} comes with Ops lead. Turn Ops lead off first.`, outcome: "NOT APPLIED" }, { status: 409 });
+  }
   const email = String(target.email ?? "");
 
   // YOU CANNOT REMOVE YOUR OWN ADMIN. The client greys it, but a hand-made request must not be able

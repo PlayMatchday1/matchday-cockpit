@@ -12,11 +12,14 @@ import { type SupabaseClient } from "@supabase/supabase-js";
 import { resolveSessionUser, type AppUserRow } from "./adminAuth";
 import { can, denial, type Capability } from "./capabilities";
 import { confinedCity, assertConfinedRoute } from "./cityConfinement";
+import { isOpsAdmin, isOpsLead } from "./opsLead";
 
 export type CapAuthResult =
   | {
       ok: true; supabase: SupabaseClient; appUserId: string; email: string; row: AppUserRow;
       isAdmin: boolean;
+      /** An admin or an Ops lead (opsLead.ts). WHAT AN OPS ROUTE ASKS for "admins only"; isAdmin is is_admin alone. */
+      isOpsAdmin: boolean;
       // null = unconfined. Non-null means the route MUST verify the resource's city before acting.
       confinedCity: string | null;
       // The write grants, derived from the same predicate the panels use.
@@ -25,10 +28,17 @@ export type CapAuthResult =
     }
   | { ok: false; status: number; error: string };
 
-export async function authenticateCapability(req: Request, cap: Capability): Promise<CapAuthResult> {
+/** authenticateCapability, and an Ops lead (opsLead.ts) passes whatever `cap` is. FOR AN OPS PAGE'S CONTROL THAT
+ *  ASKS A BOX OUTSIDE OPS: the Fields page's venue billing asks Finance (Ryan, 2026-12-22). An Ops lead is never
+ *  city-confined, so the route allowlist below does not come into it. */
+export function authenticateCapabilityOrOpsLead(req: Request, cap: Capability): Promise<CapAuthResult> {
+  return authenticateCapability(req, cap, true);
+}
+
+export async function authenticateCapability(req: Request, cap: Capability, orOpsLead = false): Promise<CapAuthResult> {
   const r = await resolveSessionUser(req);
   if (!r.ok) return r;
-  if (!can(r.row, cap, r.email)) {
+  if (!can(r.row, cap, r.email) && !(orOpsLead && isOpsLead(r.row))) {
     return { ok: false, status: 403, error: denial(r.row, cap, r.email) ?? "Not permitted." };
   }
   // THE SAME ALLOWLIST. "matchops" and "chats" gate seventeen routes outside the six pages —
@@ -47,6 +57,7 @@ export async function authenticateCapability(req: Request, cap: Capability): Pro
     // on reads and not on writes is not a boundary.
     confinedCity: confinedCity(r.row),
     isAdmin: r.row.is_admin === true,
+    isOpsAdmin: isOpsAdmin(r.row),
     canEditMatches: can(r.row, "editMatches", r.email),
     canManagePlayers: can(r.row, "managePlayers", r.email),
     canManagePromos: can(r.row, "managePromos", r.email),

@@ -1320,7 +1320,7 @@ console.log("\nMEMBERSHIP REFUND RULE:");
   eq("  the day is Central: 04:30 UTC on the 6th is still the 5th", membershipRefundEligibility({ ...base, askedAt: "2026-11-06T04:30:00.000Z" }).eligible, true);
   eq("blocked by a prior refund", membershipRefundEligibility({ ...base, priorRefund: true }), { eligible: false, reason: "Already had a membership refund." });
   eq("blocked when the refund history can't be read", membershipRefundEligibility({ ...base, priorRefund: null }).eligible, false);
-  eq("blocked by a prior explanation", membershipRefundEligibility({ ...base, policyExplained: true }), { eligible: false, reason: "We already explained the 25-day policy to them." });
+  eq("blocked by a prior explanation", membershipRefundEligibility({ ...base, policyExplained: true }), { eligible: false, reason: "We already explained the cancel-by-the-5th rule to them." });
   eq("blocked by a match played since the charge", membershipRefundEligibility({ ...base, matchesSinceCharge: 1 }).eligible, false);
   eq("blocked when matches can't be read", membershipRefundEligibility({ ...base, matchesSinceCharge: null }).eligible, false);
   eq("blocked with no charge", membershipRefundEligibility({ ...base, charge: null }).eligible, false);

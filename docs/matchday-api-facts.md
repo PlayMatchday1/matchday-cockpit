@@ -10465,3 +10465,101 @@ Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT
   (`release193.ts tournamentLine`). The Clubhouse no longer reads or shows `tournamentSpots`.
 - **UNKNOWN, not exercised:** `TOURNAMENT_MAX_BELOW_MIN` on a real save, a refusal seen in the Match panel (same
   route, its own display), a Master Schedule copy (it posts to production), and a new match created with the number set.
+
+### Dispute policy wording follows the member's terms version (Ryan, 2026-12-16)
+Backend heroku-prod `subscriptions.service.ts`: `CURRENT_MEMBERSHIP_TERMS_VERSION = '2026-11'` (the 25-day text,
+1.90), `MEMBERSHIP_TERMS_VERSION_5TH_RULE = '2026-12'` (iOS 1.91 (24) and later). `membership_terms_acceptances`
+stores `charge_text` but NOT the signup cancel line; the server builds that line at signup
+(`membership-signup-quote.ts` `signupCancelBy` + `cancelByTextFor`), and `disputesModel.signupCancelLine` rebuilds it
+the same way (the server's own examples, Nov 3 and Nov 29 joiners, reproduce). `policyOf`: 2026-12 record = 5th rule
+quoting charge_text and the cancel line; 2026-11, a null-version record or no record from before 2026-11-13 = 25-day,
+shown on the Terms screen; no record after that = 5th rule. Charged-in-error uses the same rule per member.
+**Revised the same day (Ryan):** terms 2026-11 (1.90) packets lead with the 1.90 sign-up sheet's fixed line, "Cancel by
+the 5th to avoid next month's charge" (captured 2026-12-16), and use the 5th rule; the 2026-11 Terms page (25-day
+text) stays in the App screens library but is never attached. Pre-1.90 signups keep the 25-day wording with NO claim
+about what those builds showed and get NO app screens, because the README of the captures ("same Terms text") and
+the backend DTO comment on `termsVersion` ("Null for apps that showed no terms (1.89 and older)") disagree. UNKNOWN
+until confirmed.
+
+### Deleted accounts behind disputes (2026-12-16)
+- **A deleted account keeps its id; MatchDay rewrites it.** `first_name` "Deleted", `last_name` "Account", email `del_<hex>@playmatchday.com`, phone null. Proven on player 41256 (mdapi_users, synced 2026-12-16). The backend's own test is `user.deletedAt` (klaviyo.service.ts:1056-1063).
+- **`GET /admin/players/deleted?id=<userId>` returns the deleted_users row:** `{ data: [{ userId, email, phone, firstName, lastName, createdAt }], limit, page, totalItems }`. `createdAt` is the deletion time; email and phone are what the account held then. Filters are in users.repository `getManyDeletedUsersByFilters`: `id` matches userId, `email` matches email or phone. Proven via the Clubhouse detail route for 41256: deleted 2026-11-05T14:56:53.897Z.
+- **Roster, membership and invoice rows survive deletion.** 41256 still has 120 mdapi_match_players rows, 6 mdapi_subscriptions rows and 9 stripe_member_invoices rows, all on user_id 41256.
+- **Stripe charge search by card fingerprint works.** Query `payment_method_details.card.fingerprint:"<fp>"` on the live key returned 16 charges for 41256's Mastercard (all on his own customer). Source: docs.stripe.com/search, charges query fields.
+- **`mdapi_subscriptions.price` does not reproduce the charge.** Membership 42446 has price 66, and its renewal charged $71.99. $66 at 8.25% is $71.45; $71.99 implies $66.50. Price before tax is UNKNOWN from the mirror, so packets state the charged amount.
+
+## Renewal retries are the same invoice (2026-12-17)
+
+- A membership renewal that is declined is retried by Stripe on the SAME invoice and the SAME PaymentIntent; each attempt is a charge on that PaymentIntent, so `charges.list({payment_intent})` lists every attempt. Proven on du_1UjnabD8rM0p4Ya4tlhBdBP5 (invoice in_1Uhk8vD8rM0p4Ya4ayIgUTrF, MAY0EUUV-0002): finalized 2026-12-01T07:02:45Z, declined (insufficient_funds) 07:02:47Z Dec 1, 06:02:49Z, 11:19:43Z and 18:02:51Z Dec 2, succeeded 12:02:54Z Dec 3; `stripe_member_invoices.attempt_count` = 4 and `paid_at_utc` is the Dec 3 success. Source: `GET /api/admin/disputes/{id}` evidence.invoice (src/lib/disputesServer.ts readDetail).
+- The 11:19:43Z attempt sits off the :02 cadence of the others; whether it was Stripe's own retry or one the customer triggered is UNKNOWN.
+- So a disputed charge's date is NOT the renewal date. The dispute rule compares the cancel sheet with the invoice's period (src/lib/disputesModel.ts chargedInError). Of 112 disputed membership charges in fin_txn, 16 were collected on a retry; only mbappë's verdict changed under the invoice rule.
+
+## Unauthorized-charge disputes: what Stripe gives us (2026-12-17)
+
+- **Earlier charges and the same card.** `charges.list({customer, created.lt})` plus each charge's
+  `payment_method_details.card.fingerprint` compared with the disputed charge's (`src/lib/disputesServer.ts`
+  `readCustomerHistory`). Daniel Contreras (du_1UkWHCD8rM0p4Ya4u6EOztKx): one earlier charge, $1.08 Nov 29 2026 on the
+  same Visa 0212, not disputed; Stripe customer created 2025-05-25, our account 2025-05-25, no roster rows before
+  2026-11-29 (mirror reaches 2023-04). Some 2026-08 charges (Jeremy) carry no card details: last4 null, same card UNKNOWN.
+- **Visa Compelling Evidence 3.0.** `evidence_details.enhanced_eligibility.visa_compelling_evidence_3` was ABSENT on all
+  five open fraudulent disputes read 2026-12-17 (three Mastercard, two Visa). Not offered there; nothing sent for it.
+- **Fields.** Stripe has no cancellation_rebuttal answer for this reason; the rebuttal goes in `uncategorized_text`,
+  the signup IP in `customer_purchase_ip`, signup/payments/play in `access_activity_log`.
+
+### Unauthorized match fees: later attempts and booking IPs (2026-12-17, Nelson Reyes, player 96669)
+
+- **A declined attempt can be our own Radar block, not the bank.** `charges.list({customer, created:{gt}})` on cus of du_1Ubv3S… returned ch_3UdcwP… (Nov 19, $12.99) and ch_3Ug8ND…07iA (Nov 26, $25.98) on Mastercard 4804 with `outcome.reason: "rule"` (blocked by a Radar rule), then ch_3Ug8ND…00EW, $25.98 on Mastercard 3811, succeeded 36 s later on the same payment intent. Say "blocked by Stripe Radar", never "declined by their bank", when the reason is `rule` (`src/lib/disputesModel.ts`, BLOCKED).
+- **A blocked checkout leaves a WAITING roster row** (mdapi_match_players 363081, match 20909), followed in the request log by `PATCH /matches/:id/cancel-reservation` 200.
+- **The request log gives an IP per booking.** `POST /v3/matches/join` (201) lands ~3 s after the roster row's `created_at` (row 356262 at 21:14:03.4Z, join 21:14:06.0Z, IP 172.56.25.4). No user agent is stored (0257_app_request_log.sql has no such column), so the device is UNKNOWN from our side. The log starts 2026-11-06, so a booking before that has no IP.
+- **Stripe pre-fills `customer_purchase_ip`** on match-fee disputes (both of Nelson's: 172.58.49.31 before we staged). Staging fills only empty fields, so ours is not sent there; it is in the text.
+- A guest spot is a second roster row (`user_type: "GUEST"`, no payment_intent_id) on the same charge.
+- **Which rule (2026-12-17):** `charge.outcome.rule` on both of Nelson's blocked attempts (ch_3UdcwP…, ch_3Ug8ND…07iA) is `block_if_high_fraud_dispute_score`; the dashboard calls it "Payment blocked by the fraudulent dispute risk control", with Radar's fraudulent-dispute risk "Highest". It is a predicted-risk score, not a check that the card has an open dispute, so the text must not say "because the card had an open dispute" (Ryan chose the neutral line: "We did not take those payments", and the log says "payment not taken"; `feeFraudRebuttal` in `src/lib/disputesModel.ts`).
+
+### Jeremy (player 88250), two unauthorized renewals (2026-12-17)
+
+- The card on both disputed renewals is **Mastercard** 8518 (`payment_method_details.card` on the disputed charges), not Visa.
+- $34.83 on Oct 16 is the `subscription_create` invoice of membership 42047 (stripe_member_invoices in_1URIMl…, paid 21:22Z, 14 min after the membership's activation 21:08Z): the first charge of a re-join. His first membership 39636 (Aug 27) is `CANCELED` in mdapi_subscriptions with no `canceledAt` from the backend, so "never cancelled" is said of the current membership only.
+- Request log: `POST /subscriptions/:id/payment-methods/setup-intent` then three `PATCH /subscriptions/:id/payment-methods` 200 on 2026-12-09 03:44–03:46Z, three days before both disputes opened (2026-12-12): he changed the membership's card in the app.
+- Stripe pre-fills `customer_purchase_ip` (67.226.73.118) and `customer_name` ("Jeremiah Jjuuko") on both; ours are not sent over them.
+
+## Free spots, offers, check-ins and the membership window (2026-12-17)
+
+Evidence: our copy (`mdapi_match_players`, `mdapi_subscriptions`, `mdapi_subscription_stripe_end`, `fin_txn`,
+`change_log`), production backend `heroku-prod/master` 4a932750 (local ref, fetched 2026-12-09), and five read-only
+production GETs 2.5 s apart (`/admin/offers/page`; `/matches/{id}/check-in/list` for 22057, 22053, 20882, 20795).
+
+- **Attendance is readable from one endpoint: `GET /matches/{id}/check-in/list`** (admin, `check-in.controller.ts:67`).
+  Every booked spot with `checkedInAt`, `status` (ON_TIME / LATE), `method` (SCAN / MANAGER), `isMember`,
+  `isFirstMatch`, guests as their own rows. Our copy never has check-ins (see 2026-12-03). `isMember` here is the
+  backend's own answer at read time. On 20882 and 20795 (Nov 18 and 19) nobody was checked in at all (0 of 8, 0 of
+  13): check-in was not in use there, so an absence from the list proves nothing on those dates.
+- **A FREE row is booked by `joinFreeMatch`**: a member on an `isFreeMember` match (`pricing.freeJoin`), a staff add
+  (`joinMatchByAdmin`, `POST /admin/matches/{id}/players/{pid}`), or a fake. A PLAYER row PAID with own amount $0 and
+  no promo or credit is an Offer, or a member host who paid only for guests (`joinPaidMatchV2`: `amount` = subtotal,
+  guest rows $0). (`matches.service.ts` on heroku-prod/master.)
+- **Staff adds are logged only on the backend**: `userMatchChangeLog`, action `STAFF_ADD`, with `actorUserId`,
+  `staffEmail`, reason and the player's membership at the time (`matches.service.ts logStaffAdd`, since 2026-12-02).
+  No admin endpoint reads that table. A staff add made in Retool cannot be attributed from the Clubhouse.
+- **Starting 11 December at Scissortail is offer 429** ("12/01 Scissortail Park - Starting 11 December", FREE_MATCH,
+  30 named players, field 1090, Dec 1 to 31, created and launched by mavendano@playmatchday.com 2026-12-01 18:23Z,
+  13 uses on Dec 17). It was the reason for 3 of Scissortail's 7 "Free" spots in the week of Dec 7 (jhason; Ramsen
+  and Jahir Galvez, who each paid $9.78 for one guest).
+- **A cancelling member's `canceled_at` is when they pressed cancel, not when the membership ends.** Gil Flores
+  (membership 43420): `canceled_at` 2026-11-27 20:09Z, 43 s after activation; Stripe `active`, `cancel_at`
+  2027-01-01 05:59:59Z (`mdapi_subscription_stripe_end`, fetched 2026-12-16). The backend booked his Dec 9 spot as a
+  member's (`isMember: true` on the check-in list); every Clubhouse window closed at `canceled_at` and called it a
+  non-member's. Fixed 2026-12-17: `src/lib/membershipEnd.ts` (TS) and `membership_window_end()` (SQL, 0287).
+  Measured on Nov 17 to Dec 16 FREE spots: member 2,121 to 2,600, free non-member 750 to 271; 1,767 users' windows
+  moved. Partner payouts: only Hattrick (hattrick-yx4sur4t) moved, November (past due, not paid) $2,633.15 to
+  $2,696.35 and December (open) member spots 79 to 92; no paid period moved at any partner.
+- **The Dec 1 lapse.** 7 FREE spots on Dec 1 matches belong to members whose cancelled membership ended Dec 1
+  04:59:59Z (Stripe `ended_at`); each booked before the end (Nov 27 to Dec 1 04:10Z) for a match that evening. The
+  backend refuses that booking since commit 144b8741 "no free spot on a match after a cancelled membership ends",
+  first on heroku-prod/master in the push of 2026-12-01 11:52 CST (local reflog). None after it in Nov 17 to Dec 16.
+- **US paid spots all have a Stripe charge.** Nov 17 to Dec 16, 447 played matches, 11,633 real spots: every PAID row
+  with a payment intent outside Warsaw has a `fin_txn` charge, none fully reversed while still counted. Warsaw's 139
+  are not checkable: `fin_txn` is the US Stripe account only (Warsaw is stripeAccountId 2).
+- **Abandoned checkouts**: 110 rows WAITING at kickoff with no other row for the player on a played match (98 PLAYER,
+  12 GUEST). `_count.players` does not count them. Only user 98174 did it on two played matches: on 20882 he then paid
+  $12.99 (charge ch_3UdK2m..., not refunded) and cancelled 53 min before kickoff; on 20795 no charge, not on the
+  check-in list, not marked by the manager.

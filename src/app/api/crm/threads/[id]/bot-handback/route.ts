@@ -24,8 +24,8 @@ type RouteCtx = { params: Promise<{ id: string }> };
 export async function POST(req: Request, ctx: RouteCtx) {
   const auth = await authenticateCrm(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
-  const { appUserId, isAdmin, canAccessChats } = auth;
-  if (!isAdmin && !canAccessChats) return Response.json({ error: "Chat operator access required" }, { status: 403 });
+  const { appUserId, isOpsAdmin, canAccessChats } = auth;
+  if (!isOpsAdmin && !canAccessChats) return Response.json({ error: "Chat operator access required" }, { status: 403 });
   if (!appUserId) return Response.json({ error: "Operator session required" }, { status: 403 });
 
   const { id: threadId } = await ctx.params;

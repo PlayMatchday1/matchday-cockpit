@@ -12,7 +12,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  checklist, matchFeeChecklist, verdictOf, adviceOf, evidenceText, reasonLabel, money, centralDay, daysUntil, ymdLabel, STATUS_LABEL, CLAIM_CHANNELS,
+  memberTitle, otherEmail, cardLabel, stripePaymentUrl, type AccountTrace,
+  checklist, matchFeeChecklist, fraudChecklist, isFraud, verdictOf, adviceOf, evidenceText, reasonLabel, money, centralDay, daysUntil, ymdLabel, STATUS_LABEL, CLAIM_CHANNELS,
   type DisputeRow, type DisputeEvidence, type DisputeBucket, type Verdict, type MatchFeeEvidence, type CheckItem,
 } from "@/lib/disputesModel";
 import { authFetch } from "@/lib/disputesClient";
@@ -26,7 +27,7 @@ type ListResp = {
   tabs: Record<DisputeBucket, DisputeRow[]>;
   cards: { needsResponse: number; nextDueBy: string | null; urgent?: number; underReview: number; won90: { count: number; cents: number }; lost90: { count: number; cents: number } };
 };
-type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; matchFee: MatchFeeEvidence | null; screenNotes?: { kind: "signup" | "cancel"; found: boolean; text: string }[];
+type Detail = { row: DisputeRow; evidence: DisputeEvidence | null; matchFee: MatchFeeEvidence | null; screenNotes?: { kind: "signup" | "cancel" | "terms"; found: boolean; text: string }[];
   alert?: { provider: boolean; rows: { dueBy: string; outcome: string; at: string }[] } | null; logged: boolean };
 
 const C = { ink: "#0f2a22", muted: "#6b7d74", line: "#e3e9e5", dark: "#0f3d2e", green: "#1f7a4d", red: "#b42318", amber: "#9a6b00" };
@@ -46,6 +47,99 @@ function dueText(r: DisputeRow): { main: string; sub: string; color: string } {
   const main = r.bucket === "under_review" ? "Bank deciding" : n < 0 ? "Past due" : n === 0 ? "Due today" : n === 1 ? "Tomorrow" : `In ${n} days`;
   const color = r.bucket === "under_review" ? C.ink : n <= 3 ? C.red : n <= 7 ? C.amber : C.ink;
   return { main, sub: r.bucket === "under_review" ? `submitted · was due ${centralDay(r.dueBy)}` : centralDay(r.dueBy), color };
+}
+
+/** The cardholder as Stripe shows them, under the app name (Ryan, 2026-12-17): "mbappë · Khoa Nguyen · email". */
+function ListWho({ r }: { r: DisputeRow }) {
+  const title = r.member ? memberTitle(r.member) : null;
+  const s = r.stripe;
+  const name = s?.name && s.name !== title ? s.name : null;
+  const ours = otherEmail(r);
+  const sub = [cardLabel(r), r.member?.deleted && "Deleted account", r.member?.city].filter(Boolean).join(" · ");
+  return (
+    <>
+      <div className="break-words">
+        {title ? <span className="font-semibold">{title}</span> : <span style={{ color: C.muted }}>Not matched to a member</span>}
+        {[name, s?.email].filter(Boolean).map((x) => <span key={x as string} className="text-[12.5px]" style={{ color: C.muted }}> · {x}</span>)}
+      </div>
+      {ours && <div className="break-words text-[12px]" style={{ color: C.amber }}>MatchDay email: {ours}</div>}
+      {sub && <div className="text-[12px]" style={{ color: r.member?.deleted ? C.amber : C.muted }}>{sub}</div>}
+    </>
+  );
+}
+
+/** Fight whatever the checks say (Ryan, 2026-12-17): a staff decision with a one-line reason, kept in the change log. */
+function OverrideBox({ r, computedFight, onSaved }: { r: DisputeRow; computedFight: boolean; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const o = r.override;
+  if (!o && computedFight) return null;
+  const send = async (advice: "fight" | "clear") => {
+    setBusy(true); setMsg(null);
+    try {
+      const res = await authFetch(`/api/admin/disputes/${encodeURIComponent(r.id)}/override`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ advice, reason }) });
+      const j = await res.json().catch(() => null) as { outcome?: string; error?: string } | null;
+      if (res.ok && j?.outcome === "landed") { setOpen(false); setReason(""); onSaved(); }
+      else setMsg(j?.error ?? "Not saved.");
+    } catch { setMsg("Not saved: the request did not reach the server."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-[8px] text-[12.5px]">
+      {o ? (
+        <div className="rounded-[10px] px-[12px] py-[8px]" style={{ background: "#e3f4ea", color: C.green }}>
+          <span className="font-bold">Fight: staff decision</span> by {o.by}, {centralDay(o.at)}{o.reason ? `: ${o.reason}` : ""}.{" "}
+          <span style={{ color: C.muted }}>The checks above are unchanged.</span>{" "}
+          <button type="button" disabled={busy} onClick={() => send("clear")} className="underline disabled:opacity-50" style={{ color: C.muted }}>Undo</button>
+        </div>
+      ) : open ? (
+        <div className="flex flex-col gap-[6px] rounded-[10px] border px-[12px] py-[8px]" style={{ borderColor: C.line }}>
+          <label className="font-semibold" htmlFor={`why-${r.id}`}>Why fight it? (one line, goes in the change log)</label>
+          <input id={`why-${r.id}`} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} className="rounded-[8px] border px-[8px] py-[5px]" style={{ borderColor: C.line }} />
+          <div className="flex gap-[8px]">
+            <button type="button" disabled={busy || !reason.trim()} onClick={() => send("fight")} className="rounded-[8px] px-[10px] py-[5px] font-semibold text-white disabled:opacity-50" style={{ background: C.dark }}>Fight it</button>
+            <button type="button" disabled={busy} onClick={() => { setOpen(false); setMsg(null); }} className="rounded-[8px] border bg-white px-[10px] py-[5px]" style={{ borderColor: C.line }}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setOpen(true)} className="rounded-[8px] border bg-white px-[10px] py-[5px] font-semibold" style={{ borderColor: C.line }}>Fight anyway</button>
+      )}
+      {msg && <div className="mt-[4px]" style={{ color: C.red }}>{msg}</div>}
+    </div>
+  );
+}
+
+function CopyEmail({ email }: { email: string }) {
+  const [done, setDone] = useState<null | boolean>(null);
+  return (
+    <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(email); setDone(true); } catch { setDone(false); } setTimeout(() => setDone(null), 1600); }}
+      className="ml-[6px] rounded-[6px] border bg-white px-[6px] py-[1px] text-[11.5px] font-semibold" style={{ borderColor: C.line, color: done === false ? C.red : C.ink }}>
+      {done === true ? "Copied" : done === false ? "Could not copy" : "Copy"}
+    </button>
+  );
+}
+
+/** The detail header's who line: Stripe's name and email (copy button), ours when different, the card. */
+function HeaderWho({ r }: { r: DisputeRow }) {
+  const s = r.stripe;
+  const title = r.member ? memberTitle(r.member) : null;
+  const name = s?.name && s.name !== title ? s.name : null;
+  const ours = otherEmail(r);
+  const card = cardLabel(r);
+  return (
+    <div className="mt-[4px] text-[13px]" style={{ color: C.muted }}>
+      {(name || s?.email) && (
+        <div className="flex flex-wrap items-center">
+          <span>{ours ? "Stripe: " : ""}{[name, s?.email].filter(Boolean).join(" · ")}</span>
+          {s?.email && <CopyEmail email={s.email} />}
+        </div>
+      )}
+      {ours && <div className="mt-[2px] flex flex-wrap items-center" style={{ color: C.amber }}><span>MatchDay: {ours}</span><CopyEmail email={ours} /></div>}
+      {card && <div className="mt-[2px]">{card}</div>}
+    </div>
+  );
 }
 
 function Pill({ tone, children }: { tone: Verdict["tone"] | "muted"; children: React.ReactNode }) {
@@ -196,9 +290,8 @@ export default function DisputesView() {
                       {r.bucket !== "closed" && (r.submissionMethod === "smart_disputes" || r.submissionMethod === "prefer_smart_disputes") && <div className="mt-[2px]"><Pill tone="muted">Stripe auto-submits</Pill></div>}
                     </td>
                     <td className="px-[12px] py-[10px]">
-                      {r.member
-                        ? <><div className="font-semibold">{r.member.name ?? `Player ${r.member.userId}`}</div><div className="text-[12px]" style={{ color: C.muted }}>{r.member.city ?? ""}</div></>
-                        : <><div style={{ color: C.muted }}>Not matched to a member</div><a onClick={(e) => e.stopPropagation()} href={`${STRIPE}/disputes/${r.id}`} target="_blank" rel="noreferrer" className="text-[12px] underline" style={{ color: C.muted }}>Open in Stripe ↗</a></>}
+                      <ListWho r={r} />
+                      {!r.member && <a onClick={(e) => e.stopPropagation()} href={stripePaymentUrl(r)} target="_blank" rel="noreferrer" className="text-[12px] underline" style={{ color: C.muted }}>Open in Stripe ↗</a>}
                     </td>
                     <td className="px-[12px] py-[10px]"><div className="tabular-nums">{money(r.amountCents)}</div><div className="text-[12px]" style={{ color: C.muted }}>{r.chargedAt ? `charged ${centralDay(r.chargedAt)}` : ""}</div></td>
                     <td className="px-[12px] py-[10px]">{reasonLabel(r.reason)}</td>
@@ -271,9 +364,9 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
   const verdict = detail ? verdictOf(r, ev, mf) : null;
   const notes = detail?.screenNotes;
   const items = useMemo((): CheckItem[] => [
-    ...(ev ? checklist(ev) : mf ? matchFeeChecklist(mf) : []),
+    ...(ev ? (isFraud(r) && r.isMembershipCharge ? fraudChecklist(r, ev) : checklist(ev)) : mf ? matchFeeChecklist(mf) : []),
     ...(notes ?? []).map((n) => ({ key: `screen-${n.kind}`, found: n.found, title: n.kind === "signup" ? "App screen at signup" : "App screen at cancel", detail: n.text })),
-  ], [ev, mf, notes]);
+  ], [ev, mf, notes, r]);
   const hasPacket = !!(ev || mf);
   const found = items.filter((i) => i.found).length;
   const due = r.dueBy && r.bucket === "needs_response" ? `Due ${centralDay(r.dueBy)}` : STATUS_LABEL[r.status] ?? r.status;
@@ -285,9 +378,11 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
     <div>
       <div className="border-b p-[20px]" style={{ borderColor: C.line }}>
         <div className="flex flex-wrap items-center gap-[10px]">
-          <h2 className="text-[20px] font-bold" style={{ color: C.dark }}>{r.member ? r.member.name ?? `Player ${r.member.userId}` : "Not matched to a member"}</h2>
+          <h2 className="text-[20px] font-bold" style={{ color: C.dark }}>{r.member ? memberTitle(r.member) : "Not matched to a member"}</h2>
           <Pill tone={r.bucket === "needs_response" ? "error" : "muted"}>{due}</Pill>
+          <a href={stripePaymentUrl(r)} target="_blank" rel="noreferrer" className="ml-auto rounded-[9px] border bg-white px-[10px] py-[5px] text-[12.5px] font-semibold" style={{ borderColor: C.line, color: C.ink }}>Open in Stripe ↗</a>
         </div>
+        <HeaderWho r={r} />
         <div className="mt-[4px] text-[13px]" style={{ color: C.muted }}>
           {money(r.amountCents)}{r.chargedAt ? ` charged ${centralDay(r.chargedAt)}` : ""} · Reason: {reasonLabel(r.reason).toLowerCase()}
         </div>
@@ -304,6 +399,7 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
             <span className="font-bold" style={{ color: a.action === "fight" ? C.green : a.action === "accept" ? C.red : C.ink }}>{a.label}</span>
             <span style={{ color: C.muted }}>{a.action === "accept" ? " (accept in Stripe)" : ""} · {a.cost}</span>
           </div>); })()}
+        {verdict && r.bucket === "needs_response" && <OverrideBox r={r} computedFight={verdict.tone === "strong"} onSaved={onReload} />}
         {r.cameBack && <div className="mt-[8px] rounded-[10px] px-[12px] py-[8px] text-[12.5px]" style={{ background: "#fdf1f0", color: C.red }}>
           The bank came back after our response{r.submissionCount ? ` (we responded ${r.submissionCount}×)` : ""}. This is not lost: it needs a new response{r.dueBy ? ` by ${centralDay(r.dueBy)}` : ""}. Read the bank&apos;s new claim in Stripe and update the claimed date below.
         </div>}
@@ -312,6 +408,7 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
           3-day email: {detail.alert.rows[0] ? (detail.alert.rows[0].outcome === "sent" ? `sent ${centralDay(detail.alert.rows[0].at)}` : detail.alert.rows[0].outcome === "not_sent_no_provider" ? "due but NOT sent (SENDGRID_API_KEY is not set)" : "failed") : detail.alert.provider ? "not sent yet" : "off until SENDGRID_API_KEY is set"}
         </div>}
         {ev?.backendNote && <div className="mt-[8px] text-[12px]" style={{ color: C.amber }}>{ev.backendNote}</div>}
+        {(ev?.account ?? mf?.account) && <AccountBox t={(ev?.account ?? mf?.account)!} userId={r.member?.userId ?? null} />}
         {hasPacket && <ClaimBox disputeId={r.id} claim={ev?.claim ?? mf?.claim ?? null} onSaved={onReload} />}
       </div>
 
@@ -351,10 +448,41 @@ function DetailPanel({ row, detail, loading, err, onCopy, copyState, onReload }:
             className="flex-1 rounded-[9px] border bg-white px-[12px] py-[9px] text-[13.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-45" style={{ borderColor: C.line }}>
             Copy evidence
           </button>
-          <a href={`${STRIPE}/disputes/${r.id}`} target="_blank" rel="noreferrer" className="flex-1 rounded-[9px] px-[12px] py-[9px] text-center text-[13.5px] font-semibold text-white" style={{ background: C.dark }}>Open in Stripe ↗</a>
+          <a href={stripePaymentUrl(r)} target="_blank" rel="noreferrer" className="flex-1 rounded-[9px] px-[12px] py-[9px] text-center text-[13.5px] font-semibold text-white" style={{ background: C.dark }}>Open in Stripe ↗</a>
         </div>
         {copyState && <div className="mt-[8px] text-[12px]" style={{ color: copyState.startsWith("Copied.") ? C.green : C.red }}>{copyState}</div>}
       </div>
+    </div>
+  );
+}
+
+/** A deleted account: who it was, when it went, and any other account the same person holds (Ryan, 2026-12-16). */
+function AccountBox({ t, userId }: { t: AccountTrace; userId: number | null }) {
+  const d = t.deleted;
+  const line = (label: string, v: (string | null | undefined)[]) => {
+    const x = v.filter(Boolean);
+    return x.length ? <div><span style={{ color: C.muted }}>{label}: </span>{x.join(" · ")}</div> : null;
+  };
+  return (
+    <div className="mt-[10px] rounded-[10px] border px-[12px] py-[10px] text-[12.5px]" style={{ borderColor: C.line }}>
+      <div className="font-bold" style={{ color: C.amber }}>Deleted account{d?.deletedAt ? ` (deleted ${centralDay(d.deletedAt)}, ${new Date(d.deletedAt).getUTCFullYear()})` : " (deletion date not found)"}</div>
+      {userId != null && <div style={{ color: C.muted }}>MatchDay player {userId}</div>}
+      {line("On the Stripe customer", [d?.stripe?.name, d?.stripe?.email, d?.stripe?.phone])}
+      {line("Last known in MatchDay", [d?.last?.name, d?.last?.email, d?.last?.phone])}
+      {t.linked.length === 0
+        ? <div className="mt-[4px]" style={{ color: C.muted }}>No other account with the same card, email or phone.</div>
+        : t.linked.map((l) => (
+          <div key={l.userId} className="mt-[6px] rounded-[8px] px-[10px] py-[6px]" style={{ background: "#f3f6f4" }}>
+            <div className="font-semibold">{l.via.includes("card") ? "Same card" : `Same ${l.via.join(" and ")}`} used by player {l.userId}{l.name ? ` (${l.name})` : ""}{l.deleted ? ", also deleted" : ""}</div>
+            <div style={{ color: C.muted }}>
+              {[l.createdAt && `joined ${centralDay(l.createdAt)}, ${new Date(l.createdAt).getUTCFullYear()}`,
+                l.bookingsTotal != null && `${l.bookingsTotal} ${l.bookingsTotal === 1 ? "booking" : "bookings"}`,
+                l.lastBookedAt && `last booked ${centralDay(l.lastBookedAt)}`,
+                l.periodMatches && `${l.periodMatches.length} in the charged period${l.periodMatches.length ? ` (${l.periodMatches.filter((m) => m.checkedIn).length} checked in)` : ""}`,
+                `matched by ${l.via.join(", ")}`].filter(Boolean).join(" · ")}
+            </div>
+          </div>))}
+      <div className="mt-[4px] text-[11.5px]" style={{ color: C.muted }}>Card search: {t.cardSearch}.{d?.notes.length ? ` ${d.notes.join(" ")}` : ""}</div>
     </div>
   );
 }

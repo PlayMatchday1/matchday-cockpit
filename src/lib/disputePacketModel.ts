@@ -1,4 +1,4 @@
-// Disputes page, the packet: the pure part (Ryan, 2026-12-16). No I/O and no imports, so the browser, the
+// Disputes page, the packet: the pure part (Ryan, 2026-12-16). No I/O (only the pure disputesModel), so the browser, the
 // routes and a bare node check all load it.
 //
 // STRIPE'S LIMITS (read 2026-12-16; quoted in docs/matchday-api-facts.md "Dispute evidence packet"):
@@ -14,6 +14,7 @@
 // response until someone clicks Submit in Stripe.
 
 /** The Stripe file fields staff can pick, in the order the packet uses. Plain names first. */
+import { TERMS_RECORDED_FROM, type DisputeEvidence } from "@/lib/disputesModel";
 export const FILE_FIELDS = [
   { key: "customer_signature", label: "Agreement at signup", hint: "What they agreed to when they joined or booked" },
   { key: "cancellation_policy", label: "Cancel screen and policy", hint: "What the app showed when they cancelled" },
@@ -82,11 +83,11 @@ export function isUploadPathFor(path: string, disputeId: string): boolean {
   return new RegExp(`^uploads/${disputeId.replace(/[^A-Za-z0-9_]/g, "")}/${UUID}/[A-Za-z0-9._-]{1,110}$`).test(path);
 }
 export function isScreenPathFor(path: string, kind: string): boolean {
-  return new RegExp(`^screens/(signup|cancel)/${UUID}/[A-Za-z0-9._-]{1,110}$`).test(path) && path.startsWith(`screens/${kind}/`);
+  return new RegExp(`^screens/(signup|cancel|terms)/${UUID}/[A-Za-z0-9._-]{1,110}$`).test(path) && path.startsWith(`screens/${kind}/`);
 }
 
 // ── App screen library ─────────────────────────────────────────────────────────────────────────
-export type ScreenKind = "signup" | "cancel";
+export type ScreenKind = "signup" | "cancel" | "terms";
 export type AppScreen = {
   id: string; kind: ScreenKind; termsVersion: string; appMin: string | null; appMax: string | null;
   fileName: string; contentType: string; sizeBytes: number; uploadedAt: string; uploadedBy: string;
@@ -112,15 +113,51 @@ export function screenFor(screens: AppScreen[], kind: ScreenKind, termsVersion: 
   { screen: AppScreen } | { screen: null; why: string } {
   if (!termsVersion) return { screen: null, why: kind === "signup" ? "The signup record has no terms version, so no app screen can be matched to it." : "There is no signup terms version for this membership, so no cancel screen can be matched." };
   const sameVersion = screens.filter((s) => s.kind === kind && s.termsVersion === termsVersion);
-  const inRange = sameVersion.filter((s) => {
-    if (!s.appMin && !s.appMax) return true;
-    if (!appVersion || !APP_VERSION_RE.test(appVersion)) return false;
-    return (!s.appMin || compareVersions(appVersion, s.appMin) >= 0) && (!s.appMax || compareVersions(appVersion, s.appMax) <= 0);
-  }).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  const inRange = sameVersion.filter((s) => inAppRange(s, appVersion)).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
   if (inRange[0]) return { screen: inRange[0] };
-  const what = kind === "signup" ? "signup charge sheet" : "cancel sheet";
+  const what = kind === "signup" ? "signup charge sheet" : kind === "terms" ? "Membership Terms" : "cancel sheet";
   if (!sameVersion.length) return { screen: null, why: `No ${what} screen is on file for terms version ${termsVersion}. Add it under App screens.` };
   return { screen: null, why: `A ${what} screen is on file for terms version ${termsVersion}, but not for app ${appVersion ?? "(unknown version)"}. Add it under App screens.` };
+}
+
+/** A set bound must hold; an unknown app version cannot satisfy one. A max with fewer parts covers its patches:
+ *  max "1.90" takes 1.90.3 too. */
+export function inAppRange(s: { appMin: string | null; appMax: string | null }, appVersion: string | null): boolean {
+  if (!s.appMin && !s.appMax) return true;
+  if (!appVersion || !APP_VERSION_RE.test(appVersion)) return false;
+  const underMax = !s.appMax || compareVersions(appVersion, s.appMax) <= 0 || appVersion.startsWith(`${s.appMax}.`);
+  return (!s.appMin || compareVersions(appVersion, s.appMin) >= 0) && underMax;
+}
+
+/**
+ * The cancel sheet the member saw: by the app version on their cancel record (the sheet depends on the app they
+ * cancelled in, not the one they joined on). Newest upload wins. With no app version, the signup terms version.
+ */
+export function cancelScreenFor(screens: AppScreen[], cancelAppVersion: string | null, termsVersion: string | null):
+  { screen: AppScreen } | { screen: null; why: string } {
+  const ranged = screens.filter((s) => s.kind === "cancel" && (s.appMin || s.appMax) && inAppRange(s, cancelAppVersion))
+    .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  if (ranged[0]) return { screen: ranged[0] };
+  return screenFor(screens, "cancel", termsVersion, cancelAppVersion);
+}
+
+/**
+ * The Membership Terms pages for this member, in page order (by file name), newest upload per file name.
+ * pre190: signed up on a build before 1.90, which recorded no terms version but showed the same Terms text as
+ * 2026-11, so the 2026-11 pages are used whatever their app range says.
+ */
+export function termsScreensFor(screens: AppScreen[], termsVersion: string, appVersion: string | null, pre190: boolean): AppScreen[] {
+  const pick = screens.filter((s) => s.kind === "terms" && s.termsVersion === termsVersion && (pre190 || inAppRange(s, appVersion)))
+    .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  const seen = new Set<string>();
+  return pick.filter((s) => (seen.has(s.fileName) ? false : (seen.add(s.fileName), true))).sort((a, b) => a.fileName.localeCompare(b.fileName));
+}
+
+const SAMPLE = "Captured from the same app version on a test account: amounts and dates on this screen are sample data.";
+export function termsScreenCaption(s: AppScreen, appVersion: string | null, pre190: boolean): string {
+  return pre190
+    ? `Membership Terms page as shown in the MatchDay app (terms version ${s.termsVersion}, ${rangeLabel(s)}). This member signed up on an earlier build, before 1.90, which showed the same Terms text but did not record a terms version.`
+    : `Membership Terms page shown in the MatchDay app ${appVersion ? `v${appVersion}` : `(${rangeLabel(s)})`}, terms version ${s.termsVersion}, linked from the signup sheet.`;
 }
 
 export const rangeLabel = (s: { appMin: string | null; appMax: string | null }) =>
@@ -129,8 +166,8 @@ export const rangeLabel = (s: { appMin: string | null; appMax: string | null }) 
 export function screenCaption(kind: ScreenKind, appVersion: string | null, s: AppScreen): string {
   const v = appVersion ? `v${appVersion}` : `(${rangeLabel(s)})`;
   return kind === "signup"
-    ? `Screen shown in the MatchDay app ${v} at signup. The player's exact charge text is in the record below.`
-    : `Screen shown in the MatchDay app ${v} at cancel. What the player confirmed is in the record below.`;
+    ? `Screen shown in the MatchDay app ${v} at signup. ${SAMPLE} The player's exact charge text is in the record below.`
+    : `Screen shown in the MatchDay app ${v} at cancel. ${SAMPLE} What the player confirmed is in the record below.`;
 }
 
 // ── Packet items, totals, lock, diff ──────────────────────────────────────────────────────────
@@ -192,7 +229,7 @@ export function submissionNote(method: string | null | undefined): { tone: "warn
 
 /** What Stripe holds now, per evidence field: a text value, or a file id. */
 export type StripeEvidenceNow = Record<string, string | null>;
-export type DiffRow = { field: string; label: string; kind: "text" | "file"; action: "add" | "replace" | "same"; nowChars?: number; newChars?: number; nowFile?: string | null; newPages?: number };
+export type DiffRow = { field: string; label: string; kind: "text" | "file"; action: "add" | "replace" | "same" | "remove"; nowChars?: number; newChars?: number; nowFile?: string | null; newPages?: number };
 
 /**
  * The summary shown before staging, and the exact set of fields that will be sent. A text field equal to
@@ -200,7 +237,7 @@ export type DiffRow = { field: string; label: string; kind: "text" | "file"; act
  * not fill is left alone and is not listed as a change: clearing is never a change. Every file field the
  * packet fills is sent, because a new upload has a new file id.
  */
-export function diffEvidence(now: StripeEvidenceNow, text: Record<string, string>, files: FieldFile[]): { rows: DiffRow[]; kept: string[] } {
+export function diffEvidence(now: StripeEvidenceNow, text: Record<string, string>, files: FieldFile[], ours: string[] = []): { rows: DiffRow[]; kept: string[] } {
   const rows: DiffRow[] = [];
   for (const f of TEXT_FIELDS) {
     const next = text[f.key];
@@ -214,6 +251,12 @@ export function diffEvidence(now: StripeEvidenceNow, text: Record<string, string
   for (const f of files) {
     const cur = now[f.field] ?? null;
     rows.push({ field: f.field, label: fileFieldLabel(f.field), kind: "file", action: cur ? "replace" : "add", nowFile: cur, newPages: f.pages });
+  }
+  // A file field OUR latest staging filled that this plan leaves out (a record toggled off): cleared, so the draft
+  // matches the plan (Ryan, 2026-12-17). Fields Stripe filled itself are never cleared here.
+  for (const f of ours) {
+    if (!isFileField(f) || files.some((x) => x.field === f) || !now[f]) continue;
+    rows.push({ field: f, label: fileFieldLabel(f), kind: "file", action: "remove", nowFile: now[f] });
   }
   const filled = new Set(rows.map((r) => r.field));
   const kept = Object.entries(now).filter(([k, v]) => v && !filled.has(k)).map(([k]) => k);
@@ -237,4 +280,51 @@ export function winAnsi(s: string): string {
 /** "Dec 19, 5:59 PM": a Stripe deadline (true UTC) in Central time, for the staged line. */
 export function deadlineLabel(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+}
+
+
+// ── Which app screens a dispute gets (Ryan, 2026-12-16). One function for the packet and the page checklist. ──
+export type ScreenNoteRow = { kind: ScreenKind; found: boolean; text: string };
+export type ScreenPick = { screen: AppScreen; field: "customer_signature" | "cancellation_policy"; title: string; caption: string };
+/**
+ * - A pre-1.90 signup (no terms version recorded: a terms row without one, or no row from before rows began) gets
+ *   NO app screens until what those builds showed is confirmed.
+ * - The signup sheet: by the signup terms version and app version.
+ * - Membership Terms pages: only for terms versions after 2026-11; the 2026-11 page (25-day text) is never attached.
+ * - The cancel sheet: by the app version on the cancel record.
+ */
+export function screenPlan(ev: DisputeEvidence | null, isMembershipCharge: boolean, screens: AppScreen[], enabled: boolean): { notes: ScreenNoteRow[]; picks: ScreenPick[] } {
+  const notes: ScreenNoteRow[] = [], picks: ScreenPick[] = [];
+  if (!ev || !isMembershipCharge) return { notes, picks };
+  const off = "The app screen library is not set up yet (migration 0284).";
+  const tv = ev.terms?.termsVersion ?? null;
+  const pre190 = !tv && (!!ev.terms || !ev.membership?.joinedAt || ev.membership.joinedAt < TERMS_RECORDED_FROM);
+  if (pre190) {
+    notes.push({ kind: "terms", found: false, text: "Signed up before 1.90: no app screens are attached until what those builds showed is confirmed." });
+    return { notes, picks };
+  }
+  if (ev.terms) {
+    const m = screenFor(screens, "signup", ev.terms.termsVersion, ev.terms.appVersion);
+    if (m.screen) {
+      notes.push({ kind: "signup", found: true, text: `Signup screen for terms version ${m.screen.termsVersion} is on file.` });
+      picks.push({ screen: m.screen, field: "customer_signature", title: "Signup charge sheet (app screen)", caption: screenCaption("signup", ev.terms.appVersion, m.screen) });
+    } else notes.push({ kind: "signup", found: false, text: enabled ? m.why : off });
+  }
+  const version = tv && tv !== "2026-11" ? tv : null;
+  const pages = version ? termsScreensFor(screens, version, ev.terms?.appVersion ?? null, false) : [];
+  for (const s of pages) picks.push({ screen: s, field: "cancellation_policy", title: "Membership Terms (app screen)", caption: termsScreenCaption(s, ev.terms?.appVersion ?? null, false) });
+  notes.push(pages.length
+    ? { kind: "terms", found: true, text: `Membership Terms pages for terms version ${version} are on file.` }
+    : { kind: "terms", found: false, text: !enabled ? off
+      : version ? `No Membership Terms pages are on file for terms version ${version}. Add them under App screens.`
+      : tv === "2026-11" ? "Terms 2026-11: the Terms page (25-day text) is not attached; the sign-up sheet line leads the policy."
+      : "No terms version for this membership, so no Membership Terms page can be matched." });
+  if (ev.cancel) {
+    const m = cancelScreenFor(screens, ev.cancel.appVersion, tv);
+    if (m.screen) {
+      notes.push({ kind: "cancel", found: true, text: `Cancel screen for terms version ${m.screen.termsVersion} is on file.` });
+      picks.push({ screen: m.screen, field: "cancellation_policy", title: "Cancel sheet (app screen)", caption: screenCaption("cancel", ev.cancel.appVersion, m.screen) });
+    } else notes.push({ kind: "cancel", found: false, text: enabled ? m.why : off });
+  }
+  return { notes, picks };
 }

@@ -21,20 +21,19 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence,
-} from "@/lib/disputesModel";
+  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel, recordName, monthDays } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
-export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "booking" | "payments" | "chats";
+export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "history" | "booking" | "payments" | "chats";
 export const RECORD_TITLE: Record<RecordKind, string> = {
   timeline: "Timeline",
-  signup: "Signup agreement", cancel: "Cancel confirmation", usage: "Usage in the charged period",
+  signup: "Signup agreement", cancel: "Cancel confirmation", usage: "Usage in the charged period", history: "Membership matches played",
   booking: "Booking, check-in and roster", payments: "Payment history", chats: "Support messages",
 };
 /** Which Stripe file field each record goes in. */
 export const RECORD_FIELD: Record<RecordKind, FileField> = {
   timeline: "customer_signature", // moved to the front of the first file field by buildPacket
-  signup: "customer_signature", cancel: "cancellation_policy", usage: "service_documentation",
+  signup: "customer_signature", cancel: "cancellation_policy", usage: "service_documentation", history: "service_documentation",
   booking: "service_documentation", payments: "receipt", chats: "customer_communication",
 };
 
@@ -146,7 +145,7 @@ async function readMessages(userId: number, w: { from: string; to: string }): Pr
 
 // ── Building the documents ────────────────────────────────────────────────────────────────────
 export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvidence | null, x: Extras): RecordDoc[] {
-  const who = `${ev?.customerName ?? mf?.customerName ?? row.member?.name ?? "Player"}${row.member ? ` · MatchDay player ${row.member.userId}` : ""}`;
+  const who = `${recordName(row, ev, mf)}${row.member ? ` · MatchDay player ${row.member.userId}` : ""}`;
   const docs: RecordDoc[] = [];
   const tl = timeline(row, ev, mf, x);
   if (tl.length >= 2) {
@@ -165,7 +164,7 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
         ["Accepted", centralDateTime(t.acceptedAt)],
         ["Charge text shown", t.chargeText ? `"${t.chargeText}"` : "Not saved by this app version"],
         ["First charge", `${money(t.firstChargeCents)}${t.firstChargeBeforeTaxCents != null ? ` (${money(t.firstChargeBeforeTaxCents)} before tax${tax})` : ""}`],
-        ["Monthly charge", `${money(t.monthlyChargeCents)}${t.monthlyPriceBeforeTaxCents != null ? ` (${money(t.monthlyPriceBeforeTaxCents)} before tax)` : ""}, from ${centralDate(t.firstFullChargeAt)}`],
+        ["Monthly charge", `${money(t.monthlyChargeCents)}${t.monthlyPriceBeforeTaxCents != null ? ` (${money(t.monthlyPriceBeforeTaxCents)} before tax)` : ""}, from ${firstFullChargeLabel(t.firstFullChargeAt)}`],
         ["Terms version", t.termsVersion ?? NR],
         ["App version", t.appVersion ?? NR],
         ["IP address", t.ipAddress ?? NR],
@@ -193,12 +192,38 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
       // Plain (Ryan, 2026-12-16): only the matches they played, no booked count, no unmarked rows.
       const played = pm.filter((m) => m.checkedIn);
       const blocks: Block[] = [{ t: "rows", rows: [
-        ["Charged period", `${periodStartDay(ev.period.start, row.chargedAt)} to ${centralDate(end)}`],
+        ["Charged period", `${periodStartDay(ev.period.start, ev.invoice?.billedAt ?? row.chargedAt)} to ${centralDate(end)}`],
       ] }];
       if (played.length) blocks.push({ t: "table", head: ["Date", "Field", "City"], widths: [0.3, 0.45, 0.25],
         rows: played.map((m) => [matchDay(m.startUtc, m.city), m.field ?? NR, m.city ?? NR]) });
       blocks.push({ t: "note", text: "Played means the city manager marked them present at the match." });
       docs.push({ kind: "usage", title: `Matches played in the charged period: ${played.length}`, subtitle: sub, blocks });
+    }
+    // Every membership match played before the charge, grouped by the membership it was booked under, then by field
+    // (Ryan, 2026-12-17, Anderson Velasquez): one row per membership and field, the dates packed by month.
+    const h = ev.history;
+    if (h?.list && h.matches?.length) {
+      const rows: string[][] = [];
+      const groups: [{ id: number | null; joinedAt: string | null }, typeof h.matches][] = [
+        ...h.list.map((m) => [m, h.matches!.filter((x) => x.membershipId === m.id)] as [{ id: number; joinedAt: string }, typeof h.matches]),
+        [{ id: null, joinedAt: null }, h.matches.filter((x) => x.membershipId == null)],
+      ];
+      for (const [m, xs] of groups) {
+        if (!xs || !xs.length) continue;
+        const byField = new Map<string, typeof xs>();
+        for (const x of xs) { const k = `${x.field ?? NR}|${x.city ?? NR}`; if (!byField.has(k)) byField.set(k, []); byField.get(k)!.push(x); }
+        let first = true;
+        for (const [k, fx] of byField) {
+          const [field, city] = k.split("|");
+          rows.push([first ? (m.joinedAt ? `Joined ${centralDate(m.joinedAt)}${m.id === ev.membership?.id ? " (this charge)" : ""}` : "Membership not identified") : "",
+            field, city, String(fx.length), monthDays(fx.map((x) => x.startUtc), fx[0].city)]);
+          first = false;
+        }
+      }
+      docs.push({ kind: "history", title: `${RECORD_TITLE.history}: ${h.matchesPlayed}`, subtitle: who, blocks: [
+        { t: "note", text: `Every match they played with a MatchDay membership before the disputed charge on ${row.chargedAt ? centralDate(row.chargedAt) : "the charge date"}, grouped by the membership it was booked under. Played means the city manager marked them present. Dates are the match's local date.` },
+        { t: "table", head: ["Membership", "Field", "City", "Played", "Dates played"], widths: [0.2, 0.21, 0.11, 0.12, 0.36], rows },
+      ] });
     }
   }
   if (mf && mf.bookings && mf.bookings.length) {
@@ -261,11 +286,22 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
     const inv = x.payments.invoices ?? [];
     for (const i of inv) if (i.status === "paid") at(i.paidIso ?? i.createdIso, `Charged ${money(i.amountCents)} (${i.reason === "subscription_create" ? "first charge" : "monthly renewal"})${i.disputed ? ", the disputed charge" : ""}`);
     if (!inv.some((i) => i.disputed) && row.chargedAt) at(row.chargedAt, `Charged ${money(row.amountCents)}, the disputed charge`);
+    // A renewal collected on a retry: the invoice, then each declined attempt, so the disputed charge reads as the
+    // same invoice and not a later charge (Ryan, 2026-12-17).
+    const declined = row.chargedAt ? (ev.invoice?.attempts ?? []).filter((a) => !a.ok && a.at < row.chargedAt!) : [];
+    if (ev.invoice && declined.length) {
+      at(ev.invoice.billedAt, `Billed the monthly renewal${ev.invoice.number ? ` (invoice ${ev.invoice.number})` : ""}`);
+      for (const a of declined) at(a.at, "Payment attempt on that invoice declined by the card issuer; Stripe retries automatically");
+    }
     const claimDay = ev.claim?.date ?? null;
     if (ev.claim) day(ev.claim.date, `Cardholder says they cancelled (${(CLAIM_CHANNELS[ev.claim.channel] ?? ev.claim.channel).toLowerCase()})`);
     const first = (ev.cancelRequests ?? [])[0];
     if (first) at(first.at, `First cancel request we hold: ${first.channel === "app" ? "in the app" : first.channel === "whatsapp" ? "on WhatsApp" : "by text"} (${first.what})`);
     else if (ev.cancelRequests) out.push({ at: "9999", when: "None", what: "No cancel request from them on any channel we keep (in-app, WhatsApp, text)" });
+    // Membership spots booked on or after the claimed day, before the charge (Ryan, 2026-12-17, yazan).
+    const ymdC = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date(iso));
+    if (claimDay) for (const b of ev.memberBookings ?? []) if (ymdC(b.bookedAt) >= claimDay && b.bookedAt < (row.chargedAt ?? "9999"))
+      at(b.bookedAt, `Booked a membership spot ${ymdC(b.bookedAt) === claimDay ? "on" : "after"} the claimed cancel date${b.field ? `: ${b.field}` : ""}, for the match ${matchTime(b.startUtc, b.city)}`);
     if (claimDay) for (const m of ev.afterClaim?.matches ?? []) if (m.checkedIn) at(m.startUtc, `Played a match after the claimed cancel date${m.field ? `: ${m.field}` : ""}${m.city ? `, ${m.city}` : ""} (checked in)`);
   }
   if (mf) {
@@ -277,6 +313,9 @@ function timeline(row: DisputeRow, ev: DisputeEvidence | null, mf: MatchFeeEvide
     if (mf.claim) day(mf.claim.date, `Cardholder says they cancelled (${(CLAIM_CHANNELS[mf.claim.channel] ?? mf.claim.channel).toLowerCase()})`);
   }
   for (const r of ev?.refunds ?? mf?.refunds ?? []) at(r.at, `Refunded ${money(r.cents)} on this charge`);
+  // A deleted account goes on the timeline with its date (Ryan, 2026-12-16): after the charge, after the dispute.
+  const del = (ev?.account ?? mf?.account)?.deleted?.deletedAt;
+  if (del) at(del, "They deleted their MatchDay account");
   at(row.createdAt, "The dispute was opened");
   return out.sort((a, b) => a.at.localeCompare(b.at)).map(({ when, what }) => ({ when, what }));
 }

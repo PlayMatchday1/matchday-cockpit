@@ -15,9 +15,9 @@ import sharp from "sharp";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { disputeDetail, type DisputeDetail } from "@/lib/disputesServer";
 import { readExtras, buildDocs, renderDoc, RECORD_FIELD, type RecordKind } from "@/lib/disputeRecords";
-import { evidenceFields, centralDate, money, reasonLabel, alreadyRefunded } from "@/lib/disputesModel";
+import { evidenceFields, centralDate, money, reasonLabel, alreadyRefunded, recordName } from "@/lib/disputesModel";
 import {
-  FILE_FIELD_KEYS, TEXT_FIELDS, fileFieldLabel, isFileField, screenFor, screenCaption, totalsOf, planHash, winAnsi,
+  FILE_FIELD_KEYS, TEXT_FIELDS, fileFieldLabel, isFileField, screenPlan, totalsOf, planHash, winAnsi,
   type AppScreen, type FileField, type PacketItem, type FieldFile, type PacketTotals, type ScreenKind,
 } from "@/lib/disputePacketModel";
 
@@ -111,6 +111,10 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
     try { return await download(path); } catch (e) { readErrors[key] = `${e instanceof Error ? e.message : "Could not read the file"}. It is left out.`; return null; }
   };
 
+  // "Not as described" whose bank form says they cancelled (Ryan, 2026-12-17, Omar / AHMAD): the use and the real
+  // cancel go together under service_documentation (timeline first), the signup screen stays the signature, and the
+  // cancel sheet screen and signup record start off.
+  const puClaim = row.reason === "product_unacceptable" && !!ev?.claim;
   // Generated records.
   if (row.member && (ev || mf)) {
     const extras = await readExtras(row, ev, mf, ev?.invoiceId ?? null);
@@ -123,32 +127,24 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
       let hit = renderCache.get(ck);
       if (!hit || Date.now() - hit.at > RENDER_MS) { hit = { at: Date.now(), pngs: await renderDoc(doc) }; renderCache.set(ck, hit); }
       const zeroUsage = doc.kind === "usage" && (ev?.periodMatches ?? []).filter((x) => x.checkedIn).length === 0;
-      sources.push({ key: `record:${doc.kind}`, source: "record", field: RECORD_FIELD[doc.kind as RecordKind], title: doc.title, pngs: hit.pngs,
-        defaultOn: !zeroUsage, excludedWhy: zeroUsage ? "Off to start with: it shows no matches played in the charged period, which does not help. Include it if you want the bank to see it." : undefined });
+      // Match history is on for "not as described", where it is the answer; elsewhere it waits to be switched on.
+      const historyOff = doc.kind === "history" && row.reason !== "product_unacceptable";
+      sources.push({ key: `record:${doc.kind}`, source: "record", field: puClaim && doc.kind === "cancel" ? "service_documentation" : RECORD_FIELD[doc.kind as RecordKind], title: doc.title, pngs: hit.pngs,
+        defaultOn: !zeroUsage && !historyOff && !(puClaim && doc.kind === "signup"),
+        excludedWhy: zeroUsage ? "Off to start with: it shows no matches played in the charged period, which does not help. Include it if you want the bank to see it."
+          : historyOff ? "Off to start with: it answers a 'not as described' claim. Include it if their history helps here." : undefined });
     }
   }
 
-  // App screens: exact terms_version only.
+  // App screens: one rule for the packet and the page checklist (disputePacketModel.screenPlan).
   const lib = await readScreens().catch(() => ({ enabled: false, screens: [] as (AppScreen & { storagePath: string })[] }));
-  if (ev?.terms) {
-    const m = screenFor(lib.screens, "signup", ev.terms.termsVersion, ev.terms.appVersion);
-    if (m.screen) {
-      const s = lib.screens.find((x) => x.id === m.screen!.id)!;
-      screenNotes.push({ kind: "signup", found: true, text: `Signup screen for terms version ${s.termsVersion} is on file.` });
-      const bytes = await fetchOr(`screen:${s.id}`, s.storagePath);
-      if (bytes) sources.push({ key: `screen:${s.id}`, source: "screen", field: "customer_signature", title: "Signup charge sheet (app screen)",
-        caption: screenCaption("signup", ev.terms.appVersion, s), contentType: s.contentType, bytes });
-    } else screenNotes.push({ kind: "signup", found: false, text: lib.enabled ? m.why : "The app screen library is not set up yet (migration 0284)." });
-  }
-  if (ev?.cancel) {
-    const m = screenFor(lib.screens, "cancel", ev.terms?.termsVersion ?? null, ev.cancel.appVersion);
-    if (m.screen) {
-      const s = lib.screens.find((x) => x.id === m.screen!.id)!;
-      screenNotes.push({ kind: "cancel", found: true, text: `Cancel screen for terms version ${s.termsVersion} is on file.` });
-      const bytes = await fetchOr(`screen:${s.id}`, s.storagePath);
-      if (bytes) sources.push({ key: `screen:${s.id}`, source: "screen", field: "cancellation_policy", title: "Cancel sheet (app screen)",
-        caption: screenCaption("cancel", ev.cancel.appVersion, s), contentType: s.contentType, bytes });
-    } else screenNotes.push({ kind: "cancel", found: false, text: lib.enabled ? m.why : "The app screen library is not set up yet (migration 0284)." });
+  const plan = screenPlan(ev, row.isMembershipCharge, lib.screens, lib.enabled);
+  screenNotes.push(...plan.notes);
+  for (const pk of plan.picks) {
+    if (puClaim && pk.field === "cancellation_policy") continue;
+    const s = lib.screens.find((x) => x.id === pk.screen.id)!;
+    const bytes = await fetchOr(`screen:${s.id}`, s.storagePath);
+    if (bytes) sources.push({ key: `screen:${s.id}`, source: "screen", field: pk.field, title: pk.title, caption: pk.caption, contentType: s.contentType, bytes });
   }
 
   // Staff uploads.
@@ -166,13 +162,16 @@ export async function buildPacket(disputeId: string, toggles: Record<string, boo
   const pay = sources.find((x) => x.key === "record:payments");
   const rest = sources.filter((x) => x !== tl && !(refunded && x === pay));
   const firstField = [...rest, ...(refunded && pay ? [pay] : [])].map((x) => x.field).sort((a, b) => FILE_FIELD_KEYS.indexOf(a) - FILE_FIELD_KEYS.indexOf(b))[0] ?? "uncategorized_file";
-  if (tl) tl.field = firstField;
+  if (tl) tl.field = puClaim ? "service_documentation" : firstField;
   if (refunded && pay) pay.field = firstField;
   const rank = (s: Source) => (s === tl ? -2 : refunded && s === pay ? -1 : s.source === "screen" ? 0 : s.source === "record" ? 1 : 2);
   sources.sort((a, b) => FILE_FIELD_KEYS.indexOf(a.field) - FILE_FIELD_KEYS.indexOf(b.field) || rank(a) - rank(b));
   const included = (s: Source) => (s.source === "record" ? (toggles[s.key] ?? s.defaultOn) : true);
 
-  const text = evidenceFields(row, ev, mf);
+  // Support messages in the text (Ryan, 2026-12-17): when the member sent us none, say so ("No complaint on file").
+  // When they did, mention them only if the support messages record goes in; never cite messages we withheld.
+  const hasChats = ((ev?.chats ?? mf?.chats)?.length ?? 0) > 0;
+  const text = evidenceFields(row, ev, mf, !hasChats || sources.some((x) => x.key === "record:chats" && included(x)));
   // Compression ladder: stop at the first step that fits.
   const LEVELS = [{ q: 80, s: 1 }, { q: 65, s: 0.85 }, { q: 50, s: 0.7 }, { q: 40, s: 0.55 }];
   let built: { files: (FieldFile & { pdf: Uint8Array })[]; items: PacketItem[]; errors: Record<string, string> } | null = null;
@@ -306,7 +305,7 @@ export async function packetPdf(pk: Packet): Promise<Uint8Array> {
   p.drawText("Dispute evidence packet", { x: MARGIN, y: y - 20, size: 20, font: bold }); y -= 34;
   y = drawWrapped(p, font, [
     `Stripe dispute ${r.id}`,
-    `${pk.detail.evidence?.customerName ?? pk.detail.matchFee?.customerName ?? r.member?.name ?? "Player"}${r.member ? ` (MatchDay player ${r.member.userId})` : ""}`,
+    `${recordName(r, pk.detail.evidence, pk.detail.matchFee)}${r.member ? ` (MatchDay player ${r.member.userId})` : ""}`,
     `${money(r.amountCents)}${r.chargedAt ? ` charged ${centralDate(r.chargedAt)}` : ""} · reason: ${reasonLabel(r.reason).toLowerCase()}`,
     `MatchDay record, generated ${centralDate(new Date().toISOString())} from production data.`,
   ].join("\n"), MARGIN, y, LETTER.w - MARGIN * 2, 12) - 8;

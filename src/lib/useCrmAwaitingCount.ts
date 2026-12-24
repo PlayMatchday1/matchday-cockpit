@@ -13,13 +13,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { freshAccessToken } from "@/lib/crmSession";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
-import { useAuth } from "@/lib/useAuth";
+import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 
 const POLL_MS = 30_000;
 
 export function useCrmAwaitingCount(): number {
   const { appUser } = useAuth();
-  const isAdmin = !!appUser?.is_admin;
+  const isAdmin = isOpsAdmin(appUser);
   const canChats = !!appUser?.can_access_chats;
   const enabled = isAdmin || canChats;
   const [count, setCount] = useState(0);

@@ -10,6 +10,7 @@ import { rosterRowIsFake } from "@/lib/gamedayModel";
 import { apiGet } from "@/lib/matchdayStageApi";
 import { atRiskNow, sendAppPush } from "@/lib/appPush";
 import { riskPayload } from "@/lib/appPushMatch";
+import { isOpsAdmin } from "@/lib/opsLead";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +20,7 @@ type Row = Record<string, unknown>;
 export async function POST(req: Request) {
   const auth = await authenticateApp(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
-  if (auth.row.is_admin !== true) return Response.json({ error: "Admins only." }, { status: 403 });
+  if (!isOpsAdmin(auth.row)) return Response.json({ error: "Admins only." }, { status: 403 });
   const body = (await req.json().catch(() => null)) as { env?: unknown; matchId?: unknown } | null;
   const env = typeof body?.env === "string" ? body.env : "";
   const id = Number(body?.matchId);

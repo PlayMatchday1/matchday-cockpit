@@ -19,7 +19,7 @@ import { resolveSessionUser } from "@/lib/adminAuth";
 import { can } from "@/lib/capabilities";
 import { cityManagerGate } from "@/lib/cityManagerAuth";
 import { confinedCity, isConfined, assertConfinedScope } from "@/lib/cityConfinement";
-import { adminGate } from "@/lib/adminAuth";
+import { isOpsAdmin } from "@/lib/opsLead";
 import { CITY_SCOPES, resolveCityScope, cityNameFor } from "@/lib/cityScope";
 import { CITY_ABBR_TO_COCKPIT, CSV_TO_COCKPIT_CITY } from "@/lib/cityMap";
 
@@ -59,7 +59,7 @@ export async function GET(req: Request) {
   // THE BOUNDARY IS EVALUATED BEFORE THE ADMIN TERM, and beats it: a confined admin is scoped,
   // not unscoped. See cityConfinement.ts for why this disagrees with the city-manager tier.
   const boundCity = confinedCity(sess.row);
-  const isAdmin = boundCity === null && adminGate(sess.row).ok;
+  const isAdmin = boundCity === null && isOpsAdmin(sess.row); // an admin or an Ops lead: every city
   const cm = cityManagerGate(sess.row, sess.email);
   if (!can(sess.row, "matchops", sess.email) && !cm.ok) {
     return Response.json({ error: "Reviews needs Match Ops access. Ask an admin to tick it on the User access screen." }, { status: 403 });

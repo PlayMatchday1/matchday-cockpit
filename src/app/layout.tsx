@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Bebas_Neue, Geist, Geist_Mono } from "next/font/google";
+import { geistSans, geistMono, bebas } from "@/fonts";
 import "./globals.css";
 import ServiceWorkerRegistration from "@/components/ServiceWorkerRegistration";
 import { SafeAreaInsetWatcher } from "@/components/SafeAreaInsetWatcher";
@@ -8,22 +8,6 @@ import { SafeAreaInsetWatcher } from "@/components/SafeAreaInsetWatcher";
 // and internal nav live inside `(internal)/layout.tsx` so
 // unauthenticated routes (login/, auth/, partners/) never inherit
 // the AuthGate provider.
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
-const bebas = Bebas_Neue({
-  variable: "--font-bebas",
-  subsets: ["latin"],
-  weight: "400",
-});
 
 export const metadata: Metadata = {
   title: "MD Clubhouse",

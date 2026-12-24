@@ -18,6 +18,7 @@
 //
 // Response: { thread: <updated row>, assignee: <app_users row | null> }
 
+import { isOpsLead } from "@/lib/opsLead";
 import { cancelPendingBotReply } from "@/lib/autoSendCancel";
 import { authenticateCrm } from "@/lib/crmAuth";
 import { assertThreadInScope } from "@/lib/crmScope";
@@ -114,13 +115,13 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
   if (toUserId != null) {
     const op = await supabase
       .from("app_users")
-      .select("id, email, full_name, is_admin, can_access_chats")
+      .select("*") // not a column list: an Ops lead (opsLead.ts) is read off the row, and the column may not exist yet
       .eq("id", toUserId)
       .maybeSingle();
     if (op.error || !op.data) {
       return Response.json({ error: "User not found" }, { status: 404 });
     }
-    if (op.data.is_admin !== true && op.data.can_access_chats !== true) {
+    if (op.data.is_admin !== true && op.data.can_access_chats !== true && !isOpsLead(op.data)) {
       return Response.json(
         { error: "Target user is not a chat operator" },
         { status: 403 },

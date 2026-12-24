@@ -6,7 +6,7 @@
 //
 // Reads Stripe once for the dispute (cached 30 s) and, through buildPacket, the charge and invoices for the payment
 // record (cached 3 min). Evidence is built for this dispute only.
-import { authenticateAdmin } from "@/lib/adminAuth";
+import { authenticateOpsAdmin } from "@/lib/adminAuth";
 import { buildPacket } from "@/lib/disputePacket";
 import { packetPdf } from "@/lib/disputePacket";
 import { readStripeDispute, planDiff } from "@/lib/disputeStage";
@@ -28,7 +28,7 @@ function togglesOf(raw: unknown): Record<string, boolean> {
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const { id } = await ctx.params;
   if (!ID.test(id)) return Response.json({ error: "not a dispute id" }, { status: 400 });
@@ -47,14 +47,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       return new Response(Buffer.from(f.pdf), { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${f.field}.pdf"`,
         "X-Plan-Hash": pk.hash, "X-Pages": String(f.pages), "X-Logged": String(logged), "Cache-Control": "no-store" } });
     }
+    let staged = null, stagedErr: string | null = null;
+    try { staged = (await stagedState([id])).get(id) ?? null; } catch (e) { stagedErr = e instanceof Error ? e.message : "change_log read failed"; }
     let stripeNow = null, diff = null, stripeErr: string | null = null;
-    try { stripeNow = await readStripeDispute(id); diff = planDiff(stripeNow, pk); }
+    try { stripeNow = await readStripeDispute(id); diff = planDiff(stripeNow, pk, staged?.fields ?? []); }
     catch (e) { stripeErr = e instanceof Error ? e.message.slice(0, 200) : "Stripe read failed"; }
     const lock = stripeNow ? lockOf(stripeNow) : { locked: true as const, why: "Stripe could not be read, so staging is off." };
     const v = verdictOf(pk.detail.row, pk.detail.evidence, pk.detail.matchFee);
     const advice = adviceOf(pk.detail.row, v);
-    let staged = null, stagedErr: string | null = null;
-    try { staged = (await stagedState([id])).get(id) ?? null; } catch (e) { stagedErr = e instanceof Error ? e.message : "change_log read failed"; }
     return Response.json({
       hash: pk.hash, items: pk.items, itemErrors: pk.itemErrors,
       files: pk.files.map(({ field, items, pages, bytes }) => ({ field, items, pages, bytes })),
@@ -73,7 +73,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
 }
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAdmin(req);
+  const auth = await authenticateOpsAdmin(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const { id } = await ctx.params;
   if (!ID.test(id)) return Response.json({ error: "not a dispute id" }, { status: 400 });

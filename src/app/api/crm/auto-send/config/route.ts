@@ -24,13 +24,13 @@ async function getRoute(req: Request) {
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const r = await auth.supabase.from("crm_auto_send_config").select(COLS).maybeSingle();
   if (r.error || !r.data) return Response.json({ error: "Couldn't read the auto-send settings." }, { status: 500 });
-  return Response.json({ config: r.data, can_edit: auth.isAdmin && !!auth.appUserId, categories: AUTO_CATEGORIES, dial_categories: DIAL_CATEGORIES, action_categories: AUTO_ACTION_CATEGORIES, off_supported: Array.isArray((r.data as { off_categories?: unknown }).off_categories) }, { headers: { "cache-control": "no-store" } });
+  return Response.json({ config: r.data, can_edit: auth.isOpsAdmin && !!auth.appUserId, categories: AUTO_CATEGORIES, dial_categories: DIAL_CATEGORIES, action_categories: AUTO_ACTION_CATEGORIES, off_supported: Array.isArray((r.data as { off_categories?: unknown }).off_categories) }, { headers: { "cache-control": "no-store" } });
 }
 
 export async function PATCH(req: Request) {
   const auth = await authenticateCrm(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
-  if (!auth.isAdmin || !auth.appUserId) return Response.json({ error: "Only an admin can change auto-send." }, { status: 403 });
+  if (!auth.isOpsAdmin || !auth.appUserId) return Response.json({ error: "Only an admin can change auto-send." }, { status: 403 });
   const { supabase } = auth;
   const me = await supabase.from("app_users").select("*").eq("id", auth.appUserId).maybeSingle();
   if (me.data?.is_service_account === true) return Response.json({ error: "A service account can't change auto-send." }, { status: 403 });

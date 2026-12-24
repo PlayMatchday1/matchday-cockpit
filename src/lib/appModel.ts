@@ -1,3 +1,4 @@
+import { isOpsAdmin } from "./opsLead";
 // THE STAFF APP'S PURE RULES. No fetching, no Supabase, no imports from the app layer, so every
 // decision the /api/app/* routes make can be asserted offline.
 //
@@ -29,7 +30,7 @@ export function appAccess(row: AppRow, resolvedCity: string | null): AppAccess {
   const raw = typeof row.city_identifier === "string" ? row.city_identifier.trim() : "";
   const confined = raw.length > 0;
   const isCm = row.is_city_manager === true;
-  const canReadMatches = row.is_admin === true || row.can_access_matchops === true || isCm;
+  const canReadMatches = isOpsAdmin(row) || row.can_access_matchops === true || isCm; // an admin or an Ops lead (opsLead.ts)
   const tier: AppAccess["tier"] = !canReadMatches ? "none"
     : isCm && row.is_admin !== true ? "city_manager"
     : confined ? "confined"
@@ -105,5 +106,5 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (t:
  *  /api/app/manager-pay POST enforces it. A missing column (before 0260) reads as off. */
 export function canChangeManagerPay(row: AppRow, confined: boolean): boolean {
   if (confined) return false;
-  return row.is_admin === true || (row as Record<string, unknown>).can_change_manager_pay === true;
+  return isOpsAdmin(row) || (row as Record<string, unknown>).can_change_manager_pay === true;
 }

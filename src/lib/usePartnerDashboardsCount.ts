@@ -15,13 +15,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
-import { canAccess, useAuth } from "@/lib/useAuth";
+import { canAccess, useAuth, isOpsAdmin } from "@/lib/useAuth";
 
 const POLL_MS = 60_000;
 
 export function usePartnerDashboardsCount(): number {
   const { appUser } = useAuth();
-  const enabled = !!appUser?.is_admin || canAccess(appUser ?? null, "tech");
+  const enabled = isOpsAdmin(appUser) || canAccess(appUser ?? null, "tech");
   const [count, setCount] = useState(0);
 
   const refetch = useCallback(async (force = false) => {

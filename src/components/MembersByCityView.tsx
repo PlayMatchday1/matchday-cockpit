@@ -34,7 +34,7 @@ import {
   buildMembersByCity, membersByCityCsv, dollars, mixLabel, prettyDate, prettyDateShort, reportDatesFor,
   type ByCityRow, type SubscriptionRow, type PastDueLite,
 } from "@/lib/membersByCity";
-import { SUBS_SOURCES, subsSyncProblem, type SyncProblem, type SubsLogRow } from "@/lib/subsBlockedAlert";
+import { SUBS_SOURCES, subsSyncProblem, type SyncProblem, type SubsLogRow } from "@/lib/subsBlockedRules";
 
 const COLS = "membership_id, user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at";
 

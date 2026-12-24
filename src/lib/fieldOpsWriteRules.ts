@@ -3,8 +3,8 @@
 // Who changes what on Field Ops (Ryan, 2026-12-10):
 //   - Owner and "No document": anyone the Field Ops gate admits, inside their own city if confined.
 //   - The field record (name, contact, capacity, link, area), Add field, Remove, and the schedule end
-//     date: an admin, as before (those were fin_venues writes under its admin RLS policy), and now a
-//     city manager, for their own city's fields only.
+//     date: an admin or an Ops lead (opsLead.ts; the routes pass isOpsAdmin as isAdmin), in every city,
+//     and a city manager, for their own city's fields only.
 // The city boundary is applied by the route on the venue's own city, never on anything the browser sends.
 
 export function canEditFieldRecords(who: { isAdmin: boolean; isCityManager: boolean }): boolean {

@@ -37,7 +37,7 @@
 // two honestly. It never returns LANDED for a half-done job.
 import { localModeRefusal, devStagingRefusal } from "@/lib/localMode";
 import { randomUUID } from "node:crypto";
-import { authenticateCapability } from "@/lib/capabilityAuth";
+import { authenticateCapabilityOrOpsLead } from "@/lib/capabilityAuth";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { invalidateFieldAggregate } from "@/lib/fieldIdAdminServer";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
@@ -127,7 +127,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   { const local = localModeRefusal("Venues (field finance settings)"); if (local) return local; }
   { const stg = devStagingRefusal("Venues (field finance settings)"); if (stg) return stg; }
-  const auth = await authenticateCapability(req, "finance");
+  const auth = await authenticateCapabilityOrOpsLead(req, "finance"); // Finance, or an Ops lead (opsLead.ts): this is the Fields page
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 
   const body = (await req.json().catch(() => ({}))) as { venue?: Record<string, unknown>; fieldId?: unknown };
@@ -198,7 +198,7 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
   { const local = localModeRefusal("Venues (field finance settings)"); if (local) return local; }
   { const stg = devStagingRefusal("Venues (field finance settings)"); if (stg) return stg; }
-  const auth = await authenticateCapability(req, "finance");
+  const auth = await authenticateCapabilityOrOpsLead(req, "finance"); // Finance, or an Ops lead (opsLead.ts): this is the Fields page
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 
   const body = (await req.json().catch(() => ({}))) as { id?: unknown; patch?: Record<string, unknown> };
@@ -254,7 +254,7 @@ export async function PATCH(req: Request) {
 export async function PUT(req: Request) {
   { const local = localModeRefusal("Venues (field finance settings)"); if (local) return local; }
   { const stg = devStagingRefusal("Venues (field finance settings)"); if (stg) return stg; }
-  const auth = await authenticateCapability(req, "finance");
+  const auth = await authenticateCapabilityOrOpsLead(req, "finance"); // Finance, or an Ops lead (opsLead.ts): this is the Fields page
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
 
   const body = (await req.json().catch(() => ({}))) as { fieldId?: unknown; venueId?: unknown };

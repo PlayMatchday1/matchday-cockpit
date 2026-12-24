@@ -11,7 +11,7 @@
 // at zero (a false zero is worse than no badge).
 
 import type { AppUser, PageName } from "@/lib/useAuth";
-import { canAccess, isCityManager } from "@/lib/useAuth";
+import { canAccess, isCityManager, isOpsAdmin } from "@/lib/useAuth";
 import { isConfined, confinedCity, CONFINED_RAIL_KEYS } from "@/lib/cityConfinement";
 import { locationScopeForCity } from "@/lib/locationScopes";
 
@@ -144,8 +144,8 @@ export function visibleSections(
     (tab === undefined || s.section === tab) &&
     (!bounded || CONFINED_RAIL_KEYS.includes(s.key)) &&
     (!s.scopedOnly || (bounded && locationScopeForCity(confinedCity(appUser ?? undefined)) != null)) &&
-    (s.access === "admin" ? !bounded && !!appUser?.is_admin
-     : canAccess(appUser ?? null, s.access as PageName)),
+    // AN OPS ADMIN (an admin or an Ops lead, opsLead.ts) OPENS EVERY ITEM HERE, whatever box the item names.
+    ((!bounded && isOpsAdmin(appUser)) || (s.access !== "admin" && canAccess(appUser ?? null, s.access as PageName))),
   );
 }
 

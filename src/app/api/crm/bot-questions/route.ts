@@ -16,7 +16,7 @@ const Q_COLS = "id, thread_id, draft_id, based_on_message_id, question, best_gue
 export async function GET(req: Request) {
   const auth = await authenticateCrm(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
-  if (!auth.isAdmin && !auth.canTeachBot) return Response.json({ error: "Bot Questions is for admins" }, { status: 403 });
+  if (!auth.isOpsAdmin && !auth.canTeachBot) return Response.json({ error: "Bot Questions is for admins" }, { status: 403 });
   const sb = auth.supabase;
   const tab = new URL(req.url).searchParams.get("tab") ?? "open";
   const now = Date.now();

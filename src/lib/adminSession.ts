@@ -9,6 +9,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { timingSafeEqual } from "node:crypto";
+import { isOpsLead } from "./opsLead";
 
 const same = (a: string, b: string) => { const ab = Buffer.from(a), bb = Buffer.from(b); return ab.length === bb.length && timingSafeEqual(ab, bb); };
 const bearer = (req: Request) => (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
@@ -37,7 +38,7 @@ export async function refuseUnlessPayChanger(email: string | null | undefined): 
   const row = await sb.from("app_users").select("*").ilike("email", email).maybeSingle();
   if (row.error) return Response.json({ ok: false, error: "Staff lookup failed." }, { status: 503 });
   if (row.data?.is_service_account === true) return Response.json({ ok: false, error: "Admins only." }, { status: 403 });
-  if (row.data?.is_admin === true || row.data?.can_change_manager_pay === true) return null;
+  if (row.data?.is_admin === true || row.data?.can_change_manager_pay === true || isOpsLead(row.data)) return null; // an Ops lead: opsLead.ts
   return Response.json({ ok: false, error: "Additional pay needs an admin or the Manager pay box on User access." }, { status: 403 });
 }
 

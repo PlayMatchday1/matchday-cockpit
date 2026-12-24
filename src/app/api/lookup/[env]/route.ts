@@ -183,7 +183,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
       /* PLAYER LOOKUP 2.0: field, manager, promo names, the chat thread and the last Clubhouse credit
        * change. Read-only, our own database, fail-soft (src/lib/lookupEnrich.ts). */
       const extra = await enrichProfile(makeServerClient(), {
-        playerId: Number(id), phone: profile.player.phone, isAdmin: auth.isAdmin === true, matches: profile.matches,
+        playerId: Number(id), phone: profile.player.phone, isAdmin: auth.isOpsAdmin === true, matches: profile.matches,
       });
       return Response.json({ env, ...profile, matches: extra.matches, chatThreadId: extra.chatThreadId, lastCredit: extra.lastCredit, enrichNotes: extra.notes });
     }

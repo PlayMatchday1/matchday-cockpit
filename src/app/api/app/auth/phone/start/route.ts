@@ -13,6 +13,7 @@
 
 import { after } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { normalizePhone } from "@/lib/phone";
 import { phoneLast4 } from "@/lib/changeLog";
 import { PHONE_START_REPLY } from "@/lib/signInCode";
@@ -26,6 +27,11 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as { phone?: unknown } | null;
   const phone = normalizePhone(typeof body?.phone === "string" ? body.phone : null);
   if (!phone) return Response.json({ error: "Enter a mobile number, with its country code if it is not a US number." }, { status: 400 });
+
+  // The country code goes in the log beside the last four digits (2026-12-22), so a failed attempt shows
+  // whether the number came in as +57 or as +1. Never the number itself.
+  const parsed = parsePhoneNumberFromString(phone);
+  const where = `+${parsed?.countryCallingCode ?? "?"} ${parsed?.country ?? "?"}`;
 
   const review = reviewCredentials();
   if (review && phone === normalizePhone(review.phone)) {
@@ -43,9 +49,10 @@ export async function POST(req: Request) {
       const anon = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
       const { error } = await anon.auth.signInWithOtp({ phone, options: { shouldCreateUser: false } });
       // Logged for us, never returned: the reply has already gone, the same for every number.
-      if (error) console.log(`[phone-start] ...${phoneLast4(phone)}: ${error.status ?? ""} ${error.message}`);
+      if (error) console.log(`[phone-start] ${where} ...${phoneLast4(phone)}: ${error.status ?? ""} ${error.message}`);
+      else console.log(`[phone-start] ${where} ...${phoneLast4(phone)}: asked for a code`);
     } catch (e) {
-      console.error(`[phone-start] ...${phoneLast4(phone)}: ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`[phone-start] ${where} ...${phoneLast4(phone)}: ${e instanceof Error ? e.message : String(e)}`);
     }
   });
   return Response.json({ message: PHONE_START_REPLY });

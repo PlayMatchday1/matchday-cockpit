@@ -19,6 +19,7 @@ import { authenticateApp } from "@/lib/appAuth";
 import { todayBusinessDate } from "@/lib/goalPace";
 import { acquisitionPeriod, activityPeriods, androidPeriod, downloadSyncStale, periodOf, scopeNames, stepOf, type Kind, type Period } from "@/lib/appPlayers";
 import { reviewMasked } from "@/lib/reviewAccount";
+import { isOpsAdmin } from "@/lib/opsLead";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,7 +30,7 @@ const TREND = 6;
 async function getRoute(req: Request) {
   const auth = await authenticateApp(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
-  if (!(auth.row.is_admin === true || auth.row.can_access_lifecycle === true)) {
+  if (!(isOpsAdmin(auth.row) || auth.row.can_access_lifecycle === true)) {
     return Response.json({ error: "Your account does not include Player Lifecycle. Ask an admin to grant it." }, { status: 403 });
   }
   if (auth.confined && !auth.scopeCity) return Response.json({ error: "Your account's city is not one the Clubhouse recognises. Ask an admin to fix it." }, { status: 403 });

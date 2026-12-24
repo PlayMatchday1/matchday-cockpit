@@ -5,7 +5,7 @@ import DisputesView from "@/components/DisputesView";
 
 export default function DisputesPage() {
   return (
-    <AdminGuard>
+    <AdminGuard ops>
       <DisputesView />
     </AdminGuard>
   );

@@ -4,7 +4,8 @@
 // (scripts/last-week-by-city.mts and this page both run src/lib/lastWeekByCity.ts), and the cards are its
 // markup and CSS (lastWeekByCityView.ts), so the page, the script's file and the PDF cannot drift apart.
 //
-// One card per city, alphabetical. Top to bottom: head (dot, pills, Last 4 weeks), Notes (editable, saves
+// One card per city, alphabetical. Top to bottom: head (dot, pills, Last 4 weeks), Revenue and Net over the
+// last 4 weeks (2026-12-21; two more columns end Money by Field), Notes (editable, saves
 // on blur), Watch, Cancels, Player Reviews, Money by Field. Then, collapsed, Cancel patterns (the old page's
 // one section that stays).
 //
@@ -20,7 +21,7 @@ import { useAuth, isCityManager } from "@/lib/useAuth";
 import { normalizeCity } from "@/lib/cityMap";
 import { shortWho } from "@/lib/notes";
 import {
-  addDaysYmd, cardRowsHtml, noteBodyHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, moneyTableHtml, rangeLabel,
+  addDaysYmd, cardRowsHtml, noteBodyHtml, offerLines, offerLinesHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, lwTrendCss, moneyTableHtml, rangeLabel, trendStripHtml,
   type LwCity, type LwNote, type LwReport,
 } from "@/lib/lastWeekByCityView";
 import CancelPatterns from "./CancelPatterns";
@@ -114,7 +115,7 @@ export default function LastWeekByCityView() {
     const notes: Record<string, string> = {};
     for (const n of data?.notes ?? []) notes[n.city] = n.body;
     const html = lwPageHtml({ range: report.range, cities: shown, money: report.money },
-      { notes, onePerPage: true, title: "Slate Review", docTitle: `Slate Review, ${report.range}${cityFilter ? `, ${shown[0]?.label ?? ""}` : ""}` });
+      { notes, onePerPage: true, trendWeeks: report.weeks, title: "Slate Review", docTitle: `Slate Review, ${report.range}${cityFilter ? `, ${shown[0]?.label ?? ""}` : ""}` });
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
     Object.assign(frame.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
@@ -136,7 +137,7 @@ export default function LastWeekByCityView() {
   const canNext = week < latest;
   return (
     <div className="lwbc">
-      <style>{`${lwCss(S)}\n${lwNotesCss(S)}\n${PAGE_CSS}`}</style>
+      <style>{`${lwCss(S)}\n${lwNotesCss(S)}\n${lwTrendCss(S)}\n${PAGE_CSS}`}</style>
       <div className="wrap">
         <header><h1>Slate Review</h1><p>{rangeLabel(week)} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
 
@@ -166,7 +167,9 @@ export default function LastWeekByCityView() {
         {!error && !report && <div className="empty">{loading ? "Building the report for this week. The first load of a week takes about 15 seconds." : "No report."}</div>}
         {report && shown.length === 0 && <div className="empty">No city had a match this week.</div>}
         {report && shown.map((c) => (
-          <CityCard key={c.key} c={c} money={moneyBy.get(c.key) ? moneyTableHtml(moneyBy.get(c.key)!) : ""} week={week}
+          <CityCard key={c.key} c={c} money={moneyBy.get(c.key) ? moneyTableHtml(moneyBy.get(c.key)!, "hover", true) : ""} week={week}
+            trend={trendStripHtml(moneyBy.get(c.key), report.weeks)}
+            offers={offerLines(moneyBy.get(c.key))} offersError={data?.report.offersError ?? null}
             note={notesBy.get(c.key) ?? null} notesAvailable={data?.notesAvailable ?? false} onSaved={(n) => setNote(c.key, n)} />
         ))}
 
@@ -176,13 +179,14 @@ export default function LastWeekByCityView() {
   );
 }
 
-function CityCard({ c, money, week, note, notesAvailable, onSaved }: {
-  c: LwCity; money: string; week: string; note: LwNote | null; notesAvailable: boolean; onSaved: (n: LwNote | null) => void;
+function CityCard({ c, money, trend, week, note, notesAvailable, onSaved, offers, offersError }: {
+  c: LwCity; money: string; trend: string; week: string; note: LwNote | null; notesAvailable: boolean; onSaved: (n: LwNote | null) => void;
+  offers: { place: string; line: string }[]; offersError: string | null;
 }) {
   return (
     <section className={`card ${c.colour}`} data-city={c.key}>
-      <div style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: cardTopHtml(c) }} />
-      <NotesRow city={c.key} week={week} note={note} available={notesAvailable} onSaved={onSaved} />
+      <div style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: cardTopHtml(c) + trend }} />
+      <NotesRow city={c.key} week={week} note={note} available={notesAvailable} onSaved={onSaved} offers={offers} offersError={offersError} />
       <div style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: cardRowsHtml(c) + money }} />
     </section>
   );
@@ -190,7 +194,8 @@ function CityCard({ c, money, week, note, notesAvailable, onSaved }: {
 
 /** Notes: the first row of the card, regular weight. Shows the note as text (lines as bullets); a click
  *  opens the box. Saves on blur; shows who saved it and when. */
-function NotesRow({ city, week, note, available, onSaved }: { city: string; week: string; note: LwNote | null; available: boolean; onSaved: (n: LwNote | null) => void }) {
+function NotesRow({ city, week, note, available, onSaved, offers, offersError }: { city: string; week: string; note: LwNote | null; available: boolean; onSaved: (n: LwNote | null) => void;
+  offers: { place: string; line: string }[]; offersError: string | null }) {
   const [text, setText] = useState(note?.body ?? "");
   const [state, setState] = useState<{ saving: boolean; err: string | null }>({ saving: false, err: null });
   const [editing, setEditing] = useState(false);
@@ -220,6 +225,9 @@ function NotesRow({ city, week, note, available, onSaved }: { city: string; week
     <div className="row note">
       <div className="k">Notes</div>
       <div className="v" style={{ flex: 1, minWidth: 0 }}>
+        {/* The field's offers that week (2026-12-17): drawn from the report, not part of the note, not editable. */}
+        {offers.length > 0 && <div dangerouslySetInnerHTML={{ __html: offerLinesHtml(offers) }} />}
+        {offersError && <div className="who err">Offers could not be read for this report, so none are listed and Free shows no offer names ({offersError}).</div>}
         {!editing && text.trim()
           ? <div className="shown" role="button" tabIndex={available ? 0 : -1} aria-label={`Edit notes for ${city}, week of ${week}`}
               onClick={open} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); open(); } }}

@@ -12,14 +12,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
-import { canAccess, useAuth } from "@/lib/useAuth";
+import { canAccess, useAuth, isOpsAdmin } from "@/lib/useAuth";
 import { defaultManagerPayWeek } from "@/lib/managerPayView";
 
 const POLL_MS = 60_000;
 
 export function useManagerPayAttnCount(): number {
   const { appUser } = useAuth();
-  const enabled = !!appUser?.is_admin || canAccess(appUser ?? null, "matchops");
+  const enabled = isOpsAdmin(appUser) || canAccess(appUser ?? null, "matchops");
   const [count, setCount] = useState(0);
 
   const refetch = useCallback(async (force = false) => {
