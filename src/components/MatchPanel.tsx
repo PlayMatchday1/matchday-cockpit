@@ -39,7 +39,9 @@ import { DRAWER_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
 import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
-  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch } from "@/lib/match193Fields";
+  NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch,
+  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help } from "@/lib/match193Fields";
+import type { TournamentCheck } from "@/lib/release193";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
   parseWall, buildWall, movePair, moveEnd, durationLabel, whenError, wallInputsReady,
@@ -95,7 +97,7 @@ const STAGED_KEYS = [
   "firstMatchFreeEnabled",
   /* 1.93, ABSENT ON PRODUCTION, the same way (match193Fields.ts): Not a tournament, the field number and
    * Featured. Seeded null when the API has none, equal to the absent original, and their controls not rendered. */
-  "notTournament", "fieldNumber", "featured", "isNewMatch",
+  "notTournament", "fieldNumber", "featured", "isNewMatch", "minPlayers4Team",
   "maxPlayerCount",
   "fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h",
   "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", "maxTeamSize2Team", "maxTeamSize4Team",
@@ -106,7 +108,7 @@ const STAGED_KEYS = [
 const LABELS: Record<string, string> = {
   name: "Match name", type: "Type", category: "Category", managerId: "Manager", secondManagerId: "Second manager", fieldId: "Field",
   registrationPrice: "Price", additionalSpotPrice: "Spot price", guestCount: "Guest count", isFreeMember: "Free to member", firstMatchFreeEnabled: "Free first match",
-  notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL, featured: FEATURED_LABEL, isNewMatch: NEW_MATCH_LABEL,
+  notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL, featured: FEATURED_LABEL, isNewMatch: NEW_MATCH_LABEL, minPlayers4Team: MIN_PLAYERS_4_LABEL,
   maxPlayerCount: "Max players", fakeSpotLeft36h: "Shown-left 36 H", fakeSpotLeft24h: "Shown-left 24 H",
   fakeSpotLeft12h: "Shown-left 12 H", fakeSpotLeft6h: "Shown-left 6 H", fakeSpotLeft3h: "Shown-left 3 H",
   autoCanceled: "Auto-cancel", autoCanceledMinutes: "Auto-cancel minutes", minPlayerCount: "Min players",
@@ -888,6 +890,11 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
   };
 
   const setField = (k: string, v: unknown) => setCur((c) => ({ ...c, [k]: v }));
+  /* MIN PLAYERS, 4 TEAMS (1.93): the backend's own words when it refuses the number on Save. Cleared by the
+   * next Save and by any change to the three numbers the rule reads. */
+  const [min4Err, setMin4Err] = useState<string | null>(null);
+  const setMin4 = (v: number | null) => { setMin4Err(null); setField(MIN_PLAYERS_4_KEY, v); };
+  useEffect(() => { setMin4Err(null); }, [cur.maxTeamSize2Team, cur.maxTeamSize4Team, matchId]);
 
   /* Not a tournament counts only while it is shown (4 teams staged or stored, or auto bump on), so a
    * switch the operator can no longer see is never sent. */
@@ -1086,6 +1093,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
     // CAPTURE THE MATCH DIFF FIRST. The roster batch below re-reads the match, and a re-read
     // reseeds `cur` from the server — which would silently discard the staged field edits before
     // they were ever sent. Taking the diff up front means what Save promised is what Save sends.
+    setMin4Err(null);
     const allChanges = pick(cur, changed);
     /* A SMALLER TEAM SIZE REORDERS THE SAVE (lib/sizeShrinkSave.ts says why and how): removals,
      * then real players off bibs above the new size, then the shape carrying the size, then the
@@ -1195,7 +1203,14 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
         method: "PUT", headers, body: JSON.stringify({ changes, source: "Match panel" }),
       });
       const j = await res.json();
-      if (!res.ok) { setToast(`Save failed: ${j.error || res.status}`); setSaving(false); return; }
+      if (!res.ok) {
+        /* A tournament-number refusal (400 TOURNAMENT_MIN_NOT_ABOVE_2_TEAM_MAX, TOURNAMENT_MAX_BELOW_MIN) is
+         * said in MatchDay's words, under the box as well as here. Every other failure reads as before. */
+        const tm = typeof j.matchdayCode === "string" && j.matchdayCode.startsWith("TOURNAMENT_") && typeof j.matchdayMessage === "string" ? j.matchdayMessage : null;
+        if (tm) setMin4Err(tm);
+        setToast(tm ? `Save failed: ${tm} Nothing in this save was applied to the match fields.` : `Save failed: ${j.error || res.status}`);
+        setSaving(false); return;
+      }
       // A 2xx is not proof it landed — re-read and classify per field.
       const sentKeys = Object.keys(changes);
       await load();
@@ -1593,7 +1608,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
           <Section title="SPOTS · SHOWN · AUTOMATION" dirty={secDirty([
             "maxPlayerCount", "maxTeamSize2Team", "maxTeamSize4Team",
             ...MARKS.map((h) => `fakeSpotLeft${h}h`),
-            "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", NOT_TOURNAMENT_KEY,
+            "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", NOT_TOURNAMENT_KEY, MIN_PLAYERS_4_KEY,
           ])}>
             {/* NOBODY DECIDES "36". They decide how many teams and how many a side; the capacity
                 falls out. So the two controls are TEAMS and SPOTS PER TEAM, and the total is derived
@@ -1780,6 +1795,40 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                 </select>
                 <span className="mp-help">{Number(cur.maxTeamSize4Team) ? <>4 × {Number(cur.maxTeamSize4Team) / 4} = <b>{Number(cur.maxTeamSize4Team)} spots</b></> : "not available as a 4-team match"}</span></label>
             </div>
+            {/* 1.93 MIN PLAYERS, 4 TEAMS (Ryan, 2026-12-24): how many players the match needs to become a
+                tournament. A whole-match total, or empty for "can't become one". Only where the API sends the
+                key (match193Fields.ts), so production shows nothing until the backend has it.
+                THE RULE IS THE BACKEND'S, NOT REPEATED HERE: it must be above Max spots, 2 teams and at most
+                Max spots, 4 teams. The stepper only keeps to the DTO's 1 to 200; a number the rule refuses
+                comes back on Save in MatchDay's words (min4Err). tournamentCheck's message is about the SAVED
+                numbers, so it shows only while none of the three is changed. */}
+            {hasMinPlayers4(orig) && (() => {
+              const raw = cur[MIN_PLAYERS_4_KEY];
+              const v = raw == null || raw === "" ? null : Number(raw);
+              const tc = orig?.tournamentCheck as TournamentCheck | null | undefined;
+              const numbersDirty = isDirty(MIN_PLAYERS_4_KEY) || isDirty("maxTeamSize2Team") || isDirty("maxTeamSize4Team");
+              // + from empty starts one above the 2-team max: the lowest number the backend takes.
+              const up = v == null ? Math.min(MIN_PLAYERS_4_MAX, (Number(cur.maxTeamSize2Team) || 0) + 1) : Math.min(MIN_PLAYERS_4_MAX, v + 1);
+              return (
+                <div className="mp-grid">
+                  <label className="mp-f" data-testid="mp-min4-field">
+                    <span className="mp-lb">MIN PLAYERS, 4 TEAMS <em>total</em></span>
+                    <span className={"mp-step full" + (isDirty(MIN_PLAYERS_4_KEY) ? " mp-chg" : "")}>
+                      <button type="button" data-testid="mp-min4-down" aria-label="Lower the tournament minimum"
+                        disabled={v == null || v <= 1} onClick={() => setMin4(Math.max(1, (v ?? 1) - 1))}>&minus;</button>
+                      <input data-testid="mp-min4" className="mp-step-in" inputMode="numeric" placeholder="empty"
+                        value={v == null ? "" : String(v)}
+                        onChange={(e) => { const d = e.target.value.replace(/\D/g, "").slice(0, 3); setMin4(d === "" ? null : Number(d)); }} />
+                      <button type="button" data-testid="mp-min4-up" aria-label="Raise the tournament minimum"
+                        disabled={v != null && v >= MIN_PLAYERS_4_MAX} onClick={() => setMin4(up)}>+</button>
+                    </span>
+                    <span className="mp-help" data-testid="mp-min4-help">{minPlayers4Help(v)}</span>
+                    {min4Err && <span className="mp-help mp-help-bad" data-testid="mp-min4-err">{min4Err}</span>}
+                    {!min4Err && !numbersDirty && tc?.message && <span className="mp-help mp-help-bad" data-testid="mp-min4-check">{tc.message}</span>}
+                  </label>
+                </div>
+              );
+            })()}
           </Section>
 
           {/* DESCRIPTION */}
@@ -2803,6 +2852,7 @@ function shownVal(k: string, v: unknown, managers: Manager[]): string {
   if (TOGGLE_KEYS.has(k) || k === FIRST_MATCH_FREE_KEY || k === NOT_TOURNAMENT_KEY || k === FEATURED_KEY || k === NEW_MATCH_KEY) return v ? "on" : "off";
   if (k === "maxTeamSize2Team") return `${Number(v) / 2} v ${Number(v) / 2} (${v})`;
   if (k === "maxTeamSize4Team") return `${Number(v) / 4} each (${v})`;
+  if (k === MIN_PLAYERS_4_KEY) return v == null || v === "" ? "empty (no tournament)" : String(v);
   if (k === "type") return EXPOSED_TYPES[String(v)] ?? String(v);
   const s = String(v ?? "");
   return s.length > 44 ? s.slice(0, 44) + "…" : s || "empty";
@@ -2960,6 +3010,7 @@ const CSS = `
 .mp .mp-bad{border-color:#f0a9a4;background:#fff7f6;color:var(--red)}
 .mp-ro{display:block;padding:9px 11px;border:1px dashed var(--line2);border-radius:9px;background:#f4f9f6;color:var(--ink2);font-size:12.5px}
 .mp-help{display:block;margin-top:3px;font-size:11.5px;color:var(--ink3)}
+.mp-help.mp-help-bad{color:var(--red);font-weight:600}
 .mp-derived{font-size:12.5px;color:var(--ink2);margin-top:6px}
 .mp-derived b{font-weight:800;color:var(--ink)}
 .mp-step{display:inline-flex;align-items:center;border:1px solid var(--line2);border-radius:9px;overflow:hidden;background:#fbfdfc}

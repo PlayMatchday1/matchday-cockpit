@@ -10436,3 +10436,23 @@ Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT
   guarded the same way as `featured` (`src/lib/match193Fields.ts`).
 - **LANDED on staging 2026-12-20**, each read back: field 259 Crockett High School `isNew` false → true → false
   (Fields panel); match 14072 `isNewMatch` false → true (full editor) → false (match panel), `featured` stayed true.
+
+## Min players, 4 teams (minPlayers4Team) (staging, 2026-12-24)
+
+- **Shape.** `minPlayers4Team`: a whole-match TOTAL (28), integer 1 to 200 or null; null means the match can't become
+  a tournament. On CreateEventOrMatchDto, UpdateMatchDto and every match response DTO. Evidence: staging's
+  `/api-docs-json`, read 2026-12-24; `~/Code/backend-193/apps/api/src/core/matches/dto/create-match.dto.ts:287-301`.
+- **The rule is the backend's** (`backend-193 .../tournament/tournament-rules.ts:41`): refused with 400
+  `TOURNAMENT_MIN_NOT_ABOVE_2_TEAM_MAX` ("Min players, 4 teams must be more than max players, 2 teams.") when it is not
+  above `maxTeamSize2Team`, and 400 `TOURNAMENT_MAX_BELOW_MIN` ("Max players, 4 teams must be at least min players,
+  4 teams.") when `maxTeamSize4Team` is below it. So `maxTeamSize4Team` is compared with it as a TOTAL.
+- **`tournamentCheck`** on the read is now about this number: `{ spots: min4 - max2, twoTeamMax, splits, message }`,
+  null when `minPlayers4Team` is not set; `message` is "No tournament: " plus one of the two sentences above
+  (`tournament-rules.ts:91`). `tournamentSpots` is still accepted and saved but no longer read (`create-match.dto.ts:303`).
+- **The Clubhouse** (`src/lib/match193Fields.ts`, Match panel): sends the key only when the API returned it, an empty
+  box sends null, and it does not repeat the rule: a refusal shows MatchDay's message under the box. A copy keeps the
+  value (`copied193`, `copyMatch.ts buildCopyBody`).
+- **UNKNOWN, not exercised:** a real save of the number on staging, a real refusal's body (the route reads `message`
+  and `errorCode` from the first 200 characters), whether PUT checks the number against the match's STORED max spots
+  when only one of the three is sent, and a copy through the create route. The full match editor's tournament line
+  (`release193.ts tournamentLine`) still describes the older tournamentSpots model.

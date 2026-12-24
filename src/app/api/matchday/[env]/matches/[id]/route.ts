@@ -15,6 +15,7 @@ import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuard
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
 import { trimNameIn } from "@/lib/matchName";
+import { matchdayMessage } from "@/lib/matchdayMessage";
 import { realOccupancyFromRoster, rosterRowCounts, type RosterRow } from "@/lib/gamedayModel";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 // The refusal wording lives with the rule (matchEditAccess.ts) so the panel and this route cannot
@@ -424,7 +425,12 @@ function errToResponse(e: unknown): Response {
   if (e instanceof DeniedFieldError) return Response.json({ error: e.message }, { status: 400 });
   if (e instanceof StageHostGuardError) return Response.json({ error: `Host guard blocked the write: ${e.message}` }, { status: 500 });
   if (e instanceof AmbiguousWriteError) return Response.json({ error: `AMBIGUOUS: ${e.message}`, ambiguous: true }, { status: 502 });
-  if (e instanceof WriteFailedError) return Response.json({ error: e.message }, { status: e.status >= 400 && e.status < 600 ? e.status : 400 });
+  /* MatchDay's own words and code ride along (matchdayMessage.ts), so the panel can put a refused
+   * number's reason under its box (1.93 TOURNAMENT_MIN_NOT_ABOVE_2_TEAM_MAX, TOURNAMENT_MAX_BELOW_MIN). */
+  if (e instanceof WriteFailedError) return Response.json({
+    error: e.message, matchdayMessage: matchdayMessage(e.bodySnippet),
+    matchdayCode: /"errorCode"\s*:\s*"([A-Z0-9_]+)"/.exec(e.bodySnippet ?? "")?.[1] ?? null,
+  }, { status: e.status >= 400 && e.status < 600 ? e.status : 400 });
   if (e instanceof StageConfigError) return Response.json({ error: e.message }, { status: 500 });
   return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
 }

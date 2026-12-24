@@ -33,6 +33,7 @@
  */
 
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "./matchEditModel";
+import { MIN_PLAYERS_4_KEY } from "./match193Fields";
 import { defaultLadder } from "./fakeLadder";
 
 /** The 9 the API itself demands — measured on staging by omitting them. */
@@ -173,12 +174,15 @@ export function buildCopyBody(src: SourceMatch, target?: CopyTarget): Record<str
    * it is not an editable key (matchEditModel.ts); the create route takes it on its own rule,
    * firstMatchFreeOnCreate, with the caller naming the source in `copiedFrom`. */
   if (hasFirstMatchFree(src)) out[FIRST_MATCH_FREE_KEY] = src[FIRST_MATCH_FREE_KEY];
+  /* MIN PLAYERS, 4 TEAMS IS KEPT (Ryan, 2026-12-24), only when the source carries a number: a source without
+   * the key (today's production API) or with it empty sends nothing, and empty is the backend's default. */
+  if (typeof src[MIN_PLAYERS_4_KEY] === "number") out[MIN_PLAYERS_4_KEY] = src[MIN_PLAYERS_4_KEY];
   return out;
 }
 
 /** Fields present on the source that the create route will NOT take — reported, not silently cut. */
 export function droppedByCopy(src: SourceMatch): string[] {
-  const allowed = new Set<string>([...COPY_FIELDS, FIRST_MATCH_FREE_KEY]);
+  const allowed = new Set<string>([...COPY_FIELDS, FIRST_MATCH_FREE_KEY, MIN_PLAYERS_4_KEY]);
   return Object.keys(src).filter((k) => !allowed.has(k)).sort();
 }
 
