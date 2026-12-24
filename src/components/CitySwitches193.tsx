@@ -1,25 +1,28 @@
 "use client";
 
-/* THE 1.93 CITY SWITCH (waitlists and the new charging rules), one per city. Admin only.
+/* THE 1.93 PAGE (Admin > 1.93 switches). Admin only.
  *
- * Every city stays OFF until launch day. The switch moves only when the server confirms it moved
- * (LANDED), and each flip asks first, naming the city and what changes. On an API without the
- * switch (production before 1.93) every row is shown and every control is disabled, with the reason.
+ * 1.93 IS ON IN EVERY CITY AT ONCE: one master switch on the backend (APP_WAITLISTS_193). This page SHOWS
+ * whether it is on, read from the backend, and cannot change it. There is no per-city 1.93 switch any more
+ * (Ryan, 2026-12-24): the backend stopped reading it on 2026-12-19.
  *
- * KEEP TODAY'S PAYMENTS (NO HOLDS), the second switch on each row (Ryan, 2026-12-19): on means the
- * city's useHolds is false, so its 1.93 matches charge at the join and give credit if cancelled short,
- * as today. It changes new matches only. After it lands, the page asks whether to apply it to the
- * city's existing empty matches now; yes runs the backend's stamp as a dry run first, shows what it
- * would do, and only a second press runs it for real.
+ * KEEP TODAY'S PAYMENTS (NO HOLDS), one switch per city (Ryan, 2026-12-19): on means the city's useHolds is
+ * false, so its 1.93 matches charge at the join and give credit if cancelled short, as today. It changes new
+ * matches only. The switch moves only when the server confirms it moved (LANDED), and each flip asks first.
+ *
+ * APPLY TO EXISTING MATCHES (the backend's stamp), per city: a dry run first, showing exactly what would
+ * change, and only a second press runs it for real. Offered after a landed payments change and from each
+ * row's own button. On an API without 1.93 (production before it ships) both controls are disabled, with the
+ * reason.
  * Route: /api/admin/release-193/[env]/cities. */
 
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 
-type CityRow = { id: number; name: string; abbr: string | null; isActive: boolean; present: boolean; on: boolean; ownStripe: boolean; holdsPresent: boolean; keepPayments: boolean };
+type CityRow = { id: number; name: string; abbr: string | null; isActive: boolean; ownStripe: boolean; holdsPresent: boolean; keepPayments: boolean };
 type StampMatch = { id: number; name: string; startDateUtc: string };
-type Stamp = { dryRun: boolean; stamped: StampMatch[]; keptOnTodaysRules: StampMatch[]; fakeBookingsRemoved: number; useHolds: boolean; modeChanged?: StampMatch[] };
+type Stamp = { dryRun: boolean; stamped: StampMatch[]; keptOnTodaysRules: StampMatch[]; skippedWouldCancel?: StampMatch[]; fakeBookingsRemoved: number; useHolds: boolean; modeChanged?: StampMatch[] };
 /* The apply-to-existing step for one city: asked, dry run shown, or running. */
 type Apply = { city: CityRow; phase: "ask" | "dry" | "busy"; stamp?: Stamp };
 
@@ -37,10 +40,11 @@ async function bearer(): Promise<Record<string, string>> {
 
 export default function CitySwitches193() {
   const [rows, setRows] = useState<CityRow[] | null>(null);
-  const [hasSwitch, setHasSwitch] = useState(false);
+  const [has193, setHas193] = useState(false);
+  /* The master switch as the backend reports it: true, false, or null when it could not be told (with why). */
+  const [master, setMaster] = useState<{ on: boolean | null; note: string | null } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
-  const [ask, setAsk] = useState<CityRow | null>(null);
   const [askPay, setAskPay] = useState<CityRow | null>(null);
   const [apply, setApply] = useState<Apply | null>(null);
   const [result, setResult] = useState<string | null>(null);
@@ -49,25 +53,12 @@ export default function CitySwitches193() {
   const load = useCallback(async () => {
     setErr(null);
     const r = await fetch(url, { headers: await bearer(), cache: "no-store" });
-    const j = (await r.json().catch(() => ({}))) as { cities?: CityRow[]; backendHasSwitch?: boolean; error?: string };
+    const j = (await r.json().catch(() => ({}))) as { cities?: CityRow[]; backendHas193?: boolean; master?: boolean | null; masterNote?: string | null; error?: string };
     if (!r.ok) { setErr(j.error ?? `HTTP ${r.status}`); return; }
-    setRows(j.cities ?? []); setHasSwitch(!!j.backendHasSwitch);
+    setRows(j.cities ?? []); setHas193(!!j.backendHas193);
+    setMaster({ on: typeof j.master === "boolean" ? j.master : null, note: j.masterNote ?? null });
   }, [url]);
   useEffect(() => { void load(); }, [load]);
-
-  async function flip(c: CityRow) {
-    setAsk(null); setBusy(c.id); setErr(null); setResult(null);
-    try {
-      const r = await fetch(url, {
-        method: "POST", headers: { "Content-Type": "application/json", ...(await bearer()) },
-        body: JSON.stringify({ cityId: c.id, on: !c.on, saveId: crypto.randomUUID() }),
-      });
-      const j = (await r.json().catch(() => ({}))) as { status?: string; error?: string; ambiguous?: boolean };
-      if (!r.ok) setErr(j.ambiguous ? `UNKNOWN: ${j.error} Do not press it again; reload and check.` : `FAILED: ${j.error ?? `HTTP ${r.status}`}`);
-      else setResult(`${c.name}: ${j.status}${j.status === "LANDED" ? ` (now ${!c.on ? "on" : "off"})` : j.status === "NOT APPLIED" ? ", the API answered but the city did not change" : ", reload and check"}`);
-      await load();
-    } finally { setBusy(null); }
-  }
 
   async function post(body: Record<string, unknown>) {
     const r = await fetch(url, {
@@ -85,11 +76,12 @@ export default function CitySwitches193() {
       const { r, j } = await post({ cityId: c.id, setting: "keepPayments", on });
       if (!r.ok) { setErr(j.ambiguous ? `UNKNOWN: ${j.error} Do not press it again; reload and check.` : `FAILED: ${j.error ?? `HTTP ${r.status}`}`); return; }
       setResult(`${c.name}, keep today's payments: ${j.status}${j.status === "LANDED" ? ` (now ${on ? "on: charged at the join, no holds" : "off: card holds"})` : j.status === "NOT APPLIED" ? ", the API answered but the city did not change" : ", reload and check"}`);
-      // Only a landed flip is offered on existing matches, and only where the backend can move them.
+      // Only a landed flip is offered on existing matches. A city with its own Stripe account has no 1.93
+      // matches to move (the backend refuses its stamp), so it is not asked.
       const city = j.city ?? null;
       if (j.status === "LANDED" && city) {
-        if (city.on && !city.ownStripe) setApply({ city, phase: "ask" });
-        else setResult((m) => `${m ?? ""} New matches take it. Existing matches can only be moved while the city's 1.93 switch is on.`);
+        if (!city.ownStripe) setApply({ city, phase: "ask" });
+        else setResult((m) => `${m ?? ""} New matches take it.`);
       }
     } finally { setBusy(null); await load(); }
   }
@@ -114,40 +106,37 @@ export default function CitySwitches193() {
 
   const active = (rows ?? []).filter((c) => c.isActive);
   const hidden = (rows ?? []).filter((c) => !c.isActive);
-  const onCount = (rows ?? []).filter((c) => c.on).length;
+  const keepCount = (rows ?? []).filter((c) => c.keepPayments).length;
 
   const Row = ({ c }: { c: CityRow }) => {
-    const reason = !c.present ? "Not on this API yet" : c.ownStripe ? "Own Stripe account: cards can't be held" : null;
+    const reason = !c.holdsPresent ? "Not on this API yet" : c.ownStripe ? "Own Stripe account: not on 1.93, cards can't be held" : null;
     return (
-      <div className="flex items-center justify-between gap-4 border-b border-cream-line py-2.5 last:border-b-0" data-testid="city193-row" data-city={c.id} data-on={c.on ? "1" : "0"}>
+      <div className="flex items-center justify-between gap-4 border-b border-cream-line py-2.5 last:border-b-0" data-testid="city193-row" data-city={c.id} data-keep={c.keepPayments ? "1" : "0"}>
         <div>
           <div className="text-sm font-semibold text-deep-green">{c.name}{c.abbr ? <span className="ml-1.5 text-xs font-medium text-deep-green/50">{c.abbr}</span> : null}</div>
           {reason ? <div className="text-xs text-deep-green/55">{reason}</div> : null}
         </div>
         <div className="flex shrink-0 items-center gap-5">
-        {c.holdsPresent ? (
-          <label className="flex items-center gap-2 text-xs font-medium text-deep-green/70">
-            Keep today&apos;s payments (no holds)
-            <button type="button" role="switch" aria-checked={c.keepPayments} aria-label={`Keep today's payments for ${c.name}`}
-              data-testid={`city193-pay-${c.id}`} disabled={busy === c.id}
-              title={c.keepPayments ? "On: players pay when they join and get credit if the match is cancelled, as today" : "Off: 1.93 card holds"}
-              onClick={() => setAskPay(c)}
-              className={`relative h-6 w-11 shrink-0 rounded-full ring-1 ring-inset transition disabled:cursor-not-allowed disabled:opacity-40 ${c.keepPayments ? "bg-mint ring-mint-hover" : "bg-cream-soft ring-cream-line"}`}>
-              <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${c.keepPayments ? "left-[22px]" : "left-0.5"}`} />
-            </button>
-          </label>
-        ) : null}
-        <label className="flex items-center gap-2 text-xs font-medium text-deep-green/70">
-        1.93
-        <button type="button" role="switch" aria-checked={c.on} aria-label={`1.93 rules for ${c.name}`}
-          data-testid={`city193-switch-${c.id}`}
-          disabled={!!reason || busy === c.id || (c.ownStripe && !c.on)}
-          title={reason ?? (c.on ? "On: new matches here use the 1.93 rules" : "Off: today's rules")}
-          onClick={() => setAsk(c)}
-          className={`relative h-6 w-11 shrink-0 rounded-full ring-1 ring-inset transition disabled:cursor-not-allowed disabled:opacity-40 ${c.on ? "bg-mint ring-mint-hover" : "bg-cream-soft ring-cream-line"}`}>
-          <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${c.on ? "left-[22px]" : "left-0.5"}`} />
-        </button>
-        </label>
+          {c.holdsPresent ? (
+            <label className="flex items-center gap-2 text-xs font-medium text-deep-green/70">
+              Keep today&apos;s payments (no holds)
+              <button type="button" role="switch" aria-checked={c.keepPayments} aria-label={`Keep today's payments for ${c.name}`}
+                data-testid={`city193-pay-${c.id}`} disabled={busy === c.id}
+                title={c.keepPayments ? "On: players pay when they join and get credit if the match is cancelled, as today" : "Off: 1.93 card holds"}
+                onClick={() => setAskPay(c)}
+                className={`relative h-6 w-11 shrink-0 rounded-full ring-1 ring-inset transition disabled:cursor-not-allowed disabled:opacity-40 ${c.keepPayments ? "bg-mint ring-mint-hover" : "bg-cream-soft ring-cream-line"}`}>
+                <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${c.keepPayments ? "left-[22px]" : "left-0.5"}`} />
+              </button>
+            </label>
+          ) : null}
+          {/* THE STAMP, from the row: it opens on the question, then a dry run. Disabled where the backend would
+              refuse it (no 1.93 on this API, or the city's own Stripe account), with the reason. */}
+          <button type="button" data-testid={`city193-stamp-${c.id}`}
+            disabled={!!reason || busy === c.id} title={reason ?? "Dry run first: see what would change before anything does"}
+            onClick={() => { setErr(null); setResult(null); setApply({ city: c, phase: "ask" }); }}
+            className="rounded-lg px-2.5 py-1 text-xs font-semibold text-deep-green ring-1 ring-cream-line disabled:cursor-not-allowed disabled:opacity-40">
+            Apply to existing matches
+          </button>
         </div>
       </div>
     );
@@ -155,21 +144,33 @@ export default function CitySwitches193() {
 
   return (
     <section className="rounded-2xl bg-white p-5 ring-1 ring-cream-line" data-testid="city193">
-      <h2 className="text-sm font-semibold text-deep-green">Waitlists and new charging (app 1.93), per city</h2>
-      <p className="mt-1 max-w-3xl text-xs leading-relaxed text-deep-green/65">
-        On: every match created in the city from then on uses the 1.93 rules (a card hold at join, charged when the match makes its minimum,
-        the waitlist with auto-confirm, tournament spots). Off: today&apos;s rules. Existing matches do not move when a city is turned on, and
-        matches already on 1.93 finish on 1.93 when it is turned off.
-        Every city stays off until launch day.
+      <h2 className="text-sm font-semibold text-deep-green">Waitlists and new charging (app 1.93)</h2>
+      {/* THE MASTER SWITCH, INFORMATION ONLY: what the backend reports, never a control. */}
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-deep-green" data-testid="city193-master" data-master={master?.on === true ? "on" : master?.on === false ? "off" : "unknown"}>
+        <span className="font-semibold">1.93 master switch:</span>
+        {master === null ? <span className="text-deep-green/55">reading…</span>
+          : master.on === true ? <span className="rounded-full bg-mint/30 px-2 py-0.5 text-xs font-bold">ON in every city</span>
+          : master.on === false ? <span className="rounded-full bg-cream-soft px-2 py-0.5 text-xs font-bold ring-1 ring-cream-line">OFF in every city</span>
+          : <span className="rounded-full bg-cream-soft px-2 py-0.5 text-xs font-bold ring-1 ring-cream-line">UNKNOWN</span>}
+        {master && master.on === null && master.note ? <span className="text-xs text-deep-green/60">{master.note}</span> : null}
+      </div>
+      <p className="mt-2 max-w-3xl text-xs leading-relaxed text-deep-green/65">
+        1.93 is on in every city at once or in none. It is one switch on the MatchDay backend (APP_WAITLISTS_193), shown here as the
+        backend reports it; this page cannot change it. On: every new match in a city on the default Stripe account uses the 1.93
+        rules (the waitlist with auto-confirm, tournaments, and a card hold at join that is charged when the match makes its
+        minimum). Off: new matches use today&apos;s rules and existing matches cannot be moved. Matches already on 1.93 finish on 1.93.
       </p>
       <p className="mt-1 max-w-3xl text-xs leading-relaxed text-deep-green/65">
-        Keep today&apos;s payments (no holds): the city gets the 1.93 features, but players pay when they join and get MatchDay credit
-        if the match is cancelled for too few players, as today. It applies to new matches; after a change you can apply it to the
-        city&apos;s existing matches that have no real players yet.
+        Keep today&apos;s payments (no holds), per city: the city gets the 1.93 features, but players pay when they join and get
+        MatchDay credit if the match is cancelled for too few players, as today. It applies to new matches.
       </p>
-      {!hasSwitch && rows ? (
+      <p className="mt-1 max-w-3xl text-xs leading-relaxed text-deep-green/65">
+        Apply to existing matches, per city: moves the city&apos;s future matches that have no real players yet onto the 1.93 rules
+        and the city&apos;s payment mode. You always see a dry run first; nothing changes until you confirm it.
+      </p>
+      {!has193 && rows ? (
         <div className="mt-3 rounded-xl bg-cream-soft px-3 py-2 text-xs text-deep-green/75 ring-1 ring-cream-line" data-testid="city193-absent">
-          The MatchDay API this Clubhouse talks to has no 1.93 city switch yet. It arrives with the 1.93 backend; until then every switch is disabled.
+          The MatchDay API this Clubhouse talks to has no 1.93 city settings yet. They arrive with the 1.93 backend; until then every control here is disabled.
         </div>
       ) : null}
       {err ? <div className="mt-3 rounded-xl bg-coral/10 px-3 py-2 text-xs font-semibold text-coral-hover" data-testid="city193-error">{err}</div> : null}
@@ -177,7 +178,7 @@ export default function CitySwitches193() {
       {rows === null && !err ? <div className="mt-4 text-xs text-deep-green/55">Loading cities…</div> : null}
       {rows ? (
         <>
-          <div className="mt-3 text-xs text-deep-green/60" data-testid="city193-count">{onCount} of {rows.length} on</div>
+          <div className="mt-3 text-xs text-deep-green/60" data-testid="city193-count">{keepCount} of {rows.length} cities keep today&apos;s payments</div>
           <div className="mt-2">{active.map((c) => <Row key={c.id} c={c} />)}</div>
           {hidden.length ? (
             <details className="mt-3">
@@ -214,7 +215,7 @@ export default function CitySwitches193() {
               <>
                 <h3 className="text-base font-bold text-deep-green">Apply it to {apply.city.name}&apos;s existing empty matches now?</h3>
                 <p className="mt-2 text-sm leading-relaxed text-deep-green/80">
-                  This moves the city&apos;s future matches that have no real players yet onto the city&apos;s rules. First you&apos;ll see a dry run
+                  This moves the city&apos;s future matches that have no real players yet onto the 1.93 rules and the city&apos;s payment mode. First you&apos;ll see a dry run
                   of exactly what would change; nothing changes until you confirm it.
                 </p>
                 <div className="mt-4 flex justify-end gap-2">
@@ -244,6 +245,7 @@ export default function CitySwitches193() {
                   <List title="Already on 1.93, payment mode changed" rows={mode} id="mode" />
                   {moved.length ? <p className="mt-3 text-sm text-deep-green/80" data-testid="city193-dry-fakes">Fake player bookings removed from the moved matches: {s?.fakeBookingsRemoved ?? 0}</p> : null}
                   <List title="Kept as they are (a real player is on them)" rows={kept} id="kept" />
+                  <List title="Kept as they are (past their minimum deadline; moving them would cancel them)" rows={s?.skippedWouldCancel ?? []} id="skipped" />
                   {nothing ? <p className="mt-3 text-sm text-deep-green/80" data-testid="city193-dry-none">No existing match would change.</p> : null}
                   <div className="mt-4 flex justify-end gap-2">
                     <button type="button" className="rounded-lg px-3 py-1.5 text-sm font-semibold text-deep-green ring-1 ring-cream-line" onClick={() => setApply(null)} data-testid="city193-apply-cancel">{nothing ? "Close" : "Cancel"}</button>
@@ -259,22 +261,6 @@ export default function CitySwitches193() {
         </div>
       ) : null}
 
-      {ask ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-deep-green/40 p-4" data-testid="city193-confirm">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
-            <h3 className="text-base font-bold text-deep-green">Turn 1.93 {ask.on ? "off" : "on"} for {ask.name}?</h3>
-            <p className="mt-2 text-sm leading-relaxed text-deep-green/80">
-              {ask.on
-                ? `New matches in ${ask.name} will be created on today's rules. Matches already on 1.93 keep their holds and finish on 1.93.`
-                : `Every new match in ${ask.name} will hold the player's card at join and charge it when the match makes its minimum, with the waitlist and tournament spots. Matches that already exist stay on today's rules; moving them is a separate step this page does not take.`}
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="rounded-lg px-3 py-1.5 text-sm font-semibold text-deep-green ring-1 ring-cream-line" onClick={() => setAsk(null)} data-testid="city193-confirm-no">Keep it {ask.on ? "on" : "off"}</button>
-              <button type="button" className="rounded-lg bg-deep-green px-3 py-1.5 text-sm font-bold text-white" onClick={() => void flip(ask)} data-testid="city193-confirm-yes">Turn it {ask.on ? "off" : "on"}</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </section>
   );
 }

@@ -865,6 +865,10 @@ export default function VeoMasterSchedule() {
             const ffmNote = j.firstMatchFreeNotApplied === true
               ? "the match was created, but its free first match setting did not carry — check it in the match panel"
               : null;
+            /* AND THE 1.93 VALUES THE COPY CARRIED (Not a tournament, field number, Min players, 4 teams, match notes). */
+            const naNote = Array.isArray(j.notApplied193) && j.notApplied193.length
+              ? `the match was created, but these did not carry: ${(j.notApplied193 as { label: string }[]).map((r) => r.label).join(", ")}; set them in the match panel`
+              : null;
             /* THE VEO FLAG IS CLUBHOUSE-SIDE — a second write, and its failure is now REPORTED.
              * It was best-effort with .catch(() => {}), so a confined operator copying a camera
              * match got the match, silently lost the flag, and read LANDED. /api/veo/intent is
@@ -903,10 +907,11 @@ export default function VeoMasterSchedule() {
                   if (!vr.ok) veoNote = "the match was created, but the Veo camera flag did not carry — set it on the new match";
                 } catch { veoNote = "the match was created, but the Veo camera flag did not carry — set it on the new match"; }
               }
-              const note = [veoNote, ffmNote].filter(Boolean).join("; ");
+              const note = [veoNote, ffmNote, naNote].filter(Boolean).join("; ");
               out.push({ iso, hhmm, outcome: "LANDED", id: Number(j.id), ...(note ? { error: note } : {}) });
             } else {
-              out.push({ iso, hhmm, outcome: "LANDED", id: Number(j.id), ...(ffmNote ? { error: ffmNote } : {}) });
+              const note = [ffmNote, naNote].filter(Boolean).join("; ");
+              out.push({ iso, hhmm, outcome: "LANDED", id: Number(j.id), ...(note ? { error: note } : {}) });
             }
           } else if (j.outcome === "UNKNOWN") {
             out.push({ iso, hhmm, outcome: "UNKNOWN", error: j.error ?? "the route could not read back what it wrote" });

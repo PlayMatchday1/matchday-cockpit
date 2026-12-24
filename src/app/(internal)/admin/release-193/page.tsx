@@ -8,7 +8,7 @@ export default function Release193Page() {
     <AdminGuard>
       <PageHeader
         title="App 1.93 switches"
-        subtitle="Waitlists and the new charging rules, turned on one city at a time."
+        subtitle="Whether 1.93 is on, which cities keep today's payments, and moving existing matches onto 1.93."
       />
       <AdminSubNav active="release-193" />
       <CitySwitches193 />

@@ -21,7 +21,18 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL, NEW_MATCH_KEY, NEW_MATCH_LABEL,
-  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help } from "@/lib/match193Fields";
+  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help,
+  OWN_NOTES_KEY, copiedOwnNotes, notLanded193Text } from "@/lib/match193Fields";
+/* A CREATE THAT LANDED WITH A 1.93 VALUE NOT AS SENT (the create route's notApplied193). The editor moves to
+ * the new match straight after a create, so the sentence is handed over in sessionStorage and shown there. */
+const naKey = (matchId: unknown) => `me-193-not-applied-${String(matchId)}`;
+function stashNotApplied(matchId: unknown, rows: unknown) {
+  const text = notLanded193Text(Array.isArray(rows) ? (rows as { label: string }[]) : null);
+  try { if (text) sessionStorage.setItem(naKey(matchId), text); } catch { /* no storage: the editor still opens */ }
+}
+function takeNotApplied(matchId: unknown): string {
+  try { const t = sessionStorage.getItem(naKey(matchId)) ?? ""; if (t) sessionStorage.removeItem(naKey(matchId)); return t; } catch { return ""; }
+}
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, MONEY_KEYS as MONEY, TOGGLE_KEYS as TOGGLE, NULLABLE_NUM, fieldChanged, diffKeys, hasFirstMatchFree, pick } from "@/lib/matchEditModel";
 /* THE SAME MODEL MATCH PANEL USES. Two surfaces can open the same match and both write managerId;
  * giving each its own picker rule and its own confirmation wording is the two-paths-one-question
@@ -134,7 +145,7 @@ function HoldsSection({ meta, open, onToggle }: { meta: Record<string, unknown>;
           </div>
         ) : meta.holdRules === false ? (
           <div className="ladderNote" data-testid="holds-old-rules">
-            This match is on today&apos;s rules: players pay when they join, so there are no holds or waitlist places. Its city&apos;s 1.93 switch is off, or the match was booked before it went on.
+            This match is on today&apos;s rules: players pay when they join, so there are no holds or waitlist places. It was created while 1.93 was switched off, or it already existed when 1.93 went on and was not moved onto the 1.93 rules.
           </div>
         ) : rows.length === 0 ? (
           <div className="ladderNote" data-testid="holds-none">This match is on the 1.93 rules{meta.holdState ? ` (${String(meta.holdState) === "ON" ? "made" : String(meta.holdState).toLowerCase()})` : ""}. Nobody has held a spot or a waitlist place yet.</div>
@@ -499,6 +510,10 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
           `Match ${id} WAS created. Copying the remaining settings from ${sourceId} failed — the match ` +
           `exists with defaults and this editor is open on it.` });
       }
+    }
+    if (mode === "edit") {
+      const na = takeNotApplied(id);
+      if (na) setMsg((m) => (m ? { kind: "warn", text: m.text + na } : { kind: "warn", text: `Match ${id} was created.${na}` }));
     }
     if (mode === "create") {
       // THE COPY ARRIVES WITHOUT A DATE, ON PURPOSE. Everything else is the source's — except the
@@ -917,6 +932,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
         setMsg({ kind: "warn", text: `The match was created, but the Clubhouse copy was not (${json.mirrorReason ?? "unknown"}). ` +
           `It will not appear on Master Schedule until the nightly sync — run the matches sync on /data.` });
       }
+      stashNotApplied(json.id, json.notApplied193);
       await applyCreatedCover(Number(json.id));
       router.push(`/match-ops/matches/${json.id}`);
     } else {
@@ -959,9 +975,14 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       // Absent stays absent; the route sends only what it is given.
       if (v !== undefined) copied[k] = v;
     }
-    // 1.93: a copy keeps the source's Not a tournament and field number, where the API has them. Never
-    // Featured (copied193): staff pick each featured match.
-    for (const k of copied193(state)) copied[k] = state![k];
+    /* 1.93: THE COPY SENDS EVERY 1.93 VALUE AS THE FORM SHOWS IT, where the API has it (Ryan, 2026-12-24):
+     * Not a tournament, the field number, Min players, 4 teams, and Featured and New match too. The two
+     * switches are on screen in the copy form, so what they show is what the new match gets; before this
+     * they were shown and never sent. The route reads all of them back. */
+    for (const k of present193(state)) copied[k] = state![k];
+    /* THE SOURCE'S OWN MATCH NOTES travel with the copy (meta is the source read). */
+    const notes = copiedOwnNotes(meta);
+    if (notes) copied[OWN_NOTES_KEY] = notes;
     const body = {
       match: {
         ...copied,
@@ -1007,6 +1028,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     }
     if (json.outcome === "LANDED" && json.id) {
       // STEP TWO. The remaining fields ride the PUT that already works.
+      stashNotApplied(json.id, json.notApplied193);
       await applyCreatedCover(Number(json.id));
       router.push(`/match-ops/matches/${json.id}?copyFrom=${sourceId ?? ""}`);
     } else {

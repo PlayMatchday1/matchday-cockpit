@@ -40,7 +40,7 @@ import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch,
-  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help } from "@/lib/match193Fields";
+  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber } from "@/lib/match193Fields";
 import type { TournamentCheck } from "@/lib/release193";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
@@ -1233,7 +1233,10 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
       }
       let landed = 0, notApplied: string[] = [];
       if (after) for (const k of sentKeys) {
-        if (JSON.stringify(after[k] ?? null) === JSON.stringify((changes as Record<string, unknown>)[k] ?? null)) landed++;
+        /* THE FIELD NUMBER IS STORED TRIMMED, AND EMPTY IS STORED AS NOTHING (the route sends null for a cleared
+         * box): "" against null, or "11 " against "11", is the write landing, not NOT APPLIED. */
+        const sent = (changes as Record<string, unknown>)[k];
+        if (k === FIELD_NUMBER_KEY ? sameFieldNumber(sent, after[k]) : JSON.stringify(after[k] ?? null) === JSON.stringify(sent ?? null)) landed++;
         else notApplied.push(k);
       }
       /* THE MIRROR IS PART OF THE OUTCOME NOW. The MatchDay write landing and the Clubhouse row

@@ -140,6 +140,79 @@ export function check193Writes(body: Record<string, unknown>, apiMatch: Data): {
   return null;
 }
 
+/* MATCH NOTES (ownNotes; backend-193 create-match.dto.ts :195, common/notes/short-notes.ts): the match's own
+ * short notes, at most 10 of at most 140 characters, blank ones dropped by the backend. The app shows the
+ * field's notes first, then these. The Clubhouse has no control for them yet; a COPY carries the source's
+ * (Ryan, 2026-12-24), on a create only, and only when the source has at least one. */
+export const OWN_NOTES_KEY = "ownNotes" as const;
+export const OWN_NOTES_LABEL = "Match notes";
+export const NOTES_MAX = 10;
+export const NOTE_MAX_LENGTH = 140;
+
+/** The API has match notes for this match: a list (empty when there are none). */
+export function hasOwnNotes(m: Data): boolean {
+  return !!m && Array.isArray(m[OWN_NOTES_KEY]);
+}
+
+/** Notes as the backend stores them: each trimmed, blank ones dropped. Refused over its limits. */
+export function cleanNotes(v: unknown, label: string = OWN_NOTES_LABEL): { ok: true; value: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(v) || v.some((n) => typeof n !== "string")) return { ok: false, error: `${label} must be a list of short notes` };
+  const out = (v as string[]).map((n) => n.trim()).filter((n) => n !== "");
+  if (out.length > NOTES_MAX) return { ok: false, error: `${label}: ${out.length} notes; the most is ${NOTES_MAX}.` };
+  const long = out.find((n) => n.length > NOTE_MAX_LENGTH);
+  if (long) return { ok: false, error: `${label}: a note is ${long.length} characters; the most is ${NOTE_MAX_LENGTH}.` };
+  return { ok: true, value: out };
+}
+
+/** The source's match notes for a copy, or null when it has none (or the API has no notes). */
+export function copiedOwnNotes(src: Data): string[] | null {
+  if (!hasOwnNotes(src)) return null;
+  const notes = (src![OWN_NOTES_KEY] as unknown[]).filter((n): n is string => typeof n === "string" && n.trim() !== "");
+  return notes.length ? notes : null;
+}
+
+/** Checks and normalises ownNotes in a create body, in place; the same rules as check193Writes. */
+export function checkOwnNotesWrite(body: Record<string, unknown>, apiMatch: Data): { status: number; error: string; field: string } | null {
+  if (!(OWN_NOTES_KEY in body)) return null;
+  const c = cleanNotes(body[OWN_NOTES_KEY]);
+  if (!c.ok) return { status: 400, error: c.error, field: OWN_NOTES_KEY };
+  if (!hasOwnNotes(apiMatch)) return { status: 409, error: `This MatchDay API has no match notes yet. Nothing was sent.`, field: OWN_NOTES_KEY };
+  body[OWN_NOTES_KEY] = c.value;
+  return null;
+}
+
+/* THE CREATE READ-BACK (Ryan, 2026-12-24). A created match existing does not prove these landed: each one
+ * the create SENT is compared with what the new match reads back, and the ones that differ are named.
+ * `sent` is the body after check193Writes and checkOwnNotesWrite, so a field number is already trimmed. */
+const CREATE_193_LABELS: Record<string, string> = {
+  [FEATURED_KEY]: FEATURED_LABEL, [NEW_MATCH_KEY]: NEW_MATCH_LABEL, [NOT_TOURNAMENT_KEY]: NOT_TOURNAMENT_LABEL,
+  [FIELD_NUMBER_KEY]: FIELD_NUMBER_LABEL, [MIN_PLAYERS_4_KEY]: MIN_PLAYERS_4_LABEL, [OWN_NOTES_KEY]: OWN_NOTES_LABEL,
+};
+const same193 = (k: string, sent: unknown, read: unknown): boolean => {
+  if (k === OWN_NOTES_KEY) return JSON.stringify(sent ?? []) === JSON.stringify(Array.isArray(read) ? read : []);
+  if (k === FIELD_NUMBER_KEY) return sameFieldNumber(sent, read);
+  return (sent ?? null) === (read ?? null);
+};
+/** A field number as stored: trimmed, and an empty box, null and a missing value are the same nothing. */
+export function sameFieldNumber(a: unknown, b: unknown): boolean {
+  const n = (v: unknown) => (typeof v === "string" ? v.trim() : v === null || v === undefined ? "" : String(v));
+  return n(a) === n(b);
+}
+export function notLanded193(sent: Record<string, unknown>, created: Data): { key: string; label: string; sent: unknown; read: unknown }[] {
+  const out: { key: string; label: string; sent: unknown; read: unknown }[] = [];
+  for (const k of Object.keys(CREATE_193_LABELS)) {
+    if (!(k in sent)) continue;
+    const read = created ? created[k] : undefined;
+    if (!same193(k, sent[k], read)) out.push({ key: k, label: CREATE_193_LABELS[k], sent: sent[k], read: read ?? null });
+  }
+  return out;
+}
+/** One sentence for a create that landed with some of these not as sent, or "" when all are. */
+export function notLanded193Text(rows: { label: string }[] | null | undefined): string {
+  if (!rows || !rows.length) return "";
+  return ` NOT APPLIED on the new match: ${rows.map((r) => r.label).join(", ")}. Open it and set ${rows.length === 1 ? "it" : "them"} there.`;
+}
+
 /** The 1.93 keys a match carries: only the ones the API returned. */
 export function present193(m: Data): string[] {
   const out: string[] = [];
@@ -151,8 +224,9 @@ export function present193(m: Data): string[] {
   return out;
 }
 
-/** The 1.93 keys a copy takes from its source. Not Featured and not New match: staff pick each one, and the
- *  backend drops both from a copy too, so a copy starts with them off. */
+/** The 1.93 keys a copy takes from its source WITHOUT anyone looking: Master Schedule's copy, and step two of
+ *  the full editor's. Not Featured and not New match: staff pick each one. The full editor's copy form shows
+ *  both switches and sends them as shown (present193, MatchEditor createMatch). */
 export function copied193(m: Data): string[] {
   return present193(m).filter((k) => k !== FEATURED_KEY && k !== NEW_MATCH_KEY);
 }

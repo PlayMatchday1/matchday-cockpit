@@ -362,8 +362,9 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
     // +1 admin/push-switches (2026-10-30) — the staff app push kill switch per event. is_admin
     // because Ryan made it admin-only: it stops a notification type for every staff member at once.
     "admin/push-switches/route.ts",
-    // +1 admin/release-193/[env]/cities (2026-12-13) — the app 1.93 switch per city (waitlists and
-    // the new charging rules), PUT /admin/cities/:id { holdRulesEnabled }, logged to change_log.
+    // +1 admin/release-193/[env]/cities (2026-12-13) — the app 1.93 page: Keep today's payments per city
+    // (PUT /admin/cities/:id { useHolds }) and the stamp, logged to change_log; the per-city 1.93 switch
+    // (holdRulesEnabled) came off it 2026-12-24, the backend no longer reads it.
     // is_admin because the backend makes it admins only and it changes how a whole city is charged.
     "admin/release-193/[env]/cities/route.ts",
     // +1 city-check-ins/[id] — DELETE one city manager check-in. is_admin because the card's

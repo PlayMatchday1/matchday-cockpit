@@ -21,7 +21,7 @@ import { authenticateCapability } from "@/lib/capabilityAuth";
 import { apiGet, apiWrite, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { insertMatchMirror } from "@/lib/mirrorWriteThrough";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, firstMatchFreeOnCreate, hasFirstMatchFree } from "@/lib/matchEditModel";
-import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
+import { MATCH_193_KEYS, OWN_NOTES_KEY, checkOwnNotesWrite, notLanded193, check193Writes } from "@/lib/match193Fields";
 import { trimNameIn } from "@/lib/matchName";
 import { supabaseLogStore } from "@/lib/changeLog";
 import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
@@ -79,7 +79,8 @@ const CREATE_FIELDS = [
  * not in CREATE_FIELDS; a create may carry it on its own rule (matchEditModel.ts
  * firstMatchFreeOnCreate): any boolean from an admin, `true` (the backend default) from anyone, and
  * `false` from a non-admin only when `copiedFrom` names a match that is off, read live. */
-const CREATE_KEYS: readonly string[] = [...CREATE_FIELDS, FIRST_MATCH_FREE_KEY, ...MATCH_193_KEYS];
+/* And a copy's match notes (ownNotes, match193Fields.ts): the source's own, carried on the create. */
+const CREATE_KEYS: readonly string[] = [...CREATE_FIELDS, FIRST_MATCH_FREE_KEY, ...MATCH_193_KEYS, OWN_NOTES_KEY];
 
 const MATCH_TYPES = new Set(["EVENT", "REGULAR", "BRACKET", "GROUP"]);
 
@@ -132,7 +133,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
   // CREATE_FIELDS, plus the one key a copy may carry on its own rule (CREATE_KEYS above).
   // And the two 1.93 settings (match193Fields.ts), checked against the API below.
   const extra = Object.keys(match).filter((k) => !(CREATE_FIELDS as readonly string[]).includes(k) && k !== FIRST_MATCH_FREE_KEY
-    && !(MATCH_193_KEYS as readonly string[]).includes(k));
+    && !(MATCH_193_KEYS as readonly string[]).includes(k) && k !== OWN_NOTES_KEY);
   if (extra.length) {
     // The endpoint itself refuses these by name; refusing here too means the failure is ours and
     // legible rather than a 400 from somebody else's validator.
@@ -205,11 +206,13 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
      * Only on an API that has them. A create has no match of its own to look at, so one match row is
      * read to see whether this API carries the keys; without them the create is refused, naming the
      * setting, rather than sent and refused whole by the backend's validator. */
-    if (MATCH_193_KEYS.some((k) => k in match)) {
+    if (MATCH_193_KEYS.some((k) => k in match) || OWN_NOTES_KEY in match) {
       const probe = await apiGet<{ data?: Record<string, unknown>[] }>(env, "/admin/matches", { page: 1, limit: 1 }).catch(() => null);
       const row = probe ? ((Array.isArray(probe) ? probe : (probe.data ?? [])) as Record<string, unknown>[])[0] ?? null : null;
       const bad = check193Writes(match, row);
       if (bad) return Response.json({ error: bad.error, field: bad.field }, { status: bad.status });
+      const badNotes = checkOwnNotesWrite(match, row);
+      if (badNotes) return Response.json({ error: badNotes.error, field: badNotes.field }, { status: badNotes.status });
     }
 
     // ── THE DUPLICATE GUARD ───────────────────────────────────────────────────────────────────
@@ -273,6 +276,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
 
     let outcome: "LANDED" | "FAILED" | "UNKNOWN" = "UNKNOWN";
     let firstMatchFreeNotApplied = false;
+    /* THE 1.93 VALUES ARE READ BACK TOO (Ryan, 2026-12-24): Featured, New match, Not a tournament, the field
+     * number, Min players, 4 teams and the match notes, each only when this create sent it. */
+    let notApplied193: ReturnType<typeof notLanded193> = [];
     if (Number.isFinite(newId) && newId > 0) {
       try {
         created = await apiGet<Record<string, unknown>>(env, `/admin/matches/${newId}`);
@@ -281,6 +287,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
         if (outcome === "LANDED" && FIRST_MATCH_FREE_KEY in payload && created?.[FIRST_MATCH_FREE_KEY] !== payload[FIRST_MATCH_FREE_KEY]) {
           firstMatchFreeNotApplied = true;
         }
+        if (outcome === "LANDED") notApplied193 = notLanded193(payload, created);
       } catch {
         // The write may well have landed; the read-back is what failed. Never retried, never
         // assumed — UNKNOWN is the honest answer and the caller is told to verify by hand.
@@ -313,7 +320,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
         // A CREATE HAS NO "BEFORE" — the resource did not exist. Each field is recorded with a
         // null before rather than a fabricated one, because a log that invents a prior value is
         // worse than a log that admits there was none.
-        changes: CREATE_KEYS.filter((k) => k !== FIRST_MATCH_FREE_KEY || k in payload).map((k) => ({
+        changes: CREATE_KEYS.filter((k) => (k !== FIRST_MATCH_FREE_KEY && k !== OWN_NOTES_KEY) || k in payload).map((k) => ({
           key: k as string, field: k as string, before: null, after: payload[k] ?? null,
         })),
       });
@@ -346,6 +353,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
       mirrorReason: mirror.reason ?? null,
       /** True when the copy carried the free first match switch and the new match reads back otherwise. */
       firstMatchFreeNotApplied,
+      /** The 1.93 values this create sent that the new match does not read back as sent: [{ key, label, sent, read }]. */
+      notApplied193,
     }, { status: outcome === "LANDED" ? 200 : 502 });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);

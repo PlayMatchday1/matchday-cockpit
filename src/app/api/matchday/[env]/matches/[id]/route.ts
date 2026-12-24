@@ -66,6 +66,10 @@ function pickMatch(m: Record<string, unknown>) {
   /* The two 1.93 settings staff edit, Not a tournament and the field number, by the same rule:
    * present only when this API sends them (match193Fields.ts). isTournament is read-only. */
   for (const k of [...MATCH_193_KEYS, "isTournament"]) if (k in m) out[k] = m[k];
+  /* MATCH NOTES, READ ONLY HERE (Ryan, 2026-12-24): ownNotes is the match's own list and `notes` is what the app
+   * shows (the field's notes, then the match's). Passed through only when the API sends them, so both copy paths
+   * can carry the source's ownNotes. Not writable on this route: WRITABLE does not name them. */
+  for (const k of ["ownNotes", "notes"]) if (Array.isArray(m[k])) out[k] = m[k];
   // The match's own zone, for the hold times (true UTC instants). Null for a city not in the table.
   out.cityTz = timezoneFor(normalizeCityName(String(city.name ?? ""))) ?? null;
   return out;

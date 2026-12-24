@@ -12,6 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { buildCopyBody, droppedByCopy, copyConfirmLine, wallClockLabel, COPY_FIELDS } from "../src/lib/copyMatch";
+import * as f193 from "../src/lib/match193Fields";
 import {
   buildMonthGrid, applyFilters, fieldsAvailable, reconcileFields, fieldCountLabel,
   defaultRange, rangeTitle, isoDow, priceLabel, visibleSpan, inRangeMatches, fieldsByCity,
@@ -445,6 +446,40 @@ console.log("\nTHE PRICE IS CENTS, AND NULL IS NOT ZERO");
   is("  non-admin, off, no readable source: refused 403", r2.ok ? null : r2.status, 403);
   const r3 = firstMatchFreeOnCreate("false", true, null);
   is("  a string is refused 400, admin or not", r3.ok ? null : r3.status, 400);
+}
+
+/* 1.93 ON A COPY (2026-12-24): the Master Schedule copy keeps Not a tournament, the field number and the match's
+ * own notes, and the create's read-back names what did not land. Runtime values, not source text. */
+{
+  const bcb = buildCopyBody, dbc = droppedByCopy, f = f193;
+  const src193 = { id: 9, name: "A", description: "d", type: "REGULAR", startDate: "2027-01-08T19:00:00.000Z", endDate: "2027-01-08T20:00:00.000Z",
+    fieldId: 1, maxPlayerCount: 18, isFreeMember: false, registrationPrice: 900, teams: [{}, {}],
+    notTournament: true, fieldNumber: " 3A ", featured: true, isNewMatch: true, minPlayers4Team: 24,
+    ownNotes: ["Use the north gate", "  "], notes: ["Field note", "Use the north gate"] };
+  const b = bcb(src193);
+  is("193 copy: Not a tournament is kept when on", b.notTournament, true);
+  is("  the field number is kept, trimmed", b.fieldNumber, "3A");
+  is("  the match's own notes are kept, blank ones dropped", JSON.stringify(b.ownNotes), JSON.stringify(["Use the north gate"]));
+  is("  the field's notes are not sent as the match's", "notes" in b, false);
+  is("  Featured and New match are not carried by this copy", "featured" in b || "isNewMatch" in b, false);
+  is("  none of the three is reported as dropped", ["notTournament", "fieldNumber", "ownNotes"].some((k) => dbc(src193).includes(k)), false);
+  const plain = bcb({ ...src193, notTournament: false, fieldNumber: null, ownNotes: [] });
+  is("  off, empty and no notes send nothing", ["notTournament", "fieldNumber", "ownNotes"].some((k) => k in plain), false);
+  const old = bcb({ id: 9, name: "A", description: "d", type: "REGULAR", startDate: "2027-01-08T19:00:00.000Z", endDate: "2027-01-08T20:00:00.000Z", fieldId: 1, maxPlayerCount: 18, isFreeMember: false, teams: [{}, {}] });
+  is("  a source without the keys (today's production API) sends none", ["notTournament", "fieldNumber", "ownNotes", "minPlayers4Team"].some((k) => k in old), false);
+
+  is("193 field number: cleared box against stored null is the same", f.sameFieldNumber("", null), true);
+  is("  a trailing space against the stored trimmed value is the same", f.sameFieldNumber("11 ", "11"), true);
+  is("  a different number is not", f.sameFieldNumber("11", "12"), false);
+  const sent = { featured: true, isNewMatch: false, notTournament: true, fieldNumber: "3A", minPlayers4Team: 24, ownNotes: ["a"] };
+  is("193 read-back: all as sent names nothing", f.notLanded193(sent, { ...sent }).length, 0);
+  is("  each one that differs is named", f.notLanded193(sent, { featured: false, isNewMatch: false, notTournament: true, fieldNumber: null, minPlayers4Team: 24, ownNotes: [] }).map((r) => r.label).join("|"),
+    [f.FEATURED_LABEL, f.FIELD_NUMBER_LABEL, f.OWN_NOTES_LABEL].join("|"));
+  is("  a key the create did not send is never flagged", f.notLanded193({ featured: true }, { featured: true }).length, 0);
+  const body: Record<string, unknown> = { ownNotes: ["x".repeat(141)] };
+  is("193 notes: a note over 140 characters is refused 400", f.checkOwnNotesWrite(body, { ownNotes: [] })?.status, 400);
+  is("  11 notes are refused 400", f.checkOwnNotesWrite({ ownNotes: Array.from({ length: 11 }, (_, i) => `n${i}`) }, { ownNotes: [] })?.status, 400);
+  is("  an API without match notes is refused 409", f.checkOwnNotesWrite({ ownNotes: ["a"] }, { id: 1 })?.status, 409);
 }
 
 console.log(`\nmonth-and-copy: ${pass} passed, ${fails.length} failed`);

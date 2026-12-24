@@ -10563,3 +10563,53 @@ production GETs 2.5 s apart (`/admin/offers/page`; `/matches/{id}/check-in/list`
   12 GUEST). `_count.players` does not count them. Only user 98174 did it on two played matches: on 20882 he then paid
   $12.99 (charge ch_3UdK2m..., not refunded) and cancelled 53 min before kickoff; on 20795 no charge, not on the
   check-in list, not marked by the manager.
+
+## 1.93 review fixes: one switch, notes, copies, create read-back (staging, 2026-12-24)
+
+**One master switch, no per-city switch.**
+- `APP_WAITLISTS_193` is the only 1.93 switch (backend-193 `apps/api/src/core/matches/holds/hold-rules.ts:176-184`, since de32d6c5).
+  `holdRulesEnabled` on a city is "No longer used (2026-12-19)" (`cities/dto/create-city.dto.ts:75`).
+- Readable without auth at `GET /app-config` -> `features.waitlists193` ("True exactly when APP_WAITLISTS_193 is true",
+  `app-config/app-config.controller.ts:23-38`). Evidence: `GET https://matchday-stage.herokuapp.com/app-config`, 2026-12-24,
+  answered `{"ios":...,"android":...,"features":{"liveMatchStart":true,"waitlists193":true}}`. Note the path has no `/api/v1`.
+- The stamp is refused 403 `HOLD_RULES_ARE_OFF` while the switch is off, and 403 for a city not on the default Stripe account
+  (`holds/hold-rules.service.ts:110-119`). Its answer also carries `skippedWouldCancel` (matches past their minimum deadline,
+  never moved; `hold-rules.service.ts:67-71`).
+- **Default Stripe account = no account OR account id 1** (`hold-rules.ts:129-131` cityCanUseHoldRules,
+  `stripe/constants/stripe-accounts.ts:1`). Staging's US cities carry `stripeAccountId: 1`, not null: the Clubhouse page's
+  old test (`stripeAccountId != null`) marked every staging city "own Stripe account" and disabled it. Seen on
+  localhost:3015 -> staging 2026-12-24; fixed in `src/app/api/admin/release-193/[env]/cities/route.ts` (only Warsaw is now locked).
+  UNKNOWN: what production's US cities carry (null or 1); both are handled.
+- Clubhouse: Admin > 1.93 switches shows the master switch as information only, keeps "Keep today's payments" per city, and
+  has "Apply to existing matches" on each row (dry run first). It no longer reads or writes `holdRulesEnabled`.
+- Staging, 2026-12-24: Austin dry run from the row button answered "Payment mode these matches get: card holds",
+  kept 1 (2485 Final Match, a real player is on it), nothing to move. Nothing was changed. A real (non dry) run was not made.
+
+**Match notes and field notes.**
+- Match: `ownNotes: string[]` on POST and PUT `admin/matches` (`matches/dto/create-match.dto.ts:195-198`; UpdateMatchDto is
+  its PartialType). Field: `notes: string[]` on POST and PUT `admin/fields` (`fields/dto/create-field.dto.ts:87-88`).
+  At most 10 notes of at most 140 characters, each trimmed, blank ones dropped, `[]` clears
+  (`common/notes/short-notes.ts:7-45`). A match answer carries `ownNotes` (its own) and `notes` (the field's, then its own;
+  `matches/dto/match-for-response.dto.ts:162-168`). Both keys are in staging's `/api-docs-json` on the create, update and
+  response DTOs (read 2026-12-24).
+- Evidence on staging 2026-12-24: `GET admin/matches/14132` and `/14190` through the Clubhouse route both carry
+  `ownNotes: []` and `notes: []`.
+- **The 1.93 app also shows each line of the match DESCRIPTION as a note**, after the sent notes, de-duplicated by text
+  (frontend-193 `src/v193/matchPage/v7/matchNotes.ts:50-62` notesFor). The backend does not build notes from the
+  description (`short-notes.ts:25-27` matchNotes takes only the two lists).
+- Clubhouse: no control sets `ownNotes` or a field's `notes` yet. The match read route passes `ownNotes` and `notes`
+  through (read only). Both copy paths send the source's `ownNotes` on the create when it has any.
+  **UNPROVEN LIVE:** a copy carrying notes. No staging match found with `ownNotes` (ids 14120 to 14189 checked), and the
+  Clubhouse cannot set them, so the carry is covered only by the guard suite (`scripts/month-and-copy-test.ts`).
+
+**Copies and the create read-back.**
+- Full editor copy now sends every 1.93 value as the form shows it, Featured and New match included. Staging 2026-12-24:
+  copy of 14132 (featured true, isNewMatch true) created **14190** (2027-01-08 19:00 to 20:00, field 257); a fresh read gives
+  `featured: true`, `isNewMatch: true`, `autoCanceledMinutes: 60`, `holdRules: true`. LANDED. So `POST admin/matches`
+  accepts and stores `featured` and `isNewMatch`. 14190 was left on staging; its step-two overlay was not saved.
+- Master Schedule copy (`src/lib/copyMatch.ts` buildCopyBody) now also carries `notTournament` when on, `fieldNumber` when
+  set, and `ownNotes` when any. Not exercised live: that screen posts to production.
+- The create route reads back Featured, New match, Not a tournament, the field number, Min players, 4 teams and match
+  notes, each only when sent, and answers `notApplied193: [{key,label,sent,read}]`. Not seen firing live (everything landed).
+- Match panel: a cleared field number (sent `""`, stored null) or one with a trailing space is no longer reported
+  NOT APPLIED (`sameFieldNumber`). Guard-suite only; not exercised in the panel on staging.

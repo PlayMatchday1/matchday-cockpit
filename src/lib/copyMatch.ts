@@ -33,7 +33,7 @@
  */
 
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "./matchEditModel";
-import { MIN_PLAYERS_4_KEY } from "./match193Fields";
+import { MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, hasNotTournament, hasFieldNumber, cleanFieldNumber, copiedOwnNotes } from "./match193Fields";
 import { defaultLadder } from "./fakeLadder";
 
 /** The 9 the API itself demands — measured on staging by omitting them. */
@@ -177,12 +177,24 @@ export function buildCopyBody(src: SourceMatch, target?: CopyTarget): Record<str
   /* MIN PLAYERS, 4 TEAMS IS KEPT (Ryan, 2026-12-24), only when the source carries a number: a source without
    * the key (today's production API) or with it empty sends nothing, and empty is the backend's default. */
   if (typeof src[MIN_PLAYERS_4_KEY] === "number") out[MIN_PLAYERS_4_KEY] = src[MIN_PLAYERS_4_KEY];
+  /* "NOT A TOURNAMENT" AND THE FIELD NUMBER ARE KEPT (Ryan, 2026-12-24), as the full editor's copy keeps them:
+   * the switch when the source has it on, the number when the source has one. Off and empty are the backend's
+   * defaults, so they send nothing, and a source without the keys (today's production API) sends nothing. */
+  if (hasNotTournament(src) && src[NOT_TOURNAMENT_KEY] === true) out[NOT_TOURNAMENT_KEY] = true;
+  if (hasFieldNumber(src)) {
+    const c = cleanFieldNumber(src[FIELD_NUMBER_KEY]);
+    if (c.ok && c.value) out[FIELD_NUMBER_KEY] = c.value;
+  }
+  /* THE MATCH'S OWN NOTES ARE KEPT (Ryan, 2026-12-24), when it has any. The field's notes are the field's and
+   * show on the copy anyway. */
+  const notes = copiedOwnNotes(src);
+  if (notes) out[OWN_NOTES_KEY] = notes;
   return out;
 }
 
 /** Fields present on the source that the create route will NOT take — reported, not silently cut. */
 export function droppedByCopy(src: SourceMatch): string[] {
-  const allowed = new Set<string>([...COPY_FIELDS, FIRST_MATCH_FREE_KEY, MIN_PLAYERS_4_KEY]);
+  const allowed = new Set<string>([...COPY_FIELDS, FIRST_MATCH_FREE_KEY, MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY]);
   return Object.keys(src).filter((k) => !allowed.has(k)).sort();
 }
 
