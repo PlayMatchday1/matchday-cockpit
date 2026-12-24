@@ -9,10 +9,10 @@
  *   GET admin/matches/:id  -> `holds` (matches.service.ts holdsForAdmin, :4191): booking_holds rows,
  *                             newest first, empty on a match without hold rules. Amounts in CENTS.
  *                          -> `holdRules`, `holdState` (matches columns, docs/1.93-plan.md §3.2)
- *                          -> `tournamentCheck` { spots, twoTeamMax, splits, message } | null (§5.7)
- *   Tournament made        -> tournament.service.ts fill(), :301:
- *                             teamSize = max((twoTeamMax + spots) / 4, maxTeamSize4Team ?? 0),
- *                             and the match opens 4 x teamSize spots at once (§19.4, D15).
+ *                          -> `tournamentCheck` { spots, twoTeamMax, splits, message } | null: whether the
+ *                             match's numbers make a tournament (tournament-rules.ts :91). `spots` is the
+ *                             tournament list's size, minPlayers4Team less maxTeamSize2Team; null when
+ *                             minPlayers4Team is not set.
  */
 
 export type AdminHold = {
@@ -27,40 +27,23 @@ export type AdminHold = {
 
 export type TournamentCheck = { spots: number; twoTeamMax: number; splits: boolean; message: string | null };
 
-/* ── TOURNAMENT SPOTS: WHAT THE 4-TEAM BOX OPENS ─────────────────────────────────────────────── */
-
-export type TournamentLine = {
-  /** The tournament number: the 2-team max plus the tournament spots (24 + 4 = 28). */
-  at: number;
-  /** What 1.93 opens when the tournament makes: 4 x max(at / 4, the box). */
-  opens: number;
-  text: string;
-  /** The box holds a number that reads as a TOTAL (everything the Clubhouse and Retool have
-   *  written so far: 40, 36, 28 ...), and 1.93 multiplies it by 4. Null when there is no clash. */
-  clash: string | null;
-};
-
-/** Null when the match has no tournament spots (tournamentCheck null or absent) or they do not
- *  split into 4 teams (the backend's own message is shown instead, by the caller). */
-export function tournamentLine(twoTeamMax: unknown, box: unknown, check: TournamentCheck | null | undefined): TournamentLine | null {
-  if (!check || !check.splits) return null;
-  const two = Number(twoTeamMax);
-  const spots = Number(check.spots);
-  if (!Number.isFinite(two) || !Number.isFinite(spots) || spots <= 0) return null;
-  const at = two + spots;
-  const v = box === "" || box == null ? 0 : Number(box);
-  const per = Math.max(at / 4, Number.isFinite(v) ? v : 0);
-  const opens = 4 * per;
-  const text = v > 0 && opens > at
-    ? `At ${at} the tournament makes, and every spot up to 4 × ${v} = ${opens} opens. 0 or empty: it stays at ${at}.`
-    : `At ${at} the tournament makes. With this box at 0 or empty it stays at ${at}; a number here opens every spot up to 4 times it.`;
-  /* THE CLASH. Production stores this column as a total (docs/matchday-api-facts.md "Capacity
-   * model"; prod 17256 = 40 for four teams of ten; the production backend's autoBumpMatch compares
-   * it with maxPlayerCount). A value of at least the tournament number is a total by any reading. */
-  const clash = v >= at
-    ? `This box has always held a total (${v} = 4 × ${Math.round((v / 4) * 10) / 10}). The 1.93 backend reads it as players per team, so this match would open ${opens} spots.`
-    : null;
-  return { at, opens, text, clash };
+/* ── THE TOURNAMENT LINE: WHEN THIS MATCH BECOMES ONE ────────────────────────────────────────────
+ * Since 2026-12-16 (backend-193 tournament-rules.ts): a match becomes a tournament when it reaches
+ * Min players, 4 teams (minPlayers4Team, a total) by 90 minutes before kickoff, and then fills up to
+ * Max spots, 4 teams (a total, at least the minimum). Empty minimum: no tournament. It also needs auto
+ * bump on and the 1.93 rules (tournamentCapable, :117). The older model (tournamentSpots, and a 4-team
+ * box read as players per team and multiplied by 4) is gone from the backend and from here.
+ * Worked out from the boxes as they stand. It does NOT judge the numbers: that is the backend's rule,
+ * shown from tournamentCheck.message and from a refused save. */
+export function tournamentLine(min4: unknown, max4: unknown, on: { isAutoBump: unknown; holdRules: unknown }): string {
+  const n = min4 === "" || min4 == null ? null : Number(min4);
+  if (n === null || !Number.isFinite(n)) return "No tournament: Min players, 4 teams is empty.";
+  const top = max4 === "" || max4 == null ? 0 : Number(max4);
+  let text = `This match becomes a tournament when it reaches ${n} players by 90 minutes before kickoff`;
+  text += Number.isFinite(top) && top > 0 ? `, and can then fill up to ${top} (Max spots, 4 teams).` : ". Max spots, 4 teams is not set.";
+  if (on.isAutoBump !== true) text += " Only with auto bump on: it is off.";
+  if (on.holdRules === false) text += " Only on a match on the 1.93 rules: this one is on today's rules.";
+  return text;
 }
 
 /* ── HOLDS: WHO IS HOLDING WHAT, AND WERE THEY CHARGED ───────────────────────────────────────── */

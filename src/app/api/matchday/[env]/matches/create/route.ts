@@ -27,6 +27,7 @@ import { supabaseLogStore } from "@/lib/changeLog";
 import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
 import { cityNameFor } from "@/lib/cityScope";
 import { defaultLadder, ladderClampPatch, RUNG_KEYS } from "@/lib/fakeLadder";
+import { matchdayMessage, matchdayErrorCode } from "@/lib/matchdayMessage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -348,6 +349,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
     }, { status: outcome === "LANDED" ? 200 : 502 });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    return Response.json({ error: msg, outcome: "FAILED" }, { status: 502 });
+    // MatchDay's own words and code, when it refused the create (a 1.93 tournament number, for one).
+    const snippet = typeof (e as { bodySnippet?: unknown })?.bodySnippet === "string" ? (e as { bodySnippet: string }).bodySnippet : null;
+    return Response.json({ error: msg, outcome: "FAILED", matchdayMessage: matchdayMessage(snippet), matchdayCode: matchdayErrorCode(snippet) }, { status: 502 });
   }
 }

@@ -10452,7 +10452,16 @@ Source: `~/Code/backend-193` 1200ac45 (read only), probed on localhost:3093. NOT
 - **The Clubhouse** (`src/lib/match193Fields.ts`, Match panel): sends the key only when the API returned it, an empty
   box sends null, and it does not repeat the rule: a refusal shows MatchDay's message under the box. A copy keeps the
   value (`copied193`, `copyMatch.ts buildCopyBody`).
-- **UNKNOWN, not exercised:** a real save of the number on staging, a real refusal's body (the route reads `message`
-  and `errorCode` from the first 200 characters), whether PUT checks the number against the match's STORED max spots
-  when only one of the three is sent, and a copy through the create route. The full match editor's tournament line
-  (`release193.ts tournamentLine`) still describes the older tournamentSpots model.
+- **Exercised on staging 2026-12-24, through the full match editor on a local Clubhouse:**
+  - LANDED: match 14137 `minPlayers4Team` 24 → 25, `PUT /api/matchday/staging/matches/14137` 200, read back 25 on a
+    fresh load; then 25 → 24 the same way (left at 24, as found).
+  - REFUSED: 14137 with max spots 18 / 28, a body of `{ minPlayers4Team: 18 }` alone came back 400 with "Min players,
+    4 teams must be more than max players, 2 teams." So the PUT checks the number against the match's STORED max
+    spots when only one of the three is sent, and the route's reading of `message` and `errorCode` works on a real body.
+  - COPY: Copy match from 14137 (then at 25) created staging match 14185 (2027-01-07 21:30), which reads back
+    `minPlayers4Team` 25, max spots 18 / 28. 14185 was left on staging. The first try was refused by our own create
+    route ("missing required field(s): description": 14137 has none), so the copy was given one.
+- **The full match editor** has the same control, and its tournament line now states this model
+  (`release193.ts tournamentLine`). The Clubhouse no longer reads or shows `tournamentSpots`.
+- **UNKNOWN, not exercised:** `TOURNAMENT_MAX_BELOW_MIN` on a real save, a refusal seen in the Match panel (same
+  route, its own display), a Master Schedule copy (it posts to production), and a new match created with the number set.

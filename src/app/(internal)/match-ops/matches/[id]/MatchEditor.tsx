@@ -20,7 +20,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
-  NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL, NEW_MATCH_KEY, NEW_MATCH_LABEL } from "@/lib/match193Fields";
+  NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL, NEW_MATCH_KEY, NEW_MATCH_LABEL,
+  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help } from "@/lib/match193Fields";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, MONEY_KEYS as MONEY, TOGGLE_KEYS as TOGGLE, NULLABLE_NUM, fieldChanged, diffKeys, hasFirstMatchFree, pick } from "@/lib/matchEditModel";
 /* THE SAME MODEL MATCH PANEL USES. Two surfaces can open the same match and both write managerId;
  * giving each its own picker rule and its own confirmation wording is the two-paths-one-question
@@ -399,7 +400,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       // The free first match switch, read-only here; a Copy match carries it (matchEditModel.ts firstMatchFreeOnCreate).
       ...(hasFirstMatchFree(m) ? { [FIRST_MATCH_FREE_KEY]: m[FIRST_MATCH_FREE_KEY] } : {}),
       // 1.93, read-only and PRESENT OR ABSENT (route pickMatch): absent = not on this backend yet
-      ...Object.fromEntries(["holdRules", "holdState", "holds", "holdNames", "tournamentCheck", "tournamentSpots", "cityTz"].filter((k) => k in m).map((k) => [k, m[k]])) });
+      ...Object.fromEntries(["holdRules", "holdState", "holds", "holdNames", "tournamentCheck", "cityTz"].filter((k) => k in m).map((k) => [k, m[k]])) });
     // THE INVERTED-PAIR GUARD. A match whose end is on or before its start is reachable — the
     // server does not validate it — so both inputs are HELD and the reason is shown. Editing a
     // broken pair would rewrite it from a duration that is negative.
@@ -597,6 +598,17 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     : v === null || v === undefined || v === "" ? "—" : String(v);
 
   const set = (k: string, v: unknown) => setState((s) => ({ ...(s as Data), [k]: v }));
+  /* MIN PLAYERS, 4 TEAMS (1.93): MatchDay's own words when it refuses the tournament numbers on a save or a
+   * create. Cleared by the next attempt and by any change to the three numbers its rule reads. */
+  const [min4Err, setMin4Err] = useState<string | null>(null);
+  const min4Sig = `${state?.[MIN_PLAYERS_4_KEY] ?? ""}|${state?.maxTeamSize2Team ?? ""}|${state?.maxTeamSize4Team ?? ""}`;
+  useEffect(() => { setMin4Err(null); }, [min4Sig]);
+  /** A refused write's message: MatchDay's sentence for a tournament-number refusal (also put under the box), else as before. */
+  const refusalText = (json: Data | null | undefined, status: number): string => {
+    const tm = typeof json?.matchdayCode === "string" && json.matchdayCode.startsWith("TOURNAMENT_") && typeof json?.matchdayMessage === "string" ? json.matchdayMessage : null;
+    if (tm) { setMin4Err(tm); return `${tm} Nothing was saved.`; }
+    return (json?.error as string | undefined) ?? `HTTP ${status}`;
+  };
 
   /* NOTHING IS OPEN BY DEFAULT. Shut, the drawer is a readable summary of the match; open, it is
    * the editor it always was. */
@@ -624,6 +636,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     for (const k of changedKeys) {
       if (k === "startDate" || k === "endDate") continue;   // handled as one pair below
       if (k === "teamNumbers") { rows.push({ key: k, label: "Teams", from: String(Array.isArray(meta?.teams) ? (meta!.teams as unknown[]).length : 0), to: String(state[k] ?? "") }); continue; }
+      if (k === MIN_PLAYERS_4_KEY) { const sh = (v: unknown) => (v == null || v === "" ? "empty (no tournament)" : String(v)); rows.push({ key: k, label: MIN_PLAYERS_4_LABEL, from: sh(loaded[k]), to: sh(state[k]) }); continue; }
       rows.push({ key: k, label: FIELDS.find((f) => f.key === k)?.label ?? k, from: fmt(k, loaded[k]), to: fmt(k, state[k]) });
     }
     if (dateMoved && meta?.startDate) {
@@ -897,7 +910,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     const json = await res.json().catch(() => ({}));
     setSaving(false);
     if (res.status === 409 && json?.duplicate) { setDupe({ id: Number(json.duplicate.id), name: String(json.duplicate.name ?? "") }); return; }
-    if (!res.ok && json?.outcome !== "UNKNOWN") { setMsg({ kind: "err", text: json?.error ?? `HTTP ${res.status}` }); return; }
+    if (!res.ok && json?.outcome !== "UNKNOWN") { setMsg({ kind: "err", text: refusalText(json, res.status) }); return; }
     setCreated({ id: Number(json.id), outcome: String(json.outcome) });
     if (json.outcome === "LANDED" && json.id) {
       if (json.mirrored === false && json.mirrorReason !== "not production") {
@@ -979,7 +992,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       setDupe({ id: Number(json.duplicate.id), name: String(json.duplicate.name ?? "") });
       return;
     }
-    if (!res.ok) { setMsg({ kind: "err", text: json?.error ?? `HTTP ${res.status}` }); return; }
+    if (!res.ok) { setMsg({ kind: "err", text: refusalText(json, res.status) }); return; }
     setCreated({ id: Number(json.id), outcome: String(json.outcome) });
     /* THE MIRROR ROW. A created match has none until this route inserts one, and without it the
      * match is invisible on Master Schedule — the page Copy match is launched from — until the
@@ -1078,7 +1091,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     });
     const json = await res.json().catch(() => ({}));
     setSaving(false);
-    if (!res.ok) { setMsg({ kind: json?.ambiguous ? "warn" : "err", text: json?.error ?? `HTTP ${res.status}` }); return; }
+    if (!res.ok) { setMsg({ kind: json?.ambiguous ? "warn" : "err", text: refusalText(json, res.status) }); return; }
     noteLogResponse(json); // the write landed; surface a Change Log recording hole loudly
     ingest(json.match); setMsg({ kind: "ok", text: "Saved." });
     /* REPORTED UP, from the SAVED RECORD the route read back — not from local state, which is
@@ -1434,21 +1447,47 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                     none of them could state its own shape while this was grey. */}
                 {capField("maxTeamSize2Team", "Max spots, 2 teams", 2, "not available as a 2-team match")}
                 {capField("maxTeamSize4Team", "Max spots, 4 teams", 4, "not available as a 4-team match")}
+                {/* 1.93 MIN PLAYERS, 4 TEAMS: the same control, helper line and empty meaning as Match panel
+                    (match193Fields.ts). A total; empty sends null. The rule is the backend's and is not
+                    repeated here: the stepper keeps only to its 1 to 200. */}
+                {hasMinPlayers4(loaded) && (() => {
+                  const raw = state[MIN_PLAYERS_4_KEY];
+                  const v = raw == null || raw === "" ? null : Number(raw);
+                  const dirty = fieldChanged(MIN_PLAYERS_4_KEY, loaded[MIN_PLAYERS_4_KEY], raw);
+                  // + from empty starts one above the 2-team max: the lowest number the backend takes.
+                  const up = v == null ? Math.min(MIN_PLAYERS_4_MAX, (capNum(state.maxTeamSize2Team) ?? 0) + 1) : Math.min(MIN_PLAYERS_4_MAX, v + 1);
+                  return (
+                    <div className={`f${dirty ? " dirty" : ""}`} data-f={MIN_PLAYERS_4_KEY}>
+                      <label>{MIN_PLAYERS_4_LABEL}</label>
+                      <div className="step min4" data-testid="me-min4-step">
+                        <button type="button" data-testid="me-min4-minus" aria-label="Lower the tournament minimum"
+                          disabled={v == null || v <= 1} onClick={() => set(MIN_PLAYERS_4_KEY, Math.max(1, (v ?? 1) - 1))}>−</button>
+                        <input data-testid={`in-${MIN_PLAYERS_4_KEY}`} inputMode="numeric" placeholder="empty" value={v == null ? "" : String(v)}
+                          onChange={(e) => { const d = e.target.value.replace(/\D/g, "").slice(0, 3); set(MIN_PLAYERS_4_KEY, d === "" ? null : Number(d)); }} />
+                        <button type="button" data-testid="me-min4-plus" aria-label="Raise the tournament minimum"
+                          disabled={v != null && v >= MIN_PLAYERS_4_MAX} onClick={() => set(MIN_PLAYERS_4_KEY, up)}>+</button>
+                      </div>
+                      <span className="hint" data-testid="me-min4-help">{minPlayers4Help(v)}</span>
+                    </div>
+                  );
+                })()}
               </div>
-              {/* 1.93 TOURNAMENT SPOTS. Only on a match the backend says has them (tournamentCheck);
-                  the line is worked out from the boxes as they stand, so it moves as they are edited. */}
-              {(() => {
+              {/* 1.93 THE TOURNAMENT LINE (Ryan, 2026-12-24). Only where the API has Min players, 4 teams.
+                  Worked out from the boxes as they stand (release193.ts tournamentLine). The backend's own
+                  verdict on the SAVED numbers (tournamentCheck.message) shows while none of the three is
+                  changed; a refused save's message replaces it. */}
+              {hasMinPlayers4(loaded) && (() => {
                 const tc = meta?.tournamentCheck as TournamentCheck | null | undefined;
-                if (!tc) return null;
-                if (!tc.splits) return <div className="ladderNote" data-testid="me-tournament-nosplit" style={{ marginTop: 4 }}>{tc.message ?? "The tournament spots don't split into 4 teams."}</div>;
-                const tl = tournamentLine(state.maxTeamSize2Team, state.maxTeamSize4Team, tc);
-                if (!tl) return null;
+                const numbersDirty = [MIN_PLAYERS_4_KEY, "maxTeamSize2Team", "maxTeamSize4Team"].some((k) => fieldChanged(k, loaded[k], state[k]));
                 return (
-                  <div className="ladderNote" data-testid="me-tournament-line" data-opens={tl.opens} style={{ marginTop: 4 }}>
-                    <b>Tournament spots.</b> {tl.text}
-                    {meta?.holdRules === false ? " Tournament spots run only on a match on the 1.93 rules; this one is on today's rules." : ""}
-                    {tl.clash ? <div className="ladderNote bad" data-testid="me-tournament-clash" style={{ marginTop: 6 }}>{tl.clash}</div> : null}
-                  </div>
+                  <>
+                    <div className="ladderNote" data-testid="me-tournament-line" style={{ marginTop: 4 }}>
+                      {tournamentLine(state[MIN_PLAYERS_4_KEY], state.maxTeamSize4Team, { isAutoBump: state.isAutoBump, holdRules: meta?.holdRules })}
+                    </div>
+                    {min4Err
+                      ? <div className="ladderNote bad" data-testid="me-min4-err" style={{ marginTop: 4 }}>{min4Err}</div>
+                      : !numbersDirty && tc?.message ? <div className="ladderNote bad" data-testid="me-tournament-check" style={{ marginTop: 4 }}>{tc.message}</div> : null}
+                  </>
                 );
               })()}
               {capContradiction ? (
@@ -1805,6 +1844,8 @@ const CSS = `
 .me .step button{width:32px;height:32px;border:1px solid var(--line);background:#fff;border-radius:8px;
   font:inherit;font-size:15px;font-weight:900;color:var(--forest);cursor:pointer;flex:none}
 .me .step button:disabled{opacity:.45;cursor:not-allowed}
+.me .step.min4{display:flex}
+.me .step.min4 input{flex:1 1 auto;min-width:0;text-align:center;font-weight:900}
 .me .stepv{min-width:34px;text-align:center;font-size:14px;font-weight:900;color:var(--ink);
   font-variant-numeric:tabular-nums}
 .me .ro{font-size:12.5px;font-weight:800;color:var(--ink);padding:7px 0;line-height:1.45}

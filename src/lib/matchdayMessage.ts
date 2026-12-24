@@ -16,3 +16,9 @@ export function matchdayMessage(snippet: string | null | undefined): string | nu
     return s.startsWith("<") ? null : s.slice(0, 200);
   }
 }
+
+/** MatchDay's errorCode from the same snippet ("TOURNAMENT_MAX_BELOW_MIN"), or null. Read by pattern, so a
+ *  body cut off at 200 characters still gives its code. PURE. */
+export function matchdayErrorCode(snippet: string | null | undefined): string | null {
+  return /"errorCode"\s*:\s*"([A-Z0-9_]+)"/.exec(snippet ?? "")?.[1] ?? null;
+}

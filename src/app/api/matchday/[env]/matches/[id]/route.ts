@@ -15,7 +15,7 @@ import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuard
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
 import { trimNameIn } from "@/lib/matchName";
-import { matchdayMessage } from "@/lib/matchdayMessage";
+import { matchdayMessage, matchdayErrorCode } from "@/lib/matchdayMessage";
 import { realOccupancyFromRoster, rosterRowCounts, type RosterRow } from "@/lib/gamedayModel";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 // The refusal wording lives with the rule (matchEditAccess.ts) so the panel and this route cannot
@@ -71,7 +71,8 @@ function pickMatch(m: Record<string, unknown>) {
   return out;
 }
 
-const RELEASE_193_KEYS = ["holdRules", "holdState", "holds", "tournamentCheck", "tournamentSpots"] as const;
+// tournamentSpots is not passed on: the backend still stores it but no longer reads it (facts doc, 2026-12-24).
+const RELEASE_193_KEYS = ["holdRules", "holdState", "holds", "tournamentCheck"] as const;
 
 type Sb = { from: (t: string) => { select: (c: string) => { in: (k: string, v: number[]) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }> } } };
 async function holdNamesFor(sb: unknown, holds: { userId: number }[], roster: Record<string, unknown>[]): Promise<Record<number, string>> {
@@ -429,7 +430,7 @@ function errToResponse(e: unknown): Response {
    * number's reason under its box (1.93 TOURNAMENT_MIN_NOT_ABOVE_2_TEAM_MAX, TOURNAMENT_MAX_BELOW_MIN). */
   if (e instanceof WriteFailedError) return Response.json({
     error: e.message, matchdayMessage: matchdayMessage(e.bodySnippet),
-    matchdayCode: /"errorCode"\s*:\s*"([A-Z0-9_]+)"/.exec(e.bodySnippet ?? "")?.[1] ?? null,
+    matchdayCode: matchdayErrorCode(e.bodySnippet),
   }, { status: e.status >= 400 && e.status < 600 ? e.status : 400 });
   if (e instanceof StageConfigError) return Response.json({ error: e.message }, { status: 500 });
   return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });

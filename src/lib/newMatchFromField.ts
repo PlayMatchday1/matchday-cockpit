@@ -41,7 +41,7 @@
  * built here. */
 
 import { EDITABLE_KEYS } from "./matchEditModel";
-import { FEATURED_KEY, FIELD_NUMBER_KEY, NEW_MATCH_KEY, NOT_TOURNAMENT_KEY, cleanFieldNumber, hasFeatured, hasFieldNumber, hasNewMatch, hasNotTournament, notTournamentShown } from "./match193Fields";
+import { FEATURED_KEY, FIELD_NUMBER_KEY, NEW_MATCH_KEY, NOT_TOURNAMENT_KEY, cleanFieldNumber, hasFeatured, hasFieldNumber, hasNewMatch, hasNotTournament, notTournamentShown, MIN_PLAYERS_4_KEY, hasMinPlayers4, cleanMinPlayers4 } from "./match193Fields";
 
 /* THE AUTO-CANCEL DEFAULT IS 60 MINUTES BEFORE KICKOFF (1.93, Ryan 2026-12-13). The player sees the
  * minimum as "by 6:00 PM" for a 7:00 PM match (backend-193 docs/1.93-plan.md §19.1; the backend's own
@@ -135,6 +135,11 @@ export function newMatchBody(state: Data, startAt: string, endAt: string): Data 
   if (hasFieldNumber(state)) {
     const c = cleanFieldNumber(state[FIELD_NUMBER_KEY]);
     if (c.ok && c.value) out[FIELD_NUMBER_KEY] = c.value;
+  }
+  // Min players, 4 teams: sent when a number was typed; empty is the backend's default and is not sent.
+  if (hasMinPlayers4(state)) {
+    const c = cleanMinPlayers4(state[MIN_PLAYERS_4_KEY]);
+    if (c.ok && c.value !== null) out[MIN_PLAYERS_4_KEY] = c.value;
   }
   return out;
 }
