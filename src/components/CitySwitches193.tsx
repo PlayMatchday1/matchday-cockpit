@@ -69,6 +69,11 @@ export default function CitySwitches193() {
     return { r, j };
   }
 
+  /* MASTER SWITCH OFF: the backend refuses every stamp, dry run included (hold-rules.service.ts:99, :113).
+   * Only a read that said OFF counts; an unreadable switch leaves the button to MatchDay's own answer. */
+  const masterOff = master?.on === false;
+  const STAMP_OFF = "1.93 is switched off";
+
   async function flipPayments(c: CityRow) {
     setAskPay(null); setBusy(c.id); setErr(null); setResult(null);
     const on = !c.keepPayments;
@@ -80,7 +85,9 @@ export default function CitySwitches193() {
       // matches to move (the backend refuses its stamp), so it is not asked.
       const city = j.city ?? null;
       if (j.status === "LANDED" && city) {
-        if (!city.ownStripe) setApply({ city, phase: "ask" });
+        // With the master switch off MatchDay refuses every stamp, dry run included: say so, do not offer it.
+        if (masterOff && !city.ownStripe) setResult((m) => `${m ?? ""} New matches take it. Existing matches can be moved once 1.93 is switched on.`);
+        else if (!city.ownStripe) setApply({ city, phase: "ask" });
         else setResult((m) => `${m ?? ""} New matches take it.`);
       }
     } finally { setBusy(null); await load(); }
@@ -130,9 +137,10 @@ export default function CitySwitches193() {
             </label>
           ) : null}
           {/* THE STAMP, from the row: it opens on the question, then a dry run. Disabled where the backend would
-              refuse it (no 1.93 on this API, or the city's own Stripe account), with the reason. */}
+              refuse it (no 1.93 on this API, the city's own Stripe account, or the master switch off), with the reason. */}
+          {!reason && masterOff ? <span className="text-xs text-deep-green/55" data-testid={`city193-stamp-off-${c.id}`}>{STAMP_OFF}</span> : null}
           <button type="button" data-testid={`city193-stamp-${c.id}`}
-            disabled={!!reason || busy === c.id} title={reason ?? "Dry run first: see what would change before anything does"}
+            disabled={!!reason || masterOff || busy === c.id} title={reason ?? (masterOff ? `${STAMP_OFF}: MatchDay refuses this until it is on` : null) ?? "Dry run first: see what would change before anything does"}
             onClick={() => { setErr(null); setResult(null); setApply({ city: c, phase: "ask" }); }}
             className="rounded-lg px-2.5 py-1 text-xs font-semibold text-deep-green ring-1 ring-cream-line disabled:cursor-not-allowed disabled:opacity-40">
             Apply to existing matches

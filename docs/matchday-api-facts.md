@@ -10613,3 +10613,21 @@ production GETs 2.5 s apart (`/admin/offers/page`; `/matches/{id}/check-in/list`
   notes, each only when sent, and answers `notApplied193: [{key,label,sent,read}]`. Not seen firing live (everything landed).
 - Match panel: a cleared field number (sent `""`, stored null) or one with a trailing space is no longer reported
   NOT APPLIED (`sameFieldNumber`). Guard-suite only; not exercised in the panel on staging.
+
+## 1.93 second review fixes: editor copy notes, Not a tournament, stamp with the switch off (2026-12-25)
+
+- CORRECTION to the entry above: until this commit the FULL EDITOR's copy never sent `ownNotes`. Its `meta` was built
+  from a list of keys without `ownNotes`, so `copiedOwnNotes(meta)` found nothing; only Master Schedule's copy carried
+  notes, and the guard suite covered only that path. Now `editorMeta193` keeps `ownNotes` from the source read and
+  `editorCopy193(state, meta)` builds what the copy adds (`src/lib/match193Fields.ts`); `scripts/month-and-copy-test.ts`
+  runs both halves and pins that `MatchEditor.tsx` uses them. Still NOT exercised live: no staging match has notes.
+- `notTournament` on also stops the automatic bump and keeps the tournament list from opening, on a match without the
+  1.93 rules too. Evidence: backend-193 3629e424, `apps/api/src/core/user-matches/user-matches.service.ts:342`
+  (`if (match.notTournament) return;`) and `apps/api/src/core/matches/tournament/tournament-rules.ts:122`. Read in
+  code only; whether production gets 3629e424 or later is UNKNOWN. The switch's help text says so, and the editor's
+  tournament line says "No tournament" while the switch is on.
+- Admin > 1.93 switches: "Apply to existing matches" is disabled while the master switch reads OFF (the backend
+  refuses every stamp then, dry run included: backend-193 `hold-rules.service.ts:99`, `:113`), with "1.93 is switched
+  off" beside it; a landed Keep today's payments change then says existing matches can be moved once 1.93 is on,
+  instead of offering the stamp. A switch that could not be read (UNKNOWN) leaves the button enabled. Not seen on
+  screen: staging's switch is on.

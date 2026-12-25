@@ -4,8 +4,9 @@
  * WHAT THE BACKEND HAS (backend-193 feature/1.93-waitlists, NOT on the production API yet):
  *   notTournament  boolean, default false (create-match.dto.ts :125; docs/1.93-tournament-flag.md).
  *                  A match shows as a tournament when its tournament list is open or it is playing as
- *                  4 teams; on, it never does. It changes only the label and the Find Match filter:
- *                  auto bump itself keeps working as set.
+ *                  4 teams; on, it never does. Since backend 3629e424 (2026-12-24) it ALSO stops the
+ *                  automatic bump to a tournament and keeps the tournament list from opening, on a
+ *                  match on today's rules too (user-matches.service.ts:342, tournament-rules.ts:122).
  *   fieldNumber    text up to 20 characters ("11", "3A"), trimmed, "" or null clears it
  *                  (create-match.dto.ts :141). The match page says "FIELD 11".
  *   featured       boolean, default false (create-match.dto.ts :209, UpdateMatchDto is its PartialType;
@@ -92,7 +93,7 @@ export function notTournamentShown(teamCount: number, isAutoBump: unknown): bool
 
 export const NOT_TOURNAMENT_LABEL = "Not a tournament";
 export const NOT_TOURNAMENT_HINT =
-  "This match shows as a tournament when its tournament list is open or it is playing as 4 teams. On: always show it as a normal match.";
+  "This match shows as a tournament when its tournament list is open or it is playing as 4 teams. On: always show it as a normal match. It also stops the automatic bump to a tournament and the tournament list, on today's matches too.";
 // Just the label, no help text under the switch (Ryan, 2026-12-20).
 export const FEATURED_LABEL = "Featured";
 export const NEW_MATCH_LABEL = "New match";
@@ -169,6 +170,28 @@ export function copiedOwnNotes(src: Data): string[] | null {
   if (!hasOwnNotes(src)) return null;
   const notes = (src![OWN_NOTES_KEY] as unknown[]).filter((n): n is string => typeof n === "string" && n.trim() !== "");
   return notes.length ? notes : null;
+}
+
+/* THE FULL EDITOR'S COPY, in two halves so the guard suite can run the whole path (Ryan, 2026-12-25).
+ * The editor keeps the source read in two places: the editable values in `state`, and the read-only ones in
+ * `meta`. Match notes are read-only there, so they must be IN meta or the copy has nothing to carry: meta was
+ * once built from a list without ownNotes and the copy sent no notes. */
+export const EDITOR_META_193_KEYS = ["holdRules", "holdState", "holds", "holdNames", "tournamentCheck", "cityTz", OWN_NOTES_KEY] as const;
+
+/** The read-only 1.93 values the full editor keeps from a match read. PRESENT OR ABSENT: absent = not on this backend yet. */
+export function editorMeta193(m: Data): Record<string, unknown> {
+  if (!m) return {};
+  return Object.fromEntries(EDITOR_META_193_KEYS.filter((k) => k in m).map((k) => [k, m[k]]));
+}
+
+/** What the full editor's copy adds to the create: every 1.93 value as the form shows it (Featured and New
+ *  match included), plus the source's own match notes from meta. */
+export function editorCopy193(state: Data, meta: Data): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of present193(state)) out[k] = state![k];
+  const notes = copiedOwnNotes(meta);
+  if (notes) out[OWN_NOTES_KEY] = notes;
+  return out;
 }
 
 /** Checks and normalises ownNotes in a create body, in place; the same rules as check193Writes. */

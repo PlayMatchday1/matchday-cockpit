@@ -482,5 +482,28 @@ console.log("\nTHE PRICE IS CENTS, AND NULL IS NOT ZERO");
   is("  an API without match notes is refused 409", f.checkOwnNotesWrite({ ownNotes: ["a"] }, { id: 1 })?.status, 409);
 }
 
+/* THE FULL EDITOR'S COPY CARRIES MATCH NOTES (second review, 2026-12-25). The editor's meta was built from a
+ * list without ownNotes, so its copy sent none while the suite only covered Master Schedule's buildCopyBody.
+ * Runtime over the two halves the editor uses (meta from the source read, then the copy), plus a source
+ * pairing because the component itself cannot run here: it must use both, and must not read notes any other way. */
+{
+  const f = f193;
+  const read = { id: 9, featured: true, isNewMatch: false, notTournament: true, fieldNumber: "3A", minPlayers4Team: 24,
+    ownNotes: ["Use the north gate", " "], notes: ["Field note", "Use the north gate"], holdRules: true };
+  const state = Object.fromEntries(f.present193(read).map((k) => [k, (read as Record<string, unknown>)[k]]));
+  const meta = { id: read.id, ...f.editorMeta193(read) };
+  is("193 editor copy: meta keeps the source's own notes", JSON.stringify(meta.ownNotes), JSON.stringify(read.ownNotes));
+  const sent = f.editorCopy193(state, meta);
+  is("  the copy sends them, blank ones dropped", JSON.stringify(sent.ownNotes), JSON.stringify(["Use the north gate"]));
+  is("  the field's notes are not copied", "notes" in sent, false);
+  is("  Featured and New match go as the form shows them", `${sent.featured}|${sent.isNewMatch}`, "true|false");
+  is("  a source with no notes sends no key", "ownNotes" in f.editorCopy193(state, { id: 9, ...f.editorMeta193({ ...read, ownNotes: [] }) }), false);
+  is("  an API without match notes sends no key", "ownNotes" in f.editorCopy193({}, { id: 9, ...f.editorMeta193({ id: 9 }) }), false);
+  const ED = readFileSync("src/app/(internal)/match-ops/matches/[id]/MatchEditor.tsx", "utf8");
+  is("  the editor builds meta with editorMeta193", /setMeta\(\{[\s\S]{0,900}?\.\.\.editorMeta193\(m\)/.test(ED), true);
+  is("  the editor's copy uses editorCopy193 on state and meta", /editorCopy193\(state, meta\)/.test(ED), true);
+  is("  and reads notes no other way", /copiedOwnNotes|OWN_NOTES_KEY/.test(ED), false);
+}
+
 console.log(`\nmonth-and-copy: ${pass} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log(`  FAILED: ${f}`); process.exit(1); }

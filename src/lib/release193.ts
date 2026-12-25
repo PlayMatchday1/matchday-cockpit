@@ -33,9 +33,11 @@ export type TournamentCheck = { spots: number; twoTeamMax: number; splits: boole
  * Max spots, 4 teams (a total, at least the minimum). Empty minimum: no tournament. It also needs auto
  * bump on and the 1.93 rules (tournamentCapable, :117). The older model (tournamentSpots, and a 4-team
  * box read as players per team and multiplied by 4) is gone from the backend and from here.
+ * "Not a tournament" on: never a tournament, whatever the numbers say (backend 3629e424: no bump, no list).
  * Worked out from the boxes as they stand. It does NOT judge the numbers: that is the backend's rule,
  * shown from tournamentCheck.message and from a refused save. */
-export function tournamentLine(min4: unknown, max4: unknown, on: { isAutoBump: unknown; holdRules: unknown }): string {
+export function tournamentLine(min4: unknown, max4: unknown, on: { isAutoBump: unknown; holdRules: unknown; notTournament?: unknown }): string {
+  if (on.notTournament === true) return "No tournament: Not a tournament is on, so this match is never bumped to one.";
   const n = min4 === "" || min4 == null ? null : Number(min4);
   if (n === null || !Number.isFinite(n)) return "No tournament: Min players, 4 teams is empty.";
   const top = max4 === "" || max4 == null ? 0 : Number(max4);

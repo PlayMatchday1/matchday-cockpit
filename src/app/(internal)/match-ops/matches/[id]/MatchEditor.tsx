@@ -22,7 +22,7 @@ import { supabase } from "@/lib/supabase";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL, NEW_MATCH_KEY, NEW_MATCH_LABEL,
   MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help,
-  OWN_NOTES_KEY, copiedOwnNotes, notLanded193Text } from "@/lib/match193Fields";
+  editorMeta193, editorCopy193, notLanded193Text } from "@/lib/match193Fields";
 /* A CREATE THAT LANDED WITH A 1.93 VALUE NOT AS SENT (the create route's notApplied193). The editor moves to
  * the new match straight after a create, so the sentence is handed over in sessionStorage and shown there. */
 const naKey = (matchId: unknown) => `me-193-not-applied-${String(matchId)}`;
@@ -411,7 +411,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       // The free first match switch, read-only here; a Copy match carries it (matchEditModel.ts firstMatchFreeOnCreate).
       ...(hasFirstMatchFree(m) ? { [FIRST_MATCH_FREE_KEY]: m[FIRST_MATCH_FREE_KEY] } : {}),
       // 1.93, read-only and PRESENT OR ABSENT (route pickMatch): absent = not on this backend yet
-      ...Object.fromEntries(["holdRules", "holdState", "holds", "holdNames", "tournamentCheck", "cityTz"].filter((k) => k in m).map((k) => [k, m[k]])) });
+      // plus the match's own notes, which a Copy match carries (match193Fields.ts editorMeta193)
+      ...editorMeta193(m) });
     // THE INVERTED-PAIR GUARD. A match whose end is on or before its start is reachable — the
     // server does not validate it — so both inputs are HELD and the reason is shown. Editing a
     // broken pair would rewrite it from a duration that is negative.
@@ -979,10 +980,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
      * Not a tournament, the field number, Min players, 4 teams, and Featured and New match too. The two
      * switches are on screen in the copy form, so what they show is what the new match gets; before this
      * they were shown and never sent. The route reads all of them back. */
-    for (const k of present193(state)) copied[k] = state![k];
-    /* THE SOURCE'S OWN MATCH NOTES travel with the copy (meta is the source read). */
-    const notes = copiedOwnNotes(meta);
-    if (notes) copied[OWN_NOTES_KEY] = notes;
+    /* THE SOURCE'S OWN MATCH NOTES travel with the copy too (meta keeps them from the source read). */
+    Object.assign(copied, editorCopy193(state, meta));
     const body = {
       match: {
         ...copied,
@@ -1504,7 +1503,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                 return (
                   <>
                     <div className="ladderNote" data-testid="me-tournament-line" style={{ marginTop: 4 }}>
-                      {tournamentLine(state[MIN_PLAYERS_4_KEY], state.maxTeamSize4Team, { isAutoBump: state.isAutoBump, holdRules: meta?.holdRules })}
+                      {tournamentLine(state[MIN_PLAYERS_4_KEY], state.maxTeamSize4Team, { isAutoBump: state.isAutoBump, holdRules: meta?.holdRules, notTournament: state[NOT_TOURNAMENT_KEY] })}
                     </div>
                     {min4Err
                       ? <div className="ladderNote bad" data-testid="me-min4-err" style={{ marginTop: 4 }}>{min4Err}</div>
