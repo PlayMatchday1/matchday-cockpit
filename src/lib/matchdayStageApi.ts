@@ -46,7 +46,7 @@ export type MatchdayEnv = "staging" | "production";
 export type ClientEnv = MatchdayEnv | "local";
 import { localModeOn, LOCAL_MDAPI_HOST, LOCAL_MDAPI_BASE_URL } from "./localMode";
 // Every request below goes through the MatchDay gate (global slot, breaker for reads, timeout).
-import { mdapiFetch, currentLane, MdapiGateBusyError, MdapiGateClosedError, type MdapiLane, type MdapiResponse } from "./mdapiGate";
+import { mdapiFetch, currentLane, envOfUrl, MdapiGateBusyError, MdapiGateClosedError, type MdapiLane, type MdapiResponse } from "./mdapiGate";
 
 // THE ALLOWLIST. Two hosts, each bound to a named environment. Compared on the
 // parsed URL host, exact-equality only.
@@ -588,6 +588,24 @@ export async function apiWrite<T = unknown>(env: ClientEnv, method: "POST" | "PU
     );
   }
   throw new WriteFailedError(res.status, `${method} ${url}: HTTP ${res.status} — rejected, write did not land. Body: ${JSON.stringify(text.slice(0, 200))}`, text.slice(0, REFUSAL_SNIPPET));
+}
+
+/* A TELNYX WEBHOOK SENT ON AS IT ARRIVED (src/lib/telnyxForward.ts, its only caller). Not apiWrite: the backend
+ * checks Telnyx's signature, not our sign-in, and the body must stay the exact text that was signed. Through the
+ * gate like every other request, on the write lane, which no breaker watches: a failed forward can never pause
+ * staff reads. One attempt; the caller's signal is the time limit. Returns the HTTP status. */
+export async function postSignedTelnyxWebhook(url: string, raw: string, signed: { signature: string; timestamp: string }, signal: AbortSignal): Promise<number> {
+  const env = envOfUrl(url);
+  if (env === "other" || (env === "local" && process.env.VERCEL)) throw new StageHostGuardError("Refusing to send a Telnyx webhook to a host that is not a MatchDay backend.");
+  const res = await mdapiFetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "telnyx-signature-ed25519": signed.signature, "telnyx-timestamp": signed.timestamp },
+    body: raw,
+    cache: "no-store",
+    redirect: "manual", // never follow a redirect with a player's text in the body
+    signal,
+  });
+  return res.status;
 }
 
 // STAGING ALIASES — hard-say "staging"; cannot reach production. Existing callers

@@ -23,6 +23,9 @@ export type AdminHold = {
   placeHoldAt?: string | null; fixCardBy?: string | null; captureBefore?: string | null;
   leftAt?: string | null; capturedAt?: string | null; releasedAt?: string | null;
   releaseReason?: string | null; lastError?: string | null; createdAt?: string | null;
+  /** The backend's own reading of the hold for staff (staff-holds.service.ts staffHoldStatus). ABSENT on an API
+   *  that does not send it yet (production, 2026-12-27): the label then comes from `state`, as before. */
+  staffStatus?: string | null;
 };
 
 export type TournamentCheck = { spots: number; twoTeamMax: number; splits: boolean; message: string | null };
@@ -56,8 +59,8 @@ export type HoldRow = {
   /** Where the hold sits: a booked spot, the full-match waitlist, or the tournament spots. */
   place: "Spot" | "Waitlist" | "Tournament spots";
   status: string; tone: Tone;
-  /** The answer to "was I charged?": Charged / Refunded / Not charged / Charging. */
-  charged: "Charged" | "Refunded" | "Refund on the way" | "Charging" | "Not charged";
+  /** The answer to "was I charged?": Charged / Credited / Refunded / Not charged / Charging. */
+  charged: "Charged" | "Credited" | "Refunded" | "Refund on the way" | "Charging" | "Not charged";
   /** Extra detail for the status (fix-by, hold date, release reason, the left-late time). */
   detail: string | null;
   spots: number;
@@ -82,10 +85,28 @@ const RELEASE_WORDS: Record<string, string> = {
   CARD_NOT_FIXED: "card not fixed in time",
 };
 
+/* THE LABEL COMES FROM staffStatus WHERE THE API SENDS IT (Ryan, 2026-12-27). A player whose price came back as
+ * MatchDay credit keeps a hold in state CAPTURED, so `state` alone read "Charged"; staffStatus says CREDITED.
+ * Each value reads with the words `state` already had here, except the three that `state` cannot tell apart:
+ * CREDITED, LEFT_CHARGED and LEFT_HOLD_KEPT. A missing value, or one not listed, falls back to `state`. */
+const STAFF_STATUS_AS: Record<string, string> = {
+  PAYING: "PENDING_CONFIRM", CARD_SAVED: "CARD_SAVED", CARD_PROBLEM: "CARD_FIX_NEEDED", HELD: "HELD",
+  LEFT_HOLD_KEPT: "LEFT_HOLD_KEPT", CHARGING: "CAPTURING", CHARGED: "CAPTURED", LEFT_CHARGED: "LEFT_CHARGED",
+  RELEASING: "RELEASING", RELEASED: "RELEASED", REFUNDING: "REFUNDING", REFUNDED: "REFUNDED",
+  CREDITED: "CREDITED", FAILED: "FAILED",
+};
+
 export function holdRow(h: AdminHold, who: string, fmtTime: (iso: string) => string): HoldRow {
   const t = (iso: string | null | undefined) => (iso ? fmtTime(iso) : null);
   let status: string, tone: Tone, charged: HoldRow["charged"], detail: string | null = null;
-  switch (h.state) {
+  const reads = (h.staffStatus && STAFF_STATUS_AS[h.staffStatus]) || h.state;
+  switch (reads) {
+    case "CREDITED":
+      status = "Credited"; tone = "muted"; charged = "Credited"; detail = h.capturedAt ? `charged ${t(h.capturedAt)}` : null; break;
+    case "LEFT_CHARGED":
+      status = "Left, charged"; tone = "ok"; charged = "Charged"; detail = h.capturedAt ? t(h.capturedAt) : null; break;
+    case "LEFT_HOLD_KEPT":
+      status = "Left, hold kept"; tone = "ok"; charged = "Not charged"; break;
     case "HELD":
       status = h.holdAmount > 0 ? "Held" : "Held (credit only)"; tone = "ok"; charged = "Not charged"; break;
     case "PENDING_CONFIRM":
@@ -117,7 +138,9 @@ export function holdRow(h: AdminHold, who: string, fmtTime: (iso: string) => str
     detail = RELEASE_WORDS[h.releaseReason] ?? h.releaseReason.toLowerCase().replace(/_/g, " ");
   }
   // A late leaver's hold is kept, and captured if the match makes (plan §19.1)
-  if (h.leftAt) detail = [detail, `left ${t(h.leftAt)}, kept until the match is made or cancelled`].filter(Boolean).join(" · ");
+  // Once credited or charged there is nothing kept any more, only the time they left.
+  const settled = reads === "CREDITED" || reads === "LEFT_CHARGED";
+  if (h.leftAt) detail = [detail, `left ${t(h.leftAt)}${settled ? "" : ", kept until the match is made or cancelled"}`].filter(Boolean).join(" · ");
   return {
     id: h.id, userId: h.userId, who, place: holdPlace(h), status, tone, charged, detail,
     spots: 1 + (h.guestUserMatchIds?.length ?? 0),

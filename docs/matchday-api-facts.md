@@ -10689,3 +10689,33 @@ rule is backend-193 `docs/1.93-plan.md` section 27.
   now control on 14211 and 14165, which it asks for only when the list row has `holdRules: true`
   (`gamedayApiShape.ts`).
 - NOT exercised: anything on production.
+
+## Credited holds and the STOP forward (staging and local, 2026-12-27)
+
+Branch `feature/1.93-ladders`, local only.
+
+- `GET admin/matches/:id` sends `staffStatus` on each item of `holds` on staging. Evidence: staging 14225 (cancelled)
+  read three holds with `state: CAPTURED`, `staffStatus: CREDITED`, `leftAt: null`. The values are backend-193
+  `apps/api/src/core/matches/holds/staff-holds.service.ts` `StaffHoldStatus`. The full match editor's Holds and
+  waitlist table takes its label from it (`src/lib/release193.ts` `STAFF_STATUS_AS`); 14225 now shows Credited three
+  times. A missing or unlisted value falls back to `state`, as before (`scripts/hold-labels-test.ts`). Production does
+  not send it yet (Ryan, 2026-12-27; not read here).
+- The backend's `POST /webhooks/telnyx` (backend-193 `apps/api/src/core/agreements/telnyx-webhook.controller.ts`,
+  `telnyx-signature.ts`; the controller is in production's commit b37f9aae, same 300 seconds) checks
+  `telnyx-signature-ed25519` over `<telnyx-timestamp>|<raw body>` with its own `TELNYX_PUBLIC_KEY`. No key: 503. Bad
+  signature, or a timestamp more than 300 seconds off either way: 403. Good call: 200 whatever it holds; only
+  `message.received` with a STOP or START word writes. A failed save: 500. Telnyx's `autoresponse_type` decides when
+  it says STOP or START, else the whole text must be the word (STOP, CANCEL, END, QUIT and the rest of
+  `sms-consent.ts`).
+- The same message twice writes once: `recordSmsReply` (`agreements.service.ts`) skips an account whose newest SMS
+  row already says so. It keeps no message id, so an OLD STOP delivered again after a START would be recorded again.
+  The Clubhouse therefore sends on only a message it has just stored, never a repeat delivery.
+- The forward is `src/lib/telnyxForward.ts`, run by `after()` in `api/webhooks/telnyx`: off while
+  `BACKEND_TELNYX_WEBHOOK_URL` is empty, one attempt, 3 seconds, only to the two MatchDay hosts at `/webhooks/telnyx`,
+  through the MatchDay gate on the write lane (no breaker, so a failed forward cannot pause staff reads).
+  Evidence: a build against a fake local database and a local receiver running the backend's own
+  `telnyxSignatureIsValid`, with made-up signed messages: answered 200 in 22 ms with a receiver that never replied and
+  in 25 ms with one answering 500; the message was stored each time; a repeat, a bad signature and a 6 minute old
+  message were not forwarded. NOT exercised: a real text, Vercel, or either deployed backend.
+- What a missed forward costs: that STOP is not in the backend's record. Nothing sends it again. Telnyx still blocks
+  the number itself (backend-193 `docs/1.93-plan.md` section 19.16).

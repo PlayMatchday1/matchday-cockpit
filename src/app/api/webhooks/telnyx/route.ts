@@ -18,7 +18,10 @@
 //      with direction=inbound, telnyx_message_id (deduped by partial
 //      unique index — replays are a no-op). Update thread
 //      last_message_at + last_message_preview (first 80 chars).
-//   6. Return 200 fast. No background work, no notifications.
+//   6. Return 200 fast.
+//   7. After the answer has gone, a stored message is sent on to the
+//      backend so it can record STOP and START (src/lib/telnyxForward).
+//      Off when BACKEND_TELNYX_WEBHOOK_URL is empty.
 //
 // Auth: signature verification is the ONLY auth — no bearer header,
 // no shared secret beyond the public key. Reject with 401 on any
@@ -29,10 +32,12 @@
 
 import { TelnyxWebhook, TelnyxWebhookVerificationError } from "telnyx";
 import { createClient } from "@supabase/supabase-js";
+import { after } from "next/server";
 import { normalizePhone, toNationalDigits } from "@/lib/phone";
 import { accountCityCode } from "@/lib/crmThreadCity";
 import { notifyInboundChatMessage } from "@/lib/crmPushNotify";
 import { writeThreadStatusLog } from "@/lib/crmThreadStatus";
+import { forwardTelnyxWebhook } from "@/lib/telnyxForward";
 
 export const runtime = "nodejs";
 export const maxDuration = 10;
@@ -280,6 +285,17 @@ export async function POST(req: Request) {
     }
     console.error("[crm:webhook] message insert failed", msgInsert.error);
     return Response.json({ error: "DB error" }, { status: 500 });
+  }
+
+  // STOP and START for the backend. after() runs this once Telnyx has its answer, so a slow or
+  // failed backend cannot hold up the chat or the 200. Only a message stored just now is sent on: a
+  // repeat delivery returned above. The try is for after() itself; the forward never throws.
+  try {
+    after(() => forwardTelnyxWebhook({
+      raw, signature: headers["telnyx-signature-ed25519"], timestamp: headers["telnyx-timestamp"], eventId,
+    }));
+  } catch {
+    console.warn(`[crm:webhook] forward to backend, event=${eventId}: could not be scheduled`);
   }
 
   // Web Push fan-out. notifyInboundChatMessage self-bounds at 2s

@@ -33,6 +33,7 @@ Add these to Vercel before merging. Order matches the test plan below.
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `TELNYX_API_KEY`               | Mission Control → API Keys. Used to authenticate outbound `messages.send`.                                                                                                         |
 | `TELNYX_PUBLIC_KEY`            | Mission Control → API Keys → "Public Key" (base64 Ed25519 key). Used to verify inbound webhook signatures. **Without this set, the webhook returns 500 and inbound SMS is lost.** |
+| `BACKEND_TELNYX_WEBHOOK_URL`   | The backend's address for player texts, `https://playmatchday.herokuapp.com/webhooks/telnyx`, so it can record STOP and START. Empty: nothing is sent on. Production scope only. See `src/lib/telnyxForward.ts`. |
 | `TELNYX_FROM_NUMBER`           | The new test number in E.164 (e.g. `+15125550123`). The Messages API uses this as the `from` for every outbound.                                                                   |
 | `TELNYX_MESSAGING_PROFILE_ID`  | *Not currently read.* Reserved — only needed if we later switch to number-pool sending.                                                                                            |
 

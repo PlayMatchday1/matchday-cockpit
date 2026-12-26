@@ -314,6 +314,11 @@ const NODE_SUITES = [
   "scripts/seam-stripped-test.ts",
   "scripts/matchops-auth-test.ts",
   "scripts/crm-push-test.ts",
+  // A player's text sent on to the backend for STOP and START: the exact signed bytes, only to MatchDay's hosts,
+  // off when the setting is empty, and never able to hold up or break the webhook. No player data in a log line.
+  "scripts/telnyx-forward-test.ts",
+  // What staff read a hold as: Charged, Credited, Not charged.
+  "scripts/hold-labels-test.ts",
   // THE PLAYER CHATS CONTEXT PANE. Every section header states its section's answer while shut, so
   // the summaries must be DERIVED from the rows under them — a header written separately goes stale
   // silently on a pane whose job is answering a billing question. Also rations the colour (a clean
