@@ -40,8 +40,8 @@ export const MIN_PLAYERS_4_MAX = 200;
  * docs/1.93-plan.md section 27, e9f14ba5, staging v993; NOT on the production API yet).
  * Five values per match at the spots-left ladder's own hours: fakeNeeded36h / 24h / 12h / 6h / 3h. Each is a
  * whole number of 1 or more, or null: null means no fake players while the match waits. The backend's default
- * is 2 at every step, on a create that leaves them out too. 0 is the BACKEND'S refusal, not repeated here: the
- * screens send what was typed and show MatchDay's own message.
+ * is 2 at every step, on a create that leaves them out too. A 0 is stopped before saving (FAKE_NEEDED_ZERO);
+ * any other refusal is MatchDay's, shown in its own words. A copy gets the default, not its source's values.
  * While the match waits, the job keeps "N more to play" at the value: fake players = minimum less real players
  * less the value (fakesToMake). Once the match is made this ladder stops and the spots-left ladder runs.
  * PRESENT OR ABSENT like every key here: a match only has the ladder when the API sent all five. */
@@ -90,10 +90,19 @@ export function hasFakeNeeded(m: Data): boolean {
   return !!m && FAKE_NEEDED_KEYS.every((k) => k in m && (m[k] === null || typeof m[k] === "number"));
 }
 
-/** A Spots to make value to send: a whole number, or null for an empty box. 0 passes: MatchDay refuses it
- *  in its own words, and that message is what the screen shows. */
+/** What a 0 in a Spots to make box is told, before anything is sent (Ryan, 2026-12-26). */
+export const FAKE_NEEDED_ZERO = "Use 1 or more, or leave it empty for no fake players.";
+
+/** A box holds a 0: stopped before saving, in the panel and again in the routes. */
+export function fakeNeededZero(v: unknown): boolean {
+  return v !== null && v !== undefined && v !== "" && Number(v) === 0;
+}
+
+/** A Spots to make value to send: a whole number of 1 or more, or null for an empty box. A 0 is refused here
+ *  with FAKE_NEEDED_ZERO and never sent; any other refusal is MatchDay's, shown in its own words. */
 export function cleanFakeNeeded(v: unknown): { ok: true; value: number | null } | { ok: false; error: string } {
   if (v === null || v === undefined || v === "") return { ok: true, value: null };
+  if (fakeNeededZero(v)) return { ok: false, error: FAKE_NEEDED_ZERO };
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0) return { ok: false, error: `${FAKE_NEEDED_LABEL} must be a whole number, or empty.` };
   return { ok: true, value: v };
 }
@@ -112,11 +121,13 @@ export function fakeNeededOnDefault(m: Data): boolean {
   return !!m && FAKE_NEEDED_KEYS.every((k) => m[k] === FAKE_NEEDED_DEFAULT);
 }
 
-/** The Spots to make values a copy carries: the source's own five, empty ones as null, so a copy of a match
- *  with an emptied step does not come back at the backend's 2. Nothing when the API has no such ladder. */
-export function copiedFakeNeeded(src: Data): Record<string, number | null> {
+/** The Spots to make values a COPY gets: the default, 2 at every step, NEVER the source's (Ryan, 2026-12-26).
+ *  A hand change to "Spots to make now" also writes the later steps, so a source's values can be a last-minute
+ *  change and a copy must not inherit it. Sent explicitly, as a copy's spots-left ladder is (copyMatch.ts).
+ *  Nothing when the API has no such ladder. */
+export function copiedFakeNeeded(src: Data): Record<string, number> {
   if (!hasFakeNeeded(src)) return {};
-  return Object.fromEntries(FAKE_NEEDED_KEYS.map((k) => [k, src![k] as number | null]));
+  return Object.fromEntries(FAKE_NEEDED_KEYS.map((k) => [k, FAKE_NEEDED_DEFAULT]));
 }
 
 /** The value to send: a whole number 1 to 200, or null for an empty box. */
@@ -253,6 +264,8 @@ export function editorMeta193(m: Data): Record<string, unknown> {
 export function editorCopy193(state: Data, meta: Data): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of present193(state)) out[k] = state![k];
+  // The Spots to make ladder is never the source's on a copy: the default at every step (copiedFakeNeeded).
+  Object.assign(out, copiedFakeNeeded(state));
   const notes = copiedOwnNotes(meta);
   if (notes) out[OWN_NOTES_KEY] = notes;
   return out;
@@ -317,5 +330,5 @@ export function present193(m: Data): string[] {
  *  the full editor's. Not Featured and not New match: staff pick each one. The full editor's copy form shows
  *  both switches and sends them as shown (present193, MatchEditor createMatch). */
 export function copied193(m: Data): string[] {
-  return present193(m).filter((k) => k !== FEATURED_KEY && k !== NEW_MATCH_KEY);
+  return present193(m).filter((k) => k !== FEATURED_KEY && k !== NEW_MATCH_KEY && !(FAKE_NEEDED_KEYS as readonly string[]).includes(k));
 }

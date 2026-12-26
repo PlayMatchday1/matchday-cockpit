@@ -41,7 +41,7 @@ import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch,
   MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber, AUTO_BUMP_HINT_193, AUTO_BUMP_HINT_TODAY,
-  FAKE_NEEDED_KEYS, FAKE_NEEDED_DEFAULT, fakeNeededKey, hasFakeNeeded, fakesToMake } from "@/lib/match193Fields";
+  FAKE_NEEDED_KEYS, FAKE_NEEDED_DEFAULT, FAKE_NEEDED_ZERO, fakeNeededZero, fakeNeededKey, hasFakeNeeded, fakesToMake } from "@/lib/match193Fields";
 import type { PlayersNeeded } from "@/lib/playersNeeded";
 import { FAKE_PLAYERS_AT_LIMIT } from "@/lib/matchdayMessage";
 import type { TournamentCheck } from "@/lib/release193";
@@ -1118,6 +1118,11 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
       return;
     }
     setMgrConfirm(null);
+    /* A 0 IN A SPOTS TO MAKE BOX STOPS THE SAVE, before any write, roster ones included. */
+    if (hasMake && FAKE_NEEDED_KEYS.some((k) => fakeNeededZero(cur[k]))) {
+      setMakeErr(FAKE_NEEDED_ZERO); setToast(`Not saved: ${FAKE_NEEDED_ZERO} Nothing was sent.`);
+      return;
+    }
     setSaving(true); setToast(null); setWriteResults([]);
     let rosterLanded = 0;
     // CAPTURE THE MATCH DIFF FIRST. The roster batch below re-reads the match, and a re-read
@@ -1238,7 +1243,8 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
          * said in MatchDay's words, under the box as well as here. Every other failure reads as before. */
         const tm = typeof j.matchdayCode === "string" && j.matchdayCode.startsWith("TOURNAMENT_") && typeof j.matchdayMessage === "string" ? j.matchdayMessage : null;
         if (tm) setMin4Err(tm);
-        /* A refused Spots to make value (0): MatchDay's own message, under the ladder as well as here. */
+        /* A refused Spots to make value: MatchDay's own message, under the ladder as well as here. (A 0 never
+         * gets this far: it is stopped before the save.) */
         const mk = !tm && FAKE_NEEDED_KEYS.some((k) => k in changes) && typeof j.matchdayMessage === "string" && j.matchdayMessage ? j.matchdayMessage as string : null;
         if (mk) setMakeErr(mk);
         setToast(tm ? `Save failed: ${tm} Nothing in this save was applied to the match fields.`
@@ -1732,7 +1738,12 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                     );
                   })}
                 </div>
-                {makeErr && <span className="mp-help mp-help-bad" data-testid="mp-make-err">{makeErr}</span>}
+                {/* A 0 says so as it is typed; a refused save's message (MatchDay's own) shows otherwise. */}
+                {(() => {
+                  const zero = FAKE_NEEDED_KEYS.some((k) => fakeNeededZero(cur[k]));
+                  const text = zero ? FAKE_NEEDED_ZERO : makeErr;
+                  return text ? <span className="mp-help mp-help-bad" data-testid="mp-make-err" data-zero={zero ? "1" : "0"}>{text}</span> : null;
+                })()}
                 <span className="mp-lb mp-lbtag" style={{ margin: "12px 0 8px" }}>SPOTS LEFT <i className="mp-tag">ONCE MADE</i></span>
               </>
             )}

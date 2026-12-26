@@ -10664,21 +10664,28 @@ rule is backend-193 `docs/1.93-plan.md` section 27.
   fakePlayers: 7`. The match then read 3 at 36 H, 24 H, 12 H and 6 H (the 3 H step was emptied by the next test
   before it was read). One write, never retried, through `recordWrite`; LANDED is the re-read's `neededNow` being the number
   sent.
-- `PUT admin/matches/:id` with `fakeNeeded3h: 0` is refused: MatchDay said `fakeNeeded3h must not be less than 1`
-  (staging 14211, match panel). The Clubhouse sends 0 on and shows that message; it does not repeat the rule.
-  `fakeNeeded3h: null` LANDED and read back null.
+- `PUT admin/matches/:id` with `fakeNeeded3h: 0` is refused by MatchDay: it said `fakeNeeded3h must not be less
+  than 1` (staging 14211, match panel, before the change below). `fakeNeeded3h: null` LANDED and read back null.
+- A 0 is now stopped before saving (Ryan, 2026-12-26): the panel shows "Use 1 or more, or leave it empty for no fake
+  players." under the ladder as it is typed and Save sends nothing, and the match routes refuse it 400 with the same
+  words (`match193Fields.ts` `cleanFakeNeeded`). Evidence: staging 14211, 0 typed in the 6 H box and Save pressed, no
+  request left the page and the match still read `[3, 3, 3, 3, null]`; a direct PUT of `fakeNeeded6h: 0` to the
+  Clubhouse route answered 400 with that sentence. Any other refusal still shows MatchDay's own message.
 - A hand add past the limit: staging 14211 (minimum 10, 0 real, 7 fake), bulk add of 5 from the match panel, MatchDay
   said "This match needs 10 real players to be made and has 0. Fake players can fill it only up to one short of that,
   so it can hold 9 and has 7. You tried to add 5." Shown as it is (`matchdayMessage.ts` `fakeLimitSentence`). A
   rejected write now keeps 600 characters of MatchDay's body (`matchdayStageApi.ts` `REFUSAL_SNIPPET`); 200 cut that
   sentence's JSON short. The error message itself still quotes 200.
-- A copy carries the five values, an emptied step as null. Evidence: full editor copy of staging 14211 created
-  14212; the create sent `[3, 3, 3, 3, null]` and 14212 read back the same. Master Schedule's copy
-  (`copyMatch.ts` `buildCopyBody`) is covered by `scripts/month-and-copy-test.ts` only, not by a live copy.
-  The spots-left ladder is different: a copy gets the default ladder for its capacity, not the source's values
-  (`copyMatch.ts`, `scripts/fake-ladder-test.ts:215`).
+- A copy gets the DEFAULT, 2 at every step, never the source's values (Ryan, 2026-12-26: a hand change to Spots to
+  make now also writes the later steps, so a copy would inherit a last-minute change). Sent explicitly, the same way
+  a copy gets the default spots-left ladder (`copyMatch.ts`, `match193Fields.ts` `copiedFakeNeeded`). Evidence: full
+  editor copy of staging 14211 (reading `[3, 3, 3, 3, null]`) created 14214; the create sent `[2, 2, 2, 2, 2]` and
+  14214 read back the same, the source unchanged. Master Schedule's copy is covered by
+  `scripts/month-and-copy-test.ts` only, not by a live copy. (14212 was made earlier the same day, when a copy still
+  carried the source's values, and reads `[3, 3, 3, 3, null]`.)
+- A new match starts at 2 in every step with nothing sent. Evidence: staging 14213 created from field 10 in the full
+  editor; the create body had no `fakeNeeded` key and 14213 read back `[2, 2, 2, 2, 2]`.
 - The admin match LIST rows carry `holdRules`. Evidence: Gameday Ops on staging for 2026-12-27 drew the Spots to make
   now control on 14211 and 14165, which it asks for only when the list row has `holdRules: true`
   (`gamedayApiShape.ts`).
-- NOT exercised: a new match from a field starting at 2 in every step (the backend's default when the create leaves
-  them out, per section 27; the Clubhouse sends nothing), and anything on production.
+- NOT exercised: anything on production.

@@ -189,9 +189,10 @@ export function buildCopyBody(src: SourceMatch, target?: CopyTarget): Record<str
    * show on the copy anyway. */
   const notes = copiedOwnNotes(src);
   if (notes) out[OWN_NOTES_KEY] = notes;
-  /* THE SPOTS TO MAKE LADDER IS KEPT (Ryan, 2026-12-26): the source's five values as they are, an emptied
-   * step as null. A source without the keys (today's production API) sends nothing. Unlike the spots-left
-   * ladder above, which a copy gets at the default for its capacity. */
+  /* THE SPOTS TO MAKE LADDER IS THE DEFAULT, NOT THE SOURCE'S (Ryan, 2026-12-26): 2 at every step, sent
+   * explicitly, the same way a copy gets the default spots-left ladder above. A hand change to "Spots to make
+   * now" writes the later steps too, so the source's values can be a last-minute change. A source without the
+   * keys (today's production API) sends nothing. */
   Object.assign(out, copiedFakeNeeded(src));
   return out;
 }
