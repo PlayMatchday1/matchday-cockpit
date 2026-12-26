@@ -9,7 +9,8 @@
  * Also the city directory's two filters, because "Philadelphia appears, El Paso and New York do
  * not" is the whole of what Ryan asked the city lists to do (2026-10-28).
  */
-import { newMatchTemplate, newMatchBody, missingForNewMatch, NEW_MATCH_TEAMS, autoCancelLeadOnSwitch } from "../src/lib/newMatchFromField";
+import { newMatchTemplate, newMatchBody, missingForNewMatch, NEW_MATCH_TEAMS, autoCancelLeadOnSwitch, tournamentPrefill } from "../src/lib/newMatchFromField";
+import { minPlayers4Help } from "../src/lib/match193Fields";
 import { buildCityDirectory, citiesWithFields, fieldFormCities } from "../src/lib/cityDirectory";
 import { timezoneFor } from "../src/lib/cityTimezones";
 import { normalizeCityName } from "../src/lib/cityNormalization";
@@ -53,6 +54,17 @@ is("  no null is sent for an unset manager", "managerId" in b, false);
 is("  no null is sent for the add-on spot price", "additionalSpotPrice" in b, false);
 is("  no null rung is sent (the route fills the default ladder)", "fakeSpotLeft36h" in b, false);
 is("  pre-filled settings travel", [b.autoCanceled, b.autoCanceledMinutes, b.isFreeMember, b.guestCount], [true, 60, true, 10]); // 75 -> 60: the 1.93 default (Ryan, 2026-12-13)
+
+console.log("\nA NEW 12 v 12 MATCH GETS 24 / 28 / 40 (Ryan, 2026-12-26)");
+const tpl193 = { ...tpl, minPlayers4Team: null };
+is("  capacity 24, empty boxes: all three", tournamentPrefill({ ...tpl193, maxPlayerCount: 24 }), { maxTeamSize2Team: 24, minPlayers4Team: 28, maxTeamSize4Team: 40 });
+is("  a box that holds a value is left alone (0 included)", tournamentPrefill({ ...tpl193, maxPlayerCount: 24, maxTeamSize2Team: 24, maxTeamSize4Team: 0 }), { minPlayers4Team: 28 });
+is("  an API without Min players, 4 teams gets no such key", tournamentPrefill({ ...tpl, maxPlayerCount: 24 }), { maxTeamSize2Team: 24, maxTeamSize4Team: 40 });
+is("  another size fills nothing", tournamentPrefill({ ...tpl193, maxPlayerCount: 18 }), {});
+is("  a blank capacity fills nothing", tournamentPrefill(tpl193), {});
+is("  help: auto bump on", minPlayers4Help(28, true), "Becomes a tournament at 28 players");
+is("  help: auto bump off says so", minPlayers4Help(28, false), "Tournament at 28 players, only with auto bump on: it is off");
+is("  help: empty", minPlayers4Help(null, false), "Empty: this match can't become a tournament");
 
 console.log("\nAUTO-CANCEL SWITCHED ON: 60 ONLY WHERE NO LEAD IS SET (1.93)");
 is("  on, blank lead -> 60", autoCancelLeadOnSwitch(true, ""), 60);

@@ -83,6 +83,29 @@ export const NEW_MATCH_REQUIRED: readonly (readonly [string, string])[] = [
 
 export const NEW_MATCH_TEAMS = 2;
 
+/* THE TOURNAMENT NUMBERS OF A NEW 12 v 12 MATCH (Ryan, 2026-12-26): Max spots, 2 teams 24, Min players,
+ * 4 teams 28, Max spots, 4 teams 40. All three are whole-match TOTALS. They pass the backend's rule
+ * (28 is above 24, 40 is at least 28; tournament-rules.ts tournamentNumbersError).
+ * ONLY 12 v 12 HAS DEFAULTS. No rule for another size has been given, so another size fills nothing
+ * and the operator types the numbers, as before. A DEFAULT ONLY: it fills empty boxes on a new match,
+ * never a box that holds a value, never a copy and never an existing match. The numbers alone do not
+ * make a tournament: that also needs auto bump on, which a new match starts with off. */
+export const PREFILL_12V12_CAPACITY = 24;
+export const PREFILL_12V12: Readonly<Record<string, number>> = { maxTeamSize2Team: 24, [MIN_PLAYERS_4_KEY]: 28, maxTeamSize4Team: 40 };
+
+/** The boxes to fill on a new match from a field: the 12 v 12 numbers, for each box that is still
+ *  empty, when Capacity now is 24. Min players, 4 teams only where this API has it. Empty otherwise. */
+export function tournamentPrefill(state: Record<string, unknown>): Record<string, number> {
+  if (Number(state.maxPlayerCount) !== PREFILL_12V12_CAPACITY) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(PREFILL_12V12)) {
+    if (k === MIN_PLAYERS_4_KEY && !hasMinPlayers4(state)) continue;
+    const cur = state[k];
+    if (cur === null || cur === undefined || cur === "") out[k] = v;
+  }
+  return out;
+}
+
 /** The match the editor opens on: every editable key, the field set, the defaults above, the rest
  *  null. Shaped like the detail route's pickMatch output so MatchEditor.ingest takes it unchanged. */
 export function newMatchTemplate(field: { id: number; title: string; cityName: string | null }): Data {

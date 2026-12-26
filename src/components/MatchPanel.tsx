@@ -40,7 +40,7 @@ import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch,
-  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber } from "@/lib/match193Fields";
+  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber, AUTO_BUMP_HINT_193, AUTO_BUMP_HINT_TODAY } from "@/lib/match193Fields";
 import type { TournamentCheck } from "@/lib/release193";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
@@ -1766,7 +1766,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
             </div>
 
             <Toggle id="mp-bump" on={!!cur.isAutoBump} dirty={isDirty("isAutoBump")} onToggle={(v) => setField("isAutoBump", v)}
-              title="Auto bump to tournament" sub="Grow the match to a tournament if it fills" />
+              title="Auto bump to tournament" sub={hasMinPlayers4(orig) ? AUTO_BUMP_HINT_193 : AUTO_BUMP_HINT_TODAY} />
             {/* 1.93 NOT A TOURNAMENT: on a 4-team or auto-bump match, where the API has it (match193Fields.ts). */}
             {hasNotTournament(orig) && notTournamentShown(teamCount, cur.isAutoBump) && (
               <Toggle id="mp-not-tournament" on={cur[NOT_TOURNAMENT_KEY] === true} dirty={isDirty(NOT_TOURNAMENT_KEY)}
@@ -1825,7 +1825,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                       <button type="button" data-testid="mp-min4-up" aria-label="Raise the tournament minimum"
                         disabled={v != null && v >= MIN_PLAYERS_4_MAX} onClick={() => setMin4(up)}>+</button>
                     </span>
-                    <span className="mp-help" data-testid="mp-min4-help">{minPlayers4Help(v)}</span>
+                    <span className="mp-help" data-testid="mp-min4-help">{minPlayers4Help(v, !!cur.isAutoBump)}</span>
                     {min4Err && <span className="mp-help mp-help-bad" data-testid="mp-min4-err">{min4Err}</span>}
                     {!min4Err && !numbersDirty && tc?.message && <span className="mp-help mp-help-bad" data-testid="mp-min4-check">{tc.message}</span>}
                   </label>

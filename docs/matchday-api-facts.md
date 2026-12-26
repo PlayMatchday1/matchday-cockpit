@@ -10631,3 +10631,17 @@ production GETs 2.5 s apart (`/admin/offers/page`; `/matches/{id}/check-in/list`
   off" beside it; a landed Keep today's payments change then says existing matches can be moved once 1.93 is on,
   instead of offering the stamp. A switch that could not be read (UNKNOWN) leaves the button enabled. Not seen on
   screen: staging's switch is on.
+
+## 1.93 ship: tournament numbers for a new 12 v 12 match, auto bump wording (2026-12-26)
+
+- A new match from a field whose Capacity now becomes 24 gets Max spots, 2 teams 24, Min players, 4 teams 28 and
+  Max spots, 4 teams 40 in the boxes that are still empty (Ryan, 2026-12-26; `src/lib/newMatchFromField.ts`
+  `tournamentPrefill`, used by `MatchEditor.tsx`; assertions in `scripts/new-match-from-field-test.ts`). Only 12 v 12:
+  no rule for another size has been given, so another size fills nothing. Never a copy, never an existing match.
+  Not exercised with a real create.
+- On the 1.93 rules a match becomes a tournament only with auto bump on and Min players, 4 teams set, with good
+  numbers. Evidence: backend-193 `apps/api/src/core/matches/tournament/tournament-rules.ts:117` (`tournamentCapable`).
+  A match on today's rules still grows to 4 teams when it fills with auto bump on. Evidence: backend-193
+  `apps/api/src/core/user-matches/user-matches.service.ts:351` (`if (match.holdRules) return;`) and `:354`. Read in
+  code at e9f14ba5 only; that production's v454 (b37f9aae) has the same lines is UNKNOWN. The auto bump help text
+  says both, and the line under Min players, 4 teams says when auto bump is off.

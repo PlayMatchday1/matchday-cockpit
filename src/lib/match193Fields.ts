@@ -79,12 +79,20 @@ export function cleanMinPlayers4(v: unknown): { ok: true; value: number | null }
   return { ok: true, value: v };
 }
 
-/** The line under the box: what the number means, or what empty means. */
-export function minPlayers4Help(v: unknown): string {
+/** The line under the box: what the number means, or what empty means. A number makes a tournament only
+ *  with auto bump on (tournament-rules.ts tournamentCapable), so with it off the line says so. */
+export function minPlayers4Help(v: unknown, isAutoBump?: unknown): string {
   const c = cleanMinPlayers4(v);
   if (!c.ok) return c.error;
-  return c.value === null ? "Empty: this match can't become a tournament" : `Becomes a tournament at ${c.value} players`;
+  if (c.value === null) return "Empty: this match can't become a tournament";
+  return isAutoBump === false ? `Tournament at ${c.value} players, only with auto bump on: it is off` : `Becomes a tournament at ${c.value} players`;
 }
+
+/* AUTO BUMP, IN WORDS THAT HOLD ON BOTH RULE SETS (Ryan, 2026-12-26). On the 1.93 rules a match becomes a
+ * tournament only with auto bump on AND Min players, 4 teams set (tournament-rules.ts tournamentCapable).
+ * A match on today's rules still grows when it fills (backend user-matches.service.ts :351 to :354). */
+export const AUTO_BUMP_HINT_193 = "On the 1.93 rules the match becomes a tournament only with this on and Min players, 4 teams set. On today's rules it grows when it fills.";
+export const AUTO_BUMP_HINT_TODAY = "Grow the match to a tournament if it fills";
 
 /** "Not a tournament" is offered only where a match could be one: 4 teams, or auto bump on. */
 export function notTournamentShown(teamCount: number, isAutoBump: unknown): boolean {

@@ -21,7 +21,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, notTournamentShown, present193, copied193, FEATURED_KEY, FEATURED_LABEL, NEW_MATCH_KEY, NEW_MATCH_LABEL,
-  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help,
+  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, AUTO_BUMP_HINT_193, AUTO_BUMP_HINT_TODAY,
   editorMeta193, editorCopy193, notLanded193Text } from "@/lib/match193Fields";
 /* A CREATE THAT LANDED WITH A 1.93 VALUE NOT AS SENT (the create route's notApplied193). The editor moves to
  * the new match straight after a create, so the sentence is handed over in sessionStorage and shown there. */
@@ -62,7 +62,7 @@ import { useAuth, canEditMatches } from "@/lib/useAuth";
 import { can } from "@/lib/capabilities";
 import { wallDate, wallTime, buildStartDate, shiftedEndDate, isInvertedPair } from "@/lib/matchWallClock";
 import { tzShift, tzLabelOfCity } from "@/lib/matchTimezone";
-import { missingForNewMatch, newMatchBody, autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES } from "@/lib/newMatchFromField";
+import { missingForNewMatch, newMatchBody, autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES, tournamentPrefill } from "@/lib/newMatchFromField";
 import { useMatchCategories } from "@/lib/useMatchCategories";
 import { tournamentLine, holdRows, holdTimeFormatter, type TournamentCheck, type AdminHold } from "@/lib/release193";
 
@@ -242,7 +242,7 @@ function specs(fields: FieldRow[], managers: { id: number; name: string; offCity
     { key: "autoCanceledMinutes", group: "auto", kind: "number", label: "Auto-cancel minutes", hint: `Minutes before kick-off. Default ${AUTO_CANCEL_DEFAULT_MINUTES}` },
     { key: "minPlayerCount", group: "auto", kind: "number", label: "Min players", hint: "Below this, it cancels" },
     { key: "isFreeMember", group: "auto", kind: "toggle", label: "Free to member", hint: "Members join special events at no charge" },
-    { key: "isAutoBump", group: "auto", kind: "toggle", label: "Auto bump to tourney", hint: "Grow the match to a tournament if it fills" },
+    { key: "isAutoBump", group: "auto", kind: "toggle", label: "Auto bump to tourney", hint: AUTO_BUMP_HINT_TODAY },
     // 1.93, rendered below Auto bump only on a 4-team or auto-bump match that the API has it for.
     { key: NOT_TOURNAMENT_KEY, group: "auto", kind: "toggle", label: NOT_TOURNAMENT_LABEL, hint: NOT_TOURNAMENT_HINT },
     // These are TOTAL SPOTS for each format, not team sizes, and not three ways of
@@ -614,6 +614,18 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     : v === null || v === undefined || v === "" ? "—" : String(v);
 
   const set = (k: string, v: unknown) => setState((s) => ({ ...(s as Data), [k]: v }));
+  /* A NEW MATCH SET TO 12 v 12 GETS ITS TOURNAMENT NUMBERS (newMatchFromField.ts tournamentPrefill): 24, 28
+   * and 40 into the boxes that are still empty. Only on a new match from a field, and only when Capacity
+   * now changes to 24, so a box the operator then clears stays cleared. */
+  const prefillCapacity = mode === "create" && !sourceId && !!fromFieldId ? state?.maxPlayerCount : undefined;
+  useEffect(() => {
+    if (prefillCapacity === undefined) return;
+    setState((s) => {
+      if (!s) return s;
+      const w = tournamentPrefill(s);
+      return Object.keys(w).length ? { ...s, ...w } : s;
+    });
+  }, [prefillCapacity]);
   /* MIN PLAYERS, 4 TEAMS (1.93): MatchDay's own words when it refuses the tournament numbers on a save or a
    * create. Cleared by the next attempt and by any change to the three numbers its rule reads. */
   const [min4Err, setMin4Err] = useState<string | null>(null);
@@ -1386,7 +1398,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
               {renderToggle(inGroup("auto").find((f) => f.key === "autoCanceled")!)}
               <div className="grid">{["autoCanceledMinutes", "minPlayerCount"].map((k) => renderField(inGroup("auto").find((f) => f.key === k)!))}</div>
               {renderToggle(inGroup("auto").find((f) => f.key === "isFreeMember")!)}
-              {renderToggle(inGroup("auto").find((f) => f.key === "isAutoBump")!)}
+              {renderToggle({ ...inGroup("auto").find((f) => f.key === "isAutoBump")!, hint: hasMinPlayers4(loaded) ? AUTO_BUMP_HINT_193 : AUTO_BUMP_HINT_TODAY })}
               {NOT_TOURNAMENT_KEY in state && notTournamentShown(teamCount, state.isAutoBump)
                 ? renderToggle(inGroup("auto").find((f) => f.key === NOT_TOURNAMENT_KEY)!) : null}
             </div>
@@ -1488,7 +1500,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                         <button type="button" data-testid="me-min4-plus" aria-label="Raise the tournament minimum"
                           disabled={v != null && v >= MIN_PLAYERS_4_MAX} onClick={() => set(MIN_PLAYERS_4_KEY, up)}>+</button>
                       </div>
-                      <span className="hint" data-testid="me-min4-help">{minPlayers4Help(v)}</span>
+                      <span className="hint" data-testid="me-min4-help">{minPlayers4Help(v, state.isAutoBump === true)}</span>
                     </div>
                   );
                 })()}
