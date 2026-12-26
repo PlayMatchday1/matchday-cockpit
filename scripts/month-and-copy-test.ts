@@ -505,5 +505,33 @@ console.log("\nTHE PRICE IS CENTS, AND NULL IS NOT ZERO");
   is("  and reads notes no other way", /copiedOwnNotes|OWN_NOTES_KEY/.test(ED), false);
 }
 
+/* THE SPOTS TO MAKE LADDER (Ryan, 2026-12-26; match193Fields.ts): five values a copy carries from both copy
+ * paths, an emptied step as null, and nothing at all against an API without the ladder. */
+{
+  const f = f193;
+  const ladder = { fakeNeeded36h: 4, fakeNeeded24h: 3, fakeNeeded12h: null, fakeNeeded6h: 2, fakeNeeded3h: 1 };
+  const src = { id: 9, name: "n", startDate: "2026-09-04T19:30:00.000Z", fieldId: 2, maxPlayerCount: 18, ...ladder };
+  const body = buildCopyBody(src);
+  is("spots to make: Master Schedule's copy carries the five values, null included", JSON.stringify(f.FAKE_NEEDED_KEYS.map((k) => body[k])), JSON.stringify([4, 3, null, 2, 1]));
+  is("  the emptied step is sent as null, not left out", "fakeNeeded12h" in body, true);
+  is("  none of the five is reported as dropped", droppedByCopy(src).some((k) => k.startsWith("fakeNeeded")), false);
+  const without = buildCopyBody({ id: 9, name: "n", startDate: "2026-09-04T19:30:00.000Z", fieldId: 2, maxPlayerCount: 18 });
+  is("  a source without the ladder sends none of the keys", f.FAKE_NEEDED_KEYS.some((k) => k in without), false);
+  is("  four of five keys is not a ladder", f.hasFakeNeeded({ ...ladder, fakeNeeded3h: undefined }), false);
+  const state = Object.fromEntries(f.present193(src).map((k) => [k, (src as Record<string, unknown>)[k]]));
+  const sent = f.editorCopy193(state, { id: 9 });
+  is("  the full editor's copy carries them too", JSON.stringify(f.FAKE_NEEDED_KEYS.map((k) => sent[k])), JSON.stringify([4, 3, null, 2, 1]));
+  is("  and its step two keeps them from the source", f.FAKE_NEEDED_KEYS.every((k) => f.copied193(src).includes(k)), true);
+  is("  the chip: minimum less real less the box", f.fakesToMake(10, 1, 2), 7);
+  is("  never below 0", f.fakesToMake(10, 9, 2), 0);
+  is("  an empty box means no fakes", f.fakesToMake(10, 1, null), 0);
+  const w: Record<string, unknown> = { fakeNeeded36h: "" };
+  is("  a write: an empty box goes as null", [f.check193Writes(w, src), w.fakeNeeded36h], [null, null]);
+  is("  0 is passed on for MatchDay to refuse in its own words", f.check193Writes({ fakeNeeded36h: 0 }, src), null);
+  is("  a fraction is refused 400 here", f.check193Writes({ fakeNeeded36h: 1.5 }, src)?.status, 400);
+  is("  an API without the ladder is refused 409, nothing sent", f.check193Writes({ fakeNeeded36h: 2 }, { id: 1 })?.status, 409);
+  is("  on the default: 2 at every step", [f.fakeNeededOnDefault({ fakeNeeded36h: 2, fakeNeeded24h: 2, fakeNeeded12h: 2, fakeNeeded6h: 2, fakeNeeded3h: 2 }), f.fakeNeededOnDefault(ladder)], [true, false]);
+}
+
 console.log(`\nmonth-and-copy: ${pass} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log(`  FAILED: ${f}`); process.exit(1); }

@@ -105,7 +105,7 @@ const rel = (p: string) => p.replace("src/app/api/", "");
 // EXACTLY the intended routes are on the read gate — no more (a further move must edit this test).
 // Round 1 moved 3; round 2 moved 9 more (6 reads + the 3 dual-gate routes whose GET moved and whose
 // write stayed) — the ban route is on the read gate too, but with a MANAGE PLAYERS check on top.
-is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", importsMatchOpsRead.map(rel).sort(), [
+is("authenticateMatchOpsRead is imported by EXACTLY the 24 intended routes", importsMatchOpsRead.map(rel).sort(), [
   /* 0195 — THE THREE MEMBERSHIP WRITES. On this gate, like the strikes and ban routes, because a
    * confined operator must be refused against the SERVER's copy of the player rather than merely
    * finding the control missing from a page — and this gate is what hands the route its scope.
@@ -233,6 +233,9 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 23 intended routes", imp
   // A blank match on a field, for the editor (2026-10-28). READ-ONLY: the write is matches/create,
   // which stays on EDIT MATCHES. Confinement is applied to the fieldId inside the route.
   "matchday/[env]/matches/template/route.ts",
+  // SPOTS TO MAKE NOW (2026-12-26): one match's players-needed reading. GET on the read gate, bounded by
+  // assertMatchInScope; the PUT (players-needed-now) is on the editMatches capability, as the fakes route is.
+  "matchday/[env]/matches/[id]/players-needed/route.ts",
 ].sort());
 // ITEMISED: this asserted that exactly THREE routes still carried both gates — a read on Match Ops
 // and a write on is_admin. The dual gate is gone entirely: a write now reads the capability its

@@ -22,3 +22,16 @@ export function matchdayMessage(snippet: string | null | undefined): string | nu
 export function matchdayErrorCode(snippet: string | null | undefined): string | null {
   return /"errorCode"\s*:\s*"([A-Z0-9_]+)"/.exec(snippet ?? "")?.[1] ?? null;
 }
+
+/* FAKE_PLAYERS_AT_LIMIT (backend-193 docs/1.93-plan.md section 27): a hand add of fake players on a match
+ * waiting for its minimum, past one short of that minimum, answers 403 with a full sentence ("This match
+ * needs 10 real players to be made and has 4. ..."). The screens show that sentence as it is. Null for any
+ * other refusal, or when the sentence did not come whole. PURE. */
+export const FAKE_PLAYERS_AT_LIMIT = "FAKE_PLAYERS_AT_LIMIT";
+export function fakeLimitSentence(snippet: string | null | undefined): string | null {
+  if (matchdayErrorCode(snippet) !== FAKE_PLAYERS_AT_LIMIT) return null;
+  try {
+    const m = (JSON.parse((snippet ?? "").trim()) as Record<string, unknown>).message;
+    return typeof m === "string" && m.trim() ? m.trim() : null;
+  } catch { return null; }
+}

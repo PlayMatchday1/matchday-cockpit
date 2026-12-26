@@ -90,6 +90,10 @@ export class StageAuthError extends Error {
   constructor(message: string) { super(message); this.name = "StageAuthError"; }
 }
 // A non-GET that was cleanly rejected before it could apply. Safe: did not land.
+/* A rejected write keeps this much of MatchDay's body for the screens (bodySnippet); the error MESSAGE still
+ * quotes 200. 200 cut MatchDay's FAKE_PLAYERS_AT_LIMIT sentence short of its closing brace, so it could not be
+ * read as JSON (matchdayMessage.ts fakeLimitSentence). */
+const REFUSAL_SNIPPET = 600;
 export class WriteFailedError extends Error {
   status: number;
   bodySnippet: string;
@@ -583,7 +587,7 @@ export async function apiWrite<T = unknown>(env: ClientEnv, method: "POST" | "PU
       res.status,
     );
   }
-  throw new WriteFailedError(res.status, `${method} ${url}: HTTP ${res.status} — rejected, write did not land. Body: ${JSON.stringify(text.slice(0, 200))}`, text.slice(0, 200));
+  throw new WriteFailedError(res.status, `${method} ${url}: HTTP ${res.status} — rejected, write did not land. Body: ${JSON.stringify(text.slice(0, 200))}`, text.slice(0, REFUSAL_SNIPPET));
 }
 
 // STAGING ALIASES — hard-say "staging"; cannot reach production. Existing callers

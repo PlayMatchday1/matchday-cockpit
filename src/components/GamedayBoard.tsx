@@ -18,6 +18,8 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { envBadge } from "@/lib/matchEnvBadge";
 import { DRAWER_ENV } from "@/lib/matchEnv";
+import { NEEDED_NOW_MIN, neededNowMax, type PlayersNeeded } from "@/lib/playersNeeded";
+import { fakesToMake } from "@/lib/match193Fields";
 import { centsToDollars } from "@/lib/matchMoney";
 import MatchSidePanel, { MATCH_SIDE_PANEL_CSS } from "@/components/MatchSidePanel";
 import { useCrmConversationOptional } from "@/lib/crmConversation";
@@ -232,6 +234,20 @@ export default function GamedayBoard({
    * the minimum: step freely, nothing leaves the browser until Save. */
   /* ONE PENDING VALUE FOR THE ONE FAKE CONTROL: the spots-shown-as-left rung. */
   const [pendingSpots, setPendingSpots] = useState<Record<number, number>>({});
+  /* SPOTS TO MAKE NOW (1.93; src/lib/playersNeeded.ts). The server's reading per match, asked for only when a
+   * control block for a hold-rules match is on screen, once per match per load of the day; and the pending
+   * value of its stepper. null = asked and this API has no such reading. */
+  const [neededBy, setNeededBy] = useState<Record<number, PlayersNeeded | null>>({});
+  const [pendingNeeded, setPendingNeeded] = useState<Record<number, number>>({});
+  const neededAsked = useRef<Set<number>>(new Set());
+  const loadNeeded = useCallback((id: number, force = false) => {
+    if (!force && neededAsked.current.has(id)) return;
+    neededAsked.current.add(id);
+    void authFetch(`/api/matchday/${ENV}/matches/${id}/players-needed`).then(async (r) => {
+      const j = r.ok ? await r.json().catch(() => null) : null;
+      setNeededBy((p) => ({ ...p, [id]: j && j.present === true ? (j as PlayersNeeded) : null }));
+    }).catch(() => { neededAsked.current.delete(id); });
+  }, []);
   /* ── ONE PANEL, TWO TABS ──────────────────────────────────────────────────────────────────────
    * Not a second drawer. Open match chat opens the SAME panel on Chat; a row opens it on Details.
    * The tab is panel state, so switching does not unmount MatchPanel and unsaved edits survive —
@@ -660,6 +676,60 @@ export default function GamedayBoard({
     }
   };
 
+  /* SPOTS TO MAKE NOW: step, then one PUT (players-needed-now), never retried. The server sets the step in
+   * force and every later one and fixes the roster at once; the verdict is the route's read-back. */
+  // A refresh of the day re-reads the readings already on screen: a match that was made since must lose the control.
+  useEffect(() => {
+    for (const id of [...neededAsked.current]) {
+      if (matches.some((x) => x.id === id && x.holdRules === true)) loadNeeded(id, true); else neededAsked.current.delete(id);
+    }
+  }, [matches, loadNeeded]);
+  const stepNeeded = (id: number, d: number) => {
+    const pn = neededBy[id]; if (!pn || !pn.waitingForMinimum) return;
+    const saved = pn.neededNow;
+    const cur = pendingNeeded[id] ?? saved;
+    const next = cur == null ? NEEDED_NOW_MIN : Math.max(NEEDED_NOW_MIN, Math.min(neededNowMax(pn), cur + d));
+    if (next === cur) return;
+    setSaveState((p) => { const n = { ...p }; delete n[id]; return n; });
+    setPendingNeeded((p) => { const n = { ...p }; if (next === saved) delete n[id]; else n[id] = next; return n; });
+  };
+  const saveNeeded = async (id: number) => {
+    const m = matches.find((x) => x.id === id); if (!m) return;
+    const needed = pendingNeeded[id]; if (needed == null) return;
+    const clear = () => setPendingNeeded((p) => { const n = { ...p }; delete n[id]; return n; });
+    setSaveState((p) => ({ ...p, [id]: { s: "saving", msg: "Saving…" } }));
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      const res = await fetch(`/api/matchday/${ENV}/matches/${id}/players-needed`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ needed, source: "Gameday Ops · spots to make", matchName: m.name }),
+      });
+      const j = await res.json().catch(() => null);
+      const outcome = String(j?.outcome ?? "").toLowerCase();
+      if (j?.ambiguous || outcome === "unknown") {
+        setSaveState((p) => ({ ...p, [id]: { s: "unknown", msg: `UNKNOWN: the change may or may not have landed (${j?.error ?? `HTTP ${res.status}`}). Reload and check before saving again.` } }));
+        clear(); loadNeeded(id, true); return;
+      }
+      if (!res.ok) {
+        // A refusal is MatchDay's own sentence where it gave one (the route passes it as `error`).
+        setSaveState((p) => ({ ...p, [id]: { s: "failed", msg: `FAILED: ${j?.error ?? `HTTP ${res.status}`}` } }));
+        if (j?.present === true) setNeededBy((p) => ({ ...p, [id]: j as PlayersNeeded }));
+        return;
+      }
+      if (j?.present === true) setNeededBy((p) => ({ ...p, [id]: j as PlayersNeeded })); else loadNeeded(id, true);
+      const fk = typeof j?.fakePlayers === "number" ? ` \u00b7 ${j.fakePlayers} fake` : "";
+      setSaveState((p) => ({ ...p, [id]: outcome === "landed"
+        ? { s: "landed", msg: `LANDED: ${needed} to make${fk}` }
+        : { s: "failed", msg: `NOT APPLIED: MatchDay answered, but spots to make now reads ${j?.neededNow ?? "nothing"} rather than ${needed}.` } }));
+      clear();
+      await load(date, true);
+    } catch (e) {
+      setSaveState((p) => ({ ...p, [id]: { s: "unknown", msg: `UNKNOWN: ${e instanceof Error ? e.message : String(e)}. Reload and check before saving again.` } }));
+    }
+  };
+
   const stepSpots = (id: number, d: number) => {
     const m = matches.find((x) => x.id === id); if (!m) return;
     const cap = capacity(m) ?? 0, real = realCount(m);
@@ -1006,6 +1076,8 @@ export default function GamedayBoard({
                     <AlertBanner key={m.id} m={m} now={now}
                       pending={pendingMin[m.id] ?? null}
                       pendingSpots={pendingSpots[m.id] ?? null}
+                      needed={neededBy[m.id]} pendingNeeded={pendingNeeded[m.id] ?? null}
+                      onNeedLoad={loadNeeded} onStepNeeded={stepNeeded} onSaveNeeded={saveNeeded}
                       onStep={stepMin} onStepSpots={stepSpots}
                       onSave={saveMin} onSaveSpots={saveSpots}
                       onOpen={openDrawer} onChat={openChat}
@@ -1050,12 +1122,14 @@ export default function GamedayBoard({
                           <GRow key={m.id} m={m} now={now} selected={drawerId === m.id}
                             onOpen={openDrawer} money={money} atRiskRow={atRisk(m, now)}
                             expanded={adjusting[m.id] === true} onAdjust={toggleAdjust}
-                            hasPending={pendingMin[m.id] != null || pendingSpots[m.id] != null}
+                            hasPending={pendingMin[m.id] != null || pendingSpots[m.id] != null || pendingNeeded[m.id] != null}
                             cut={cutMarks[m.id] ?? null}
                             onCutSaved={(id, mark) => setCutMarks((p) => { const n = { ...p }; if (mark) n[id] = mark; else delete n[id]; return n; })}
                             ctl={{
                               pending: pendingMin[m.id] ?? null,
                               pendingSpots: pendingSpots[m.id] ?? null,
+                              needed: neededBy[m.id], pendingNeeded: pendingNeeded[m.id] ?? null,
+                              onNeedLoad: loadNeeded, onStepNeeded: stepNeeded, onSaveNeeded: saveNeeded,
                               onStep: stepMin, onStepSpots: stepSpots,
                               onSave: saveMin, onSaveSpots: saveSpots, onChat: openChat,
                               saveState: saveState[m.id],
@@ -1955,6 +2029,10 @@ const CSS = `
    324px to 498px and the banner from 101px to 180px at 1280. Spanning it sizes the two columns by
    the narrower pair and puts it on its own row, which is where three items want to sit anyway. */
 .gdo .gacts .gsave,.gdo .gacts .gdirection,.gdo .gacts [data-testid="gday-spotstep"]{grid-column:1 / -1}
+/* WHILE A MATCH WAITS FOR ITS MINIMUM there are two fake steppers, side by side on the second row: Spots to
+   make now (the active one, green border) and Spots left now. So the spots-left band stops spanning. */
+.gdo .gacts.gwaiting [data-testid="gday-spotstep"]{grid-column:auto}
+.gdo .gstep.gmake{border:2px solid #1f7a4d;padding:2px 3px 2px 10px}
 .gdo .gstep .glab{display:inline-flex;align-items:baseline;gap:3px;white-space:nowrap}
 .gdo .gstep .glab b{min-width:0;font-size:13.5px}
 .gdo .gstep .glab i{font-style:normal;font-size:11px;color:#66786E;font-weight:600}
@@ -2363,6 +2441,10 @@ function controlState(m: ApiMatch, now: number, pending: number | null, pendingS
  * prop set, because they are asking for an identical control. */
 type StepperProps = {
   m: ApiMatch; now: number; pending: number | null; pendingSpots: number | null;
+  /** Spots to make now: the server's reading (undefined = not read yet, null = this API has none), the
+   *  stepper's pending value, and the three handlers. */
+  needed: PlayersNeeded | null | undefined; pendingNeeded: number | null;
+  onNeedLoad: (id: number) => void; onStepNeeded: (id: number, d: number) => void; onSaveNeeded: (id: number) => void;
   onStep: (id: number, d: number) => void;
   onStepSpots: (id: number, d: number) => void;
   onSave: (id: number) => void; onSaveSpots: (id: number) => void;
@@ -2458,17 +2540,28 @@ function AlertBanner({ m, now, pending, pendingSpots, onOpen, ...ctl }: StepperP
  * other is already stepped. Local state here would have given one match two drafts.
  */
 function GdayControls({ m, now, pending, pendingSpots, onStep, onStepSpots,
-  onSave, onSaveSpots, onChat, saveState, canEdit, stepperReason }: StepperProps) {
+  onSave, onSaveSpots, onChat, saveState, canEdit, stepperReason,
+  needed, pendingNeeded, onNeedLoad, onStepNeeded, onSaveNeeded }: StepperProps) {
   const { real, cap, savedMin, shownMin, moved, shortNow,
           savedSpots, shownSpots, spotsMoved, spotsCeil } = controlState(m, now, pending, pendingSpots);
   const stop = (e: React.MouseEvent) => e.stopPropagation();
+  /* SPOTS TO MAKE NOW (1.93). Asked for only on a hold-rules match; shown only while the SERVER says the match
+   * is waiting for its minimum. Then it is the active control and "Spots left now" says "after it's made". */
+  const onRules = m.holdRules === true;
+  useEffect(() => { if (onRules) onNeedLoad(m.id); }, [onRules, m.id, onNeedLoad]);
+  const waiting = !!needed && needed.waitingForMinimum;
+  const savedNeeded = needed?.neededNow ?? null;
+  const shownNeeded = pendingNeeded ?? savedNeeded;
+  const neededMoved = waiting && pendingNeeded != null && pendingNeeded !== savedNeeded;
+  // Saved: the server's own fake count. Stepped: what the new number would put on the match.
+  const makeFakes = !waiting ? null : neededMoved ? fakesToMake(needed!.minPlayers, needed!.realPlayers, shownNeeded) : needed!.fakePlayers;
 
   return (
     /* ── THE ACTION AREA IS A 2x2 GRID ON DESKTOP, NOT A ROW ────────────────────────────────────
      * Four controls in one row measured 608px - half the banner - and crushed the text: the meta
      * line wrapped at 1500 and the banner grew to 187px at 1280. As a 2x2 it is 324px and the
      * banner holds at 101px down to 1280. On a phone it is one column of bands. */
-    <div className="gacts" data-testid="gday-acts" data-id={m.id} onClick={stop}>
+    <div className={"gacts" + (waiting ? " gwaiting" : "")} data-testid="gday-acts" data-id={m.id} onClick={stop}>
       <a className="gbtn" data-testid="gday-chat" data-chat-id={String(m.id)}
         href={`/match-ops/match-chats?chatId=${encodeURIComponent(String(m.id))}`}
         onClick={(e) => { stop(e); e.preventDefault(); onChat(m.id); }}>Open match chat</a>
@@ -2501,13 +2594,30 @@ function GdayControls({ m, now, pending, pendingSpots, onStep, onStepSpots,
        *
        * ONE CONTROL, NOT TWO. Setting a different value for the 3h band than for now is no longer
        * possible from here — accepted deliberately; the full ladder stays in the editor. */}
+      {waiting && (
+        <span className="gstep gmake" data-testid="gday-makestep"
+          title="How many more players the match shows as needed while it waits for its minimum, now and through to kickoff. Fewer to make means more fake players.">
+          <span className="glab">Spots to make now</span>
+          {neededMoved && <i className="gwas" data-testid="gday-make-was">was {savedNeeded ?? "none"}</i>}
+          <span className="sp" />
+          <i className="gtrail" data-testid="gday-make-fakes">{makeFakes == null ? "" : `${makeFakes} fake`}</i>
+          <button type="button" className="gsb" data-testid="gday-make-down" aria-label="Fewer spots to make"
+            disabled={!canEdit || shownNeeded == null || shownNeeded <= NEEDED_NOW_MIN}
+            onClick={(e) => { stop(e); onStepNeeded(m.id, -1); }}>−</button>
+          <b data-testid="gday-make-value">{shownNeeded ?? "\u2013"}</b>
+          <button type="button" className="gsb" data-testid="gday-make-up" aria-label="More spots to make"
+            disabled={!canEdit || (shownNeeded != null && shownNeeded >= neededNowMax(needed!))}
+            onClick={(e) => { stop(e); onStepNeeded(m.id, 1); }}>+</button>
+        </span>
+      )}
       <span className="gstep" data-testid="gday-spotstep"
         title="How many spots the match shows as left, now and through to kickoff. Fewer spots shown means more fake spots.">
         <span className="glab">Spots left now</span>
         {spotsMoved && <i className="gwas" data-testid="gday-spots-was">was {savedSpots}</i>}
         <span className="sp" />
-        {/* READ-ONLY. What the setting does to the match, not a second thing to adjust. */}
-        <i className="gtrail" data-testid="gday-spots-fakes">{fakesFor(cap, shownSpots, real)} fake</i>
+        {/* READ-ONLY. What the setting does to the match, not a second thing to adjust. While the match waits
+            for its minimum this ladder is not running yet, so the note says when it does. */}
+        <i className="gtrail" data-testid="gday-spots-fakes">{waiting ? "after it's made" : `${fakesFor(cap, shownSpots, real)} fake`}</i>
         <button type="button" className="gsb" data-testid="gday-spots-down" aria-label="Show fewer spots left"
           disabled={!canEdit || shownSpots <= 0}
           onClick={(e) => { stop(e); onStepSpots(m.id, -1); }}>−</button>
@@ -2533,6 +2643,14 @@ function GdayControls({ m, now, pending, pendingSpots, onStep, onStepSpots,
           {saveState?.s === "saving" ? "Saving…"
             : moved ? `Save min ${shownMin}`
             : `Save ${shownSpots} left`}
+        </button>
+      )}
+      {neededMoved && !moved && !spotsMoved && (
+        <button type="button" className="gpri gsave" data-testid="gday-save-make"
+          disabled={saveState?.s === "saving"}
+          title={`Sets spots to make to ${shownNeeded} now and through to kickoff. Fake players are added or dropped at once.`}
+          onClick={(e) => { stop(e); onSaveNeeded(m.id); }}>
+          {saveState?.s === "saving" ? "Saving…" : `Save ${shownNeeded} to make`}
         </button>
       )}
       {/* ONE SENTENCE, STATING WHAT PERSISTS. The old pair needed a paragraph explaining which

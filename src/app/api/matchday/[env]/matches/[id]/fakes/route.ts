@@ -31,6 +31,7 @@ import {
   apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, DeniedFieldError, DeniedEndpointError,
   ProductionWriteBoltedError, StageHostGuardError, StageConfigError, NotAuthorizedError, type MatchdayEnv,
 } from "@/lib/matchdayStageApi";
+import { fakeLimitSentence, FAKE_PLAYERS_AT_LIMIT } from "@/lib/matchdayMessage";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { realOccupancyFromRoster, rosterRowCounts, rosterRowIsFake } from "@/lib/gamedayModel";
 import { fakesFollowingSpotsLeft } from "@/lib/fakeLadder";
@@ -212,7 +213,11 @@ function errToResponse(e: unknown): Response {
   if (e instanceof DeniedEndpointError) return Response.json({ error: e.message, outcome: "failed" }, { status: 403 });
   if (e instanceof DeniedFieldError) return Response.json({ error: e.message, outcome: "failed" }, { status: 400 });
   if (e instanceof StageHostGuardError) return Response.json({ error: e.message, outcome: "failed" }, { status: 500 });
-  if (e instanceof WriteFailedError) return Response.json({ error: e.message, outcome: "failed" }, { status: e.status >= 400 && e.status < 600 ? e.status : 400 });
+  if (e instanceof WriteFailedError) {
+    // Past the limit on a match waiting for its minimum: MatchDay's own sentence, as it is.
+    const limit = fakeLimitSentence(e.bodySnippet);
+    return Response.json(limit ? { error: limit, matchdayMessage: limit, matchdayCode: FAKE_PLAYERS_AT_LIMIT, outcome: "failed" } : { error: e.message, outcome: "failed" }, { status: e.status >= 400 && e.status < 600 ? e.status : 400 });
+  }
   if (e instanceof StageConfigError) return Response.json({ error: e.message, outcome: "failed" }, { status: 500 });
   return Response.json({ error: e instanceof Error ? e.message : String(e), outcome: "unknown" }, { status: 500 });
 }

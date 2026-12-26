@@ -52,6 +52,10 @@ export function trimMatch(m: Raw) {
     fakeSpotLeft36h: num(m.fakeSpotLeft36h) ?? 0, fakeSpotLeft24h: num(m.fakeSpotLeft24h) ?? 0,
     fakeSpotLeft12h: num(m.fakeSpotLeft12h) ?? 0, fakeSpotLeft6h: num(m.fakeSpotLeft6h) ?? 0,
     fakeSpotLeft3h: num(m.fakeSpotLeft3h) ?? 0,
+    /* 1.93 HOLD RULES, only as a real boolean (absent on an API without them). The board asks for a match's
+     * Spots to make reading (players-needed) only when this is true: no other match can be waiting for its
+     * minimum, so no other match costs a request. */
+    ...(typeof m.holdRules === "boolean" ? { holdRules: m.holdRules } : {}),
     isAutoBump: !!m.isAutoBump, category: (m.category as string) ?? null, type: (m.type as string) ?? null,
     /* FREE FIRST MATCH (backend 1.89). Passed through ONLY as a real boolean: production does not
      * have the field yet, and absent must stay absent — the board marks "Not free" on an explicit

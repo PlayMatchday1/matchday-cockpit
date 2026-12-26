@@ -10645,3 +10645,40 @@ production GETs 2.5 s apart (`/admin/offers/page`; `/matches/{id}/check-in/list`
   `apps/api/src/core/user-matches/user-matches.service.ts:351` (`if (match.holdRules) return;`) and `:354`. Read in
   code at e9f14ba5 only; that production's v454 (b37f9aae) has the same lines is UNKNOWN. The auto bump help text
   says both, and the line under Min players, 4 teams says when auto bump is off.
+
+## Spots to make: the fake ladder while a match waits for its minimum (staging, 2026-12-26)
+
+Branch `feature/1.93-ladders`, local only. Backend e9f14ba5 on matchday-stage v993; NOT on the production API. The
+rule is backend-193 `docs/1.93-plan.md` section 27.
+
+- `GET admin/matches/:id` carries `fakeNeeded36h`, `24h`, `12h`, `6h`, `3h`: a number of 1 or more, or null.
+  Evidence: staging 14211 through `GET /api/matchday/staging/matches/14211`, read `[3, null, null, null, null]`.
+  A match has the ladder only when all five keys are there (`src/lib/match193Fields.ts` `hasFakeNeeded`); without
+  them no control is drawn and nothing is sent.
+- `GET admin/matches/:id/players-needed` on staging 14211 answered `markInForce: 24, neededNow: null,
+  waitingForMinimum: true, minPlayers: 10, realPlayers: 0, fakePlayers: 0`. Staging 14210 and 14203 answered
+  `waitingForMinimum: false`. The Clubhouse route is `/api/matchday/{env}/matches/{id}/players-needed`; an upstream
+  404 (an API without the route) answers `{ present: false }`. The 404 case was NOT exercised: production was not
+  called.
+- `PUT admin/matches/:id/players-needed-now {"needed": 3}` on staging 14211: LANDED, read back `neededNow: 3,
+  fakePlayers: 7`. The match then read 3 at 36 H, 24 H, 12 H and 6 H (the 3 H step was emptied by the next test
+  before it was read). One write, never retried, through `recordWrite`; LANDED is the re-read's `neededNow` being the number
+  sent.
+- `PUT admin/matches/:id` with `fakeNeeded3h: 0` is refused: MatchDay said `fakeNeeded3h must not be less than 1`
+  (staging 14211, match panel). The Clubhouse sends 0 on and shows that message; it does not repeat the rule.
+  `fakeNeeded3h: null` LANDED and read back null.
+- A hand add past the limit: staging 14211 (minimum 10, 0 real, 7 fake), bulk add of 5 from the match panel, MatchDay
+  said "This match needs 10 real players to be made and has 0. Fake players can fill it only up to one short of that,
+  so it can hold 9 and has 7. You tried to add 5." Shown as it is (`matchdayMessage.ts` `fakeLimitSentence`). A
+  rejected write now keeps 600 characters of MatchDay's body (`matchdayStageApi.ts` `REFUSAL_SNIPPET`); 200 cut that
+  sentence's JSON short. The error message itself still quotes 200.
+- A copy carries the five values, an emptied step as null. Evidence: full editor copy of staging 14211 created
+  14212; the create sent `[3, 3, 3, 3, null]` and 14212 read back the same. Master Schedule's copy
+  (`copyMatch.ts` `buildCopyBody`) is covered by `scripts/month-and-copy-test.ts` only, not by a live copy.
+  The spots-left ladder is different: a copy gets the default ladder for its capacity, not the source's values
+  (`copyMatch.ts`, `scripts/fake-ladder-test.ts:215`).
+- The admin match LIST rows carry `holdRules`. Evidence: Gameday Ops on staging for 2026-12-27 drew the Spots to make
+  now control on 14211 and 14165, which it asks for only when the list row has `holdRules: true`
+  (`gamedayApiShape.ts`).
+- NOT exercised: a new match from a field starting at 2 in every step (the backend's default when the create leaves
+  them out, per section 27; the Clubhouse sends nothing), and anything on production.

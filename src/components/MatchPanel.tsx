@@ -40,7 +40,10 @@ import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch,
-  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber, AUTO_BUMP_HINT_193, AUTO_BUMP_HINT_TODAY } from "@/lib/match193Fields";
+  MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber, AUTO_BUMP_HINT_193, AUTO_BUMP_HINT_TODAY,
+  FAKE_NEEDED_KEYS, FAKE_NEEDED_DEFAULT, fakeNeededKey, hasFakeNeeded, fakesToMake } from "@/lib/match193Fields";
+import type { PlayersNeeded } from "@/lib/playersNeeded";
+import { FAKE_PLAYERS_AT_LIMIT } from "@/lib/matchdayMessage";
 import type { TournamentCheck } from "@/lib/release193";
 import { centsToDollars, dollarsToCents } from "@/lib/matchMoney";
 import {
@@ -98,6 +101,8 @@ const STAGED_KEYS = [
   /* 1.93, ABSENT ON PRODUCTION, the same way (match193Fields.ts): Not a tournament, the field number and
    * Featured. Seeded null when the API has none, equal to the absent original, and their controls not rendered. */
   "notTournament", "fieldNumber", "featured", "isNewMatch", "minPlayers4Team",
+  /* The Spots to make ladder (match193Fields.ts), absent the same way. An empty box is null, and null is sent. */
+  "fakeNeeded36h", "fakeNeeded24h", "fakeNeeded12h", "fakeNeeded6h", "fakeNeeded3h",
   "maxPlayerCount",
   "fakeSpotLeft36h", "fakeSpotLeft24h", "fakeSpotLeft12h", "fakeSpotLeft6h", "fakeSpotLeft3h",
   "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", "maxTeamSize2Team", "maxTeamSize4Team",
@@ -111,6 +116,8 @@ const LABELS: Record<string, string> = {
   notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL, featured: FEATURED_LABEL, isNewMatch: NEW_MATCH_LABEL, minPlayers4Team: MIN_PLAYERS_4_LABEL,
   maxPlayerCount: "Max players", fakeSpotLeft36h: "Shown-left 36 H", fakeSpotLeft24h: "Shown-left 24 H",
   fakeSpotLeft12h: "Shown-left 12 H", fakeSpotLeft6h: "Shown-left 6 H", fakeSpotLeft3h: "Shown-left 3 H",
+  fakeNeeded36h: "Spots to make 36 H", fakeNeeded24h: "Spots to make 24 H", fakeNeeded12h: "Spots to make 12 H",
+  fakeNeeded6h: "Spots to make 6 H", fakeNeeded3h: "Spots to make 3 H",
   autoCanceled: "Auto-cancel", autoCanceledMinutes: "Auto-cancel minutes", minPlayerCount: "Min players",
   isAutoBump: "Auto bump", maxTeamSize2Team: "Max spots, 2 teams", maxTeamSize4Team: "Max spots, 4 teams",
   description: "Description", managerIntro: "Manager intro", startDate: "Start", endDate: "End",
@@ -384,7 +391,11 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
       const res = await fetch(rosterPath, { method: "POST", headers, body: JSON.stringify({ ...op, source: "Match panel · teams", matchName: roster?.name }) });
       const j = await res.json().catch(() => ({}));
       setOpBusy(null);
-      if (!res.ok) { setOpToast({ text: `${label} failed: ${j.error || res.status}. Nothing else changed.`, bad: true }); return { ok: false, j }; }
+      if (!res.ok) {
+        // Fake players past the limit on a match waiting for its minimum: MatchDay's sentence, as it is.
+        setOpToast({ text: j.matchdayCode === FAKE_PLAYERS_AT_LIMIT && j.error ? String(j.error) : `${label} failed: ${j.error || res.status}. Nothing else changed.`, bad: true });
+        return { ok: false, j };
+      }
       return { ok: true, j };
     } catch (e) { setOpBusy(null); setOpToast({ text: `${label}: ${e instanceof Error ? e.message : String(e)}. UNKNOWN; reload before acting.`, bad: true }); return null; }
   };
@@ -890,6 +901,25 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
   };
 
   const setField = (k: string, v: unknown) => setCur((c) => ({ ...c, [k]: v }));
+  /* SPOTS TO MAKE (1.93, match193Fields.ts): which step is in force, from the server, only for a match whose
+   * API has the ladder. Read once per load of the match; the green border is all it drives. And MatchDay's own
+   * words when it refuses a value (0) on Save. */
+  const [needed, setNeeded] = useState<PlayersNeeded | null>(null);
+  const [makeErr, setMakeErr] = useState<string | null>(null);
+  const hasMake = hasFakeNeeded(orig);
+  useEffect(() => {
+    setNeeded(null);
+    if (!hasMake) return;
+    let off = false;
+    void (async () => {
+      const headers = await authHeaders();
+      if (!headers) return;
+      const r = await fetch(`/api/matchday/${env}/matches/${matchId}/players-needed`, { headers, cache: "no-store" }).catch(() => null);
+      const j = r && r.ok ? await r.json().catch(() => null) : null;
+      if (!off && j && j.present === true) setNeeded(j as PlayersNeeded);
+    })();
+    return () => { off = true; };
+  }, [hasMake, env, matchId, orig]);
   /* MIN PLAYERS, 4 TEAMS (1.93): the backend's own words when it refuses the number on Save. Cleared by the
    * next Save and by any change to the three numbers the rule reads. */
   const [min4Err, setMin4Err] = useState<string | null>(null);
@@ -1093,7 +1123,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
     // CAPTURE THE MATCH DIFF FIRST. The roster batch below re-reads the match, and a re-read
     // reseeds `cur` from the server — which would silently discard the staged field edits before
     // they were ever sent. Taking the diff up front means what Save promised is what Save sends.
-    setMin4Err(null);
+    setMin4Err(null); setMakeErr(null);
     const allChanges = pick(cur, changed);
     /* A SMALLER TEAM SIZE REORDERS THE SAVE (lib/sizeShrinkSave.ts says why and how): removals,
      * then real players off bibs above the new size, then the shape carrying the size, then the
@@ -1208,7 +1238,11 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
          * said in MatchDay's words, under the box as well as here. Every other failure reads as before. */
         const tm = typeof j.matchdayCode === "string" && j.matchdayCode.startsWith("TOURNAMENT_") && typeof j.matchdayMessage === "string" ? j.matchdayMessage : null;
         if (tm) setMin4Err(tm);
-        setToast(tm ? `Save failed: ${tm} Nothing in this save was applied to the match fields.` : `Save failed: ${j.error || res.status}`);
+        /* A refused Spots to make value (0): MatchDay's own message, under the ladder as well as here. */
+        const mk = !tm && FAKE_NEEDED_KEYS.some((k) => k in changes) && typeof j.matchdayMessage === "string" && j.matchdayMessage ? j.matchdayMessage as string : null;
+        if (mk) setMakeErr(mk);
+        setToast(tm ? `Save failed: ${tm} Nothing in this save was applied to the match fields.`
+          : mk ? `Save failed: ${mk}. Nothing in this save was applied to the match fields.` : `Save failed: ${j.error || res.status}`);
         setSaving(false); return;
       }
       // A 2xx is not proof it landed — re-read and classify per field.
@@ -1610,7 +1644,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
               separately, so a change to any one of them still marks this header. */}
           <Section title="SPOTS · SHOWN · AUTOMATION" dirty={secDirty([
             "maxPlayerCount", "maxTeamSize2Team", "maxTeamSize4Team",
-            ...MARKS.map((h) => `fakeSpotLeft${h}h`),
+            ...MARKS.map((h) => `fakeSpotLeft${h}h`), ...FAKE_NEEDED_KEYS,
             "autoCanceled", "autoCanceledMinutes", "minPlayerCount", "isAutoBump", NOT_TOURNAMENT_KEY, MIN_PLAYERS_4_KEY,
           ])}>
             {/* NOBODY DECIDES "36". They decide how many teams and how many a side; the capacity
@@ -1672,7 +1706,37 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
             {/* THE LADDER KEEPS ITS OWN NAME. The other two groups do not need one — their field
                 labels already say what they are. */}
             <hr className="mp-secrule" />
-            <span className="mp-lb" style={{ marginBottom: 8 }}>MOST SPOTS SHOWN AS LEFT</span>
+            {/* SPOTS TO MAKE (Ryan, 2026-12-26): the same five steps against the MINIMUM, while the match waits to
+                be made. Directly above the spots-left ladder, and only where the API has it. An empty box is null:
+                no fake players while the match waits. The chip is minimum less real players less the box. The
+                step in force is the server's (players-needed markInForce), marked only while the match waits. */}
+            {hasMake && (
+              <>
+                <span className="mp-lb mp-lbtag" style={{ marginBottom: 8 }}>SPOTS TO MAKE <i className="mp-tag">WHILE WAITING FOR MIN</i></span>
+                <div className="mp-rel" data-testid="mp-make" data-waiting={needed ? (needed.waitingForMinimum ? "1" : "0") : "unknown"}>
+                  {MARKS.map((h) => {
+                    const k = fakeNeededKey(h);
+                    const raw = cur[k];
+                    const v = raw == null || raw === "" ? null : Number(raw);
+                    const fk = fakesToMake(cur.minPlayerCount, realPlayers, v);
+                    const inForce = !!needed && needed.waitingForMinimum && needed.markInForce === h;
+                    return (
+                      <div className="mp-relcol" key={h} data-mark={h} data-inforce={inForce ? "1" : "0"}>
+                        <span className="mp-relmk">{h} H</span>
+                        <input data-testid={`mp-make${h}`} className={"mp-relin" + (inForce ? " mp-inforce" : "") + (isDirty(k) ? " mp-chg" : "")} inputMode="numeric"
+                          value={v == null ? "" : String(v)}
+                          aria-label={`Spots to make from ${h} hours before kickoff${inForce ? ", in force now" : ""}`}
+                          onChange={(e) => { setMakeErr(null); const d = e.target.value.replace(/\D/g, "").slice(0, 3); setField(k, d === "" ? null : Number(d)); }} />
+                        <span className="mp-relfk" data-testid={`mp-makeneed${h}`}>{fk === 0 ? "no fakes" : `${fk} fake`}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {makeErr && <span className="mp-help mp-help-bad" data-testid="mp-make-err">{makeErr}</span>}
+                <span className="mp-lb mp-lbtag" style={{ margin: "12px 0 8px" }}>SPOTS LEFT <i className="mp-tag">ONCE MADE</i></span>
+              </>
+            )}
+            {!hasMake && <span className="mp-lb" style={{ marginBottom: 8 }}>MOST SPOTS SHOWN AS LEFT</span>}
             <div className="mp-rel" data-testid="mp-ladder">
               {MARKS.map((h) => {
                 const ceiling = Number(cur[`fakeSpotLeft${h}h`]) || 0;
@@ -1703,15 +1767,20 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
               const def = defaultLadder(capacity);
               if (!def) return null;
               const same = MARKS.every((h) => Number(cur[`fakeSpotLeft${h}h`]) === def[`fakeSpotLeft${h}h`] && cur[`fakeSpotLeft${h}h`] !== "");
+              // With the Spots to make ladder: one line for both, and one button that stages both defaults.
+              const makeSame = !hasMake || FAKE_NEEDED_KEYS.every((k) => Number(cur[k]) === FAKE_NEEDED_DEFAULT && cur[k] != null && cur[k] !== "");
               return (
                 <div className="mp-ladderdef" data-testid="mp-ladder-default">
-                  {same ? <span>On the default ladder.</span> : (
+                  {same && makeSame ? <span>{hasMake ? "On the default ladders." : "On the default ladder."}</span> : (
                     <>
                       <button type="button" className="mp-btn" data-testid="mp-ladder-default-btn" disabled={!!opBusy}
-                        onClick={() => { for (const h of MARKS) setField(`fakeSpotLeft${h}h`, def[`fakeSpotLeft${h}h`]); }}>
-                        Use default ladder
+                        onClick={() => {
+                          for (const h of MARKS) setField(`fakeSpotLeft${h}h`, def[`fakeSpotLeft${h}h`]);
+                          if (hasMake) { setMakeErr(null); for (const k of FAKE_NEEDED_KEYS) setField(k, FAKE_NEEDED_DEFAULT); }
+                        }}>
+                        {hasMake ? "Use default ladders" : "Use default ladder"}
                       </button>
-                      <span>{MARKS.map((h) => def[`fakeSpotLeft${h}h`]).join(" / ")} · most spots shown as left</span>
+                      <span>{hasMake ? `${FAKE_NEEDED_KEYS.map(() => FAKE_NEEDED_DEFAULT).join(" / ")} to make \u00b7 ` : ""}{MARKS.map((h) => def[`fakeSpotLeft${h}h`]).join(" / ")}{hasMake ? " left" : " \u00b7 most spots shown as left"}</span>
                     </>
                   )}
                 </div>
@@ -2856,6 +2925,7 @@ function shownVal(k: string, v: unknown, managers: Manager[]): string {
   if (k === "maxTeamSize2Team") return `${Number(v) / 2} v ${Number(v) / 2} (${v})`;
   if (k === "maxTeamSize4Team") return `${Number(v) / 4} each (${v})`;
   if (k === MIN_PLAYERS_4_KEY) return v == null || v === "" ? "empty (no tournament)" : String(v);
+  if ((FAKE_NEEDED_KEYS as readonly string[]).includes(k)) return v == null || v === "" ? "empty (no fakes)" : String(v);
   if (k === "type") return EXPOSED_TYPES[String(v)] ?? String(v);
   const s = String(v ?? "");
   return s.length > 44 ? s.slice(0, 44) + "…" : s || "empty";
@@ -3057,6 +3127,11 @@ const CSS = `
 .mp-relmk{display:block;font-size:10.5px;font-weight:800;letter-spacing:.09em;color:var(--ink2);margin-bottom:6px}
 .mp-relin{width:100%;text-align:center;font-size:16px;font-weight:800;min-height:44px;padding:6px 4px;background:#fff}
 .mp-relfk{display:block;margin-top:4px;font-size:10px;font-weight:700;color:#6b5200;background:#fdf2c8;border:1px solid #e6cf7a;border-radius:5px;padding:1px 0;white-space:nowrap}
+/* THE TWO LADDERS' TAGS (Spots to make / Spots left): a small green chip beside the title. .mp-lb em is pushed
+   to the far right, so the tag is an <i>. The step in force gets the green border. */
+.mp-lbtag{align-items:center}
+.mp-tag{font-style:normal;font-size:9px;font-weight:700;letter-spacing:.08em;color:#1f7a4d;background:#e6f2ea;border-radius:4px;padding:2px 6px}
+.mp-relin.mp-inforce{border:2px solid #1f7a4d}
 .mp-ladderdef{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:10px;font-size:12px;color:var(--ink2)}
 .mp-tog{display:flex;align-items:flex-start;gap:11px;cursor:pointer;min-height:44px;position:relative}
 .mp-tog input{position:absolute;opacity:0;width:1px;height:1px;min-height:0;margin:0}

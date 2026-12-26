@@ -40,6 +40,8 @@ export type ApiMatch = {
   fakeSpotLeft36h?: number; fakeSpotLeft24h?: number; fakeSpotLeft12h?: number;
   fakeSpotLeft6h?: number; fakeSpotLeft3h?: number;
   isAutoBump?: boolean;
+  /** On the 1.93 rules (hold rules). ABSENT on an API without them. */
+  holdRules?: boolean;
   /** Free first match switch (backend 1.89). ABSENT on a backend without it; only `false` means off. */
   firstMatchFreeEnabled?: boolean;
   category?: string; type?: string;

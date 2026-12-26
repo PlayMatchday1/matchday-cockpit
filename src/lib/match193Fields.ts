@@ -36,7 +36,22 @@ export const NEW_MATCH_KEY = "isNewMatch" as const;
  * not repeat that rule, it shows the backend's message. A copy keeps the value (copied193, copyMatch.ts). */
 export const MIN_PLAYERS_4_KEY = "minPlayers4Team" as const;
 export const MIN_PLAYERS_4_MAX = 200;
-export const MATCH_193_KEYS = [NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, FEATURED_KEY, NEW_MATCH_KEY, MIN_PLAYERS_4_KEY] as const;
+/* SPOTS TO MAKE: THE FAKE LADDER WHILE A MATCH WAITS FOR ITS MINIMUM (Ryan, 2026-12-26; backend-193
+ * docs/1.93-plan.md section 27, e9f14ba5, staging v993; NOT on the production API yet).
+ * Five values per match at the spots-left ladder's own hours: fakeNeeded36h / 24h / 12h / 6h / 3h. Each is a
+ * whole number of 1 or more, or null: null means no fake players while the match waits. The backend's default
+ * is 2 at every step, on a create that leaves them out too. 0 is the BACKEND'S refusal, not repeated here: the
+ * screens send what was typed and show MatchDay's own message.
+ * While the match waits, the job keeps "N more to play" at the value: fake players = minimum less real players
+ * less the value (fakesToMake). Once the match is made this ladder stops and the spots-left ladder runs.
+ * PRESENT OR ABSENT like every key here: a match only has the ladder when the API sent all five. */
+export const FAKE_NEEDED_MARKS = [36, 24, 12, 6, 3] as const;
+export type FakeNeededMark = (typeof FAKE_NEEDED_MARKS)[number];
+export const fakeNeededKey = (h: number) => `fakeNeeded${h}h`;
+export const FAKE_NEEDED_KEYS = ["fakeNeeded36h", "fakeNeeded24h", "fakeNeeded12h", "fakeNeeded6h", "fakeNeeded3h"] as const;
+export const FAKE_NEEDED_DEFAULT = 2;
+export const FAKE_NEEDED_LABEL = "Spots to make";
+export const MATCH_193_KEYS = [NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, FEATURED_KEY, NEW_MATCH_KEY, MIN_PLAYERS_4_KEY, ...FAKE_NEEDED_KEYS] as const;
 export const FIELD_NUMBER_MAX = 20;
 
 type Data = Record<string, unknown> | null | undefined;
@@ -68,6 +83,40 @@ export function hasMinPlayers4(m: Data): boolean {
   if (!m || !(MIN_PLAYERS_4_KEY in m)) return false;
   const v = m[MIN_PLAYERS_4_KEY];
   return v === null || typeof v === "number";
+}
+
+/** The API has the Spots to make ladder for this match: all five keys, each a number or null. */
+export function hasFakeNeeded(m: Data): boolean {
+  return !!m && FAKE_NEEDED_KEYS.every((k) => k in m && (m[k] === null || typeof m[k] === "number"));
+}
+
+/** A Spots to make value to send: a whole number, or null for an empty box. 0 passes: MatchDay refuses it
+ *  in its own words, and that message is what the screen shows. */
+export function cleanFakeNeeded(v: unknown): { ok: true; value: number | null } | { ok: false; error: string } {
+  if (v === null || v === undefined || v === "") return { ok: true, value: null };
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0) return { ok: false, error: `${FAKE_NEEDED_LABEL} must be a whole number, or empty.` };
+  return { ok: true, value: v };
+}
+
+/** Fake players a step would put on a waiting match: minimum less real players less the value, never below
+ *  0. An empty value means none. */
+export function fakesToMake(minPlayers: unknown, realPlayers: unknown, needed: unknown): number {
+  if (needed === null || needed === undefined || needed === "") return 0;
+  const n = Number(needed), min = Number(minPlayers) || 0, real = Number(realPlayers) || 0;
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, min - real - n);
+}
+
+/** Every step is on the backend's default (2). */
+export function fakeNeededOnDefault(m: Data): boolean {
+  return !!m && FAKE_NEEDED_KEYS.every((k) => m[k] === FAKE_NEEDED_DEFAULT);
+}
+
+/** The Spots to make values a copy carries: the source's own five, empty ones as null, so a copy of a match
+ *  with an emptied step does not come back at the backend's 2. Nothing when the API has no such ladder. */
+export function copiedFakeNeeded(src: Data): Record<string, number | null> {
+  if (!hasFakeNeeded(src)) return {};
+  return Object.fromEntries(FAKE_NEEDED_KEYS.map((k) => [k, src![k] as number | null]));
 }
 
 /** The value to send: a whole number 1 to 200, or null for an empty box. */
@@ -139,6 +188,13 @@ export function check193Writes(body: Record<string, unknown>, apiMatch: Data): {
     if (!c.ok) return { status: 400, error: c.error, field: MIN_PLAYERS_4_KEY };
     if (!hasMinPlayers4(apiMatch)) return { status: 409, error: `This MatchDay API has no "${MIN_PLAYERS_4_LABEL}" setting yet. Nothing was sent.`, field: MIN_PLAYERS_4_KEY };
     body[MIN_PLAYERS_4_KEY] = c.value;
+  }
+  for (const k of FAKE_NEEDED_KEYS) {
+    if (!(k in body)) continue;
+    const c = cleanFakeNeeded(body[k]);
+    if (!c.ok) return { status: 400, error: c.error, field: k };
+    if (!hasFakeNeeded(apiMatch)) return { status: 409, error: `This MatchDay API has no "${FAKE_NEEDED_LABEL}" ladder yet. Nothing was sent.`, field: k };
+    body[k] = c.value;
   }
   if (FIELD_NUMBER_KEY in body) {
     const c = cleanFieldNumber(body[FIELD_NUMBER_KEY]);
@@ -218,6 +274,7 @@ export function checkOwnNotesWrite(body: Record<string, unknown>, apiMatch: Data
 const CREATE_193_LABELS: Record<string, string> = {
   [FEATURED_KEY]: FEATURED_LABEL, [NEW_MATCH_KEY]: NEW_MATCH_LABEL, [NOT_TOURNAMENT_KEY]: NOT_TOURNAMENT_LABEL,
   [FIELD_NUMBER_KEY]: FIELD_NUMBER_LABEL, [MIN_PLAYERS_4_KEY]: MIN_PLAYERS_4_LABEL, [OWN_NOTES_KEY]: OWN_NOTES_LABEL,
+  ...Object.fromEntries(FAKE_NEEDED_MARKS.map((h) => [fakeNeededKey(h), `${FAKE_NEEDED_LABEL} ${h} H`])),
 };
 const same193 = (k: string, sent: unknown, read: unknown): boolean => {
   if (k === OWN_NOTES_KEY) return JSON.stringify(sent ?? []) === JSON.stringify(Array.isArray(read) ? read : []);
@@ -252,6 +309,7 @@ export function present193(m: Data): string[] {
   if (hasFeatured(m)) out.push(FEATURED_KEY);
   if (hasNewMatch(m)) out.push(NEW_MATCH_KEY);
   if (hasMinPlayers4(m)) out.push(MIN_PLAYERS_4_KEY);
+  if (hasFakeNeeded(m)) out.push(...FAKE_NEEDED_KEYS);
   return out;
 }
 

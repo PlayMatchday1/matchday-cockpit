@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { ladderClampPatch } from "@/lib/fakeLadder";
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth"; // GET is a Match Ops READ (Part D round 2); POST stays admin + EDIT MATCHES
+import { fakeLimitSentence, FAKE_PLAYERS_AT_LIMIT } from "@/lib/matchdayMessage";
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, StageHostGuardError, StageConfigError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { rosterRowCounts } from "@/lib/gamedayModel";
@@ -304,7 +305,11 @@ function errToResponse(e: unknown): Response {
   if (e instanceof DeniedEndpointError) return Response.json({ error: e.message }, { status: 403 });
   if (e instanceof DeniedFieldError) return Response.json({ error: e.message }, { status: 400 });
   if (e instanceof StageHostGuardError) return Response.json({ error: e.message }, { status: 500 });
-  if (e instanceof WriteFailedError) return Response.json({ error: e.message }, { status: e.status >= 400 && e.status < 600 ? e.status : 400 });
+  if (e instanceof WriteFailedError) {
+    // A hand add past the limit on a match waiting for its minimum: MatchDay's own sentence, as it is.
+    const limit = fakeLimitSentence(e.bodySnippet);
+    return Response.json(limit ? { error: limit, matchdayMessage: limit, matchdayCode: FAKE_PLAYERS_AT_LIMIT } : { error: e.message }, { status: e.status >= 400 && e.status < 600 ? e.status : 400 });
+  }
   if (e instanceof StageConfigError) return Response.json({ error: e.message }, { status: 500 });
   return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
 }

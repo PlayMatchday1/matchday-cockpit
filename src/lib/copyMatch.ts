@@ -33,7 +33,7 @@
  */
 
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "./matchEditModel";
-import { MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, hasNotTournament, hasFieldNumber, cleanFieldNumber, copiedOwnNotes } from "./match193Fields";
+import { MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, hasNotTournament, hasFieldNumber, cleanFieldNumber, copiedOwnNotes , FAKE_NEEDED_KEYS, copiedFakeNeeded } from "./match193Fields";
 import { defaultLadder } from "./fakeLadder";
 
 /** The 9 the API itself demands — measured on staging by omitting them. */
@@ -189,12 +189,16 @@ export function buildCopyBody(src: SourceMatch, target?: CopyTarget): Record<str
    * show on the copy anyway. */
   const notes = copiedOwnNotes(src);
   if (notes) out[OWN_NOTES_KEY] = notes;
+  /* THE SPOTS TO MAKE LADDER IS KEPT (Ryan, 2026-12-26): the source's five values as they are, an emptied
+   * step as null. A source without the keys (today's production API) sends nothing. Unlike the spots-left
+   * ladder above, which a copy gets at the default for its capacity. */
+  Object.assign(out, copiedFakeNeeded(src));
   return out;
 }
 
 /** Fields present on the source that the create route will NOT take — reported, not silently cut. */
 export function droppedByCopy(src: SourceMatch): string[] {
-  const allowed = new Set<string>([...COPY_FIELDS, FIRST_MATCH_FREE_KEY, MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY]);
+  const allowed = new Set<string>([...COPY_FIELDS, FIRST_MATCH_FREE_KEY, MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, ...FAKE_NEEDED_KEYS]);
   return Object.keys(src).filter((k) => !allowed.has(k)).sort();
 }
 
