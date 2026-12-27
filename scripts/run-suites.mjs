@@ -319,6 +319,8 @@ const NODE_SUITES = [
   "scripts/telnyx-forward-test.ts",
   // What staff read a hold as: Charged, Credited, Not charged.
   "scripts/hold-labels-test.ts",
+  // The staff app's one control on a 1.93 match: more to play while it waits for its minimum, spots left otherwise.
+  "scripts/more-to-play-test.ts",
   // THE PLAYER CHATS CONTEXT PANE. Every section header states its section's answer while shut, so
   // the summaries must be DERIVED from the rows under them — a header written separately goes stale
   // silently on a pane whose job is answering a billing question. Also rations the colour (a clean

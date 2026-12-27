@@ -10737,6 +10737,26 @@ Branch `feature/1.93-ladders`, local only.
   refunded booking with a captured hold as `CREDITED` (`staff-holds.service.ts` `bookingCreditedBack`). So a player
   staff refunded to the CARD would show as Credited on the match page. Read in code, not reproduced; the fix is the
   backend's.
-- So the line "Holds were released and charges refunded." above the Holds and waitlist table was left as it is,
-  waiting for Ryan's choice of words.
+- So the line above the Holds and waitlist table reads "Match cancelled. See each player's result below." (Ryan,
+  2026-12-26).
 - Turning on the STOP forward: the steps are in `docs/crm-mvp.md`, "Turning on the STOP forward".
+
+## Still filling: spots left never sets a waiting match's fakes (staging, 2026-12-27)
+
+Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
+
+- Whether a match is waiting is the backend's answer (`waitingForMinimum`), asked only when the match says
+  `holdRules: true` (`src/lib/playersNeededLive.ts`). A 404 or no `holdRules` is today's behavior; a failed read
+  refuses the change instead of guessing.
+- Staff app Adjust route on a waiting match: `spotsLeft` is refused 409 before any write (staging 14213, with a new
+  minimum in the same request: neither was saved). `moreToPlay` saves after `minPlayerCount` (12 and 3 LANDED, 9 fakes).
+- With auto-cancel off, `waitingForMinimum` is false: `moreToPlay` refused 409, `spotsLeft` LANDED as before (14214).
+- Size and team count changes save and leave the fakes alone (`fakes` route `followSpotsLeft`). Reduce to 2 keeps every
+  fake that fits. Convert to 4 still takes every fake off first, so "more to play" reads high until MatchDay's pass (12,
+  then the pass puts it back to its setting inside 36 hours; further out nothing puts it back).
+- FURTHER OUT THAN 36 HOURS. Spots left: the Clubhouse adds or removes the fakes itself at the save, so players see it at
+  once; the backend's spots-left job only looks from 36 hours 5 minutes (`task-matches.service.ts`). More to play: the
+  PUT saves all five steps and changes no fakes, because `holdPlayersNeeded` returns when `neededMarkInForce` is null
+  (`matches.service.ts` 1788). Staging 14214 at 51 hours: sent 4, still showed 7, reported NOT APPLIED.
+- Production's `/api-docs-json` lists `players-needed`, `players-needed-now`, and the categories BEGINNER and SOCIAL
+  (read once, 2026-12-26). Whether 1.93 is switched on there was not checked.

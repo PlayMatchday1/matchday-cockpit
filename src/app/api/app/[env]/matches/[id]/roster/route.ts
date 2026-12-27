@@ -40,6 +40,8 @@ import { CONFINED_CITY_ERROR } from "@/lib/cityConfinement";
 import { rosterRowIsFake } from "@/lib/gamedayModel";
 import { bibFixMoves, moneyLine, overflowFakes, pickerCapacityWrites, sizeRefusal, sizeWrites, teamChangeSizes, teamsPath } from "@/lib/appMatchV2";
 import { fakesFollowingSpotsLeft } from "@/lib/fakeLadder";
+import { readPlayersNeeded } from "@/lib/playersNeededLive";
+import { isWaiting, NEEDED_UNREADABLE } from "@/lib/playersNeeded";
 import { teamShapeError } from "@/lib/rosterEditModel";
 import { teamCapOf } from "@/lib/reduceTwoTeams";
 import { POST as desktopRosterPost } from "@/app/api/matchday/[env]/roster/[matchId]/route";
@@ -140,16 +142,22 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
      * followSpotsLeft will bring the roster to at that capacity, the stored spots left kept. */
     const real = realCount(before);
     const offer = teamChangeSizes(path, target, real, teamReals(before));
+    /* STILL FILLING (1.93): spots left sets no fakes, so the count after is what the change itself leaves: the ones
+     * that fit (picker, Reduce to 2), or none until MatchDay's next pass (Convert to 4). */
+    const filling = await readPlayersNeeded(env, id, before.match);
+    if (filling.state === "unreadable") return Response.json({ error: NEEDED_UNREADABLE }, { status: 502 });
+    const waiting = isWaiting(filling);
     const fakesAt = (cap: number) => fakesFollowingSpotsLeft({ ...before.match, maxPlayerCount: cap }, real, Date.now()).target;
     const sizes: { perTeam: number; spots: number; open: number; fakesAfter: number; refusal: string | null }[] = [];
     for (const n of offer.sizes) {
-      let spots = target * n, why: string | null = null;
+      let spots = target * n, why: string | null = null, left = 0;
       if (path === "picker") {
         /* THE POST'S OWN REFUSALS (MatchDay's team cap, 2026-11-21), so the sheet never offers a size the
          * POST will refuse: a real player on a team being removed, or a team with no bib for a mover. */
         const staying = before.players.filter((p) => (p.team ?? 0) <= target);
         const realOnRemoved = before.players.filter((p) => (p.team ?? 0) > target && !p.fake).length;
         const over = overflowFakes(staying, n);
+        left = staying.filter((p) => p.fake).length - (over?.length ?? 0);
         why = teamShapeError(spots, target)
           ?? (realOnRemoved > 0 ? `${realOnRemoved} real player${realOnRemoved === 1 ? " is" : "s are"} on a team being removed. Move them first.` : null)
           ?? (over == null || bibFixMoves(staying, before.held, over, n) == null ? `A team's players do not fit ${n} a side.` : null);
@@ -158,9 +166,10 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
         const res = await get(new Request(`${origin}/api/matchday/${env}/matches/${id}/${path}?perTeam=${n}`, { headers }), params);
         const j = (await res.json().catch(() => null)) as Row | null;
         why = !res.ok ? String(j?.error ?? `HTTP ${res.status}`) : ((j?.refusal ?? j?.capacityRefusal ?? j?.shapeError ?? j?.sizeRefusal ?? null) as string | null);
+        left = Number(j?.fakeKeepCount) || 0;
         spots = Number(j?.total ?? j?.spotsAfter ?? spots) || spots;
       }
-      const fakesAfter = fakesAt(spots);
+      const fakesAfter = waiting ? left : fakesAt(spots);
       sizes.push({ perTeam: n, spots, open: Math.max(0, spots - real - fakesAfter), fakesAfter, refusal: why });
     }
     const first = sizes.find((x) => !x.refusal);
@@ -339,8 +348,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
         if (expectCap == null && Number.isFinite(Number(j?.spotsAfter))) expectCap = Number(j?.spotsAfter);
         if (path === "convert-4") {
           // Convert to 4 brings the fakes to the spots left itself; its target is the read-back check's.
-          const t = Number((j?.fakes as Row | undefined)?.target);
-          targetFakes = Number.isFinite(t) ? t : null;
+          targetFakes = int((j?.fakes as Row | undefined)?.target ?? null);
         } else if (res.ok) {
           // Reduce to 2 keeps the fakes its ladder rung calls for but never adds; the follow does.
           targetFakes = await followSpotsLeft();

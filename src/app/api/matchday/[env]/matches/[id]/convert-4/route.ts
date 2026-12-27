@@ -51,6 +51,8 @@ import {
 import { perTeamError } from "@/lib/reduceTwoTeams";
 import { TEAM_SIZE_MAX, TEAM_SIZE_MIN } from "@/lib/rosterEditModel";
 import { fakesFollowingSpotsLeft } from "@/lib/fakeLadder";
+import { readPlayersNeeded } from "@/lib/playersNeededLive";
+import { isWaiting, NEEDED_UNREADABLE } from "@/lib/playersNeeded";
 import { POST as fakesPost } from "@/app/api/matchday/[env]/matches/[id]/fakes/route";
 import { forwardedAuth } from "@/lib/staffAppForward";
 
@@ -100,11 +102,15 @@ async function planFor(env: PathEnv, id: string, perTeam: number | null) {
   const players = toPlayers(m);
   const refusal = convertRefusal({ startDate: m.startDate ?? null, isCancelled: m.isCancelled, teamCount }, todayYmd());
   const plan = buildConvertPlan({ maxPlayerCount: m.maxPlayerCount, maxTeamSize4Team: m.maxTeamSize4Team, teamCount }, players, perTeam);
+  /* STILL FILLING (1.93): spots left puts none back; MatchDay's own pass does, from "more to play". */
+  const filling = await readPlayersNeeded(env, id, m);
+  if (filling.state === "unreadable") throw new Error(NEEDED_UNREADABLE);
+  if (isWaiting(filling)) return { m, teamCount, plan, refusal, fakesAfter: 0, spotsLeft: null, waiting: true };
   /* THE FAKES AFTER: what followSpotsLeft will bring the roster to at the new capacity, the stored
    * spots left under the rung in force kept (fakeLadder.fakesFollowingSpotsLeft). A figure for the
    * confirmation, computed by the same function the fakes route runs after the deal. */
   const follow = fakesFollowingSpotsLeft({ ...(m as Record<string, unknown>), maxPlayerCount: plan.spotsAfter }, plan.playerCount, Date.now());
-  return { m, teamCount, plan, refusal, fakesAfter: follow.target, spotsLeft: follow.spotsLeft };
+  return { m, teamCount, plan, refusal, fakesAfter: follow.target, spotsLeft: follow.spotsLeft, waiting: false };
 }
 
 /** GET — the plan, for the confirmation. Writes nothing. */
@@ -119,7 +125,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string; id
   const asked = perTeamFrom(req.url);
   if (asked.error) return Response.json({ error: asked.error }, { status: 400 });
   try {
-    const { m, teamCount, plan, refusal, fakesAfter, spotsLeft } = await planFor(env, id, asked.perTeam);
+    const { m, teamCount, plan, refusal, fakesAfter, spotsLeft, waiting } = await planFor(env, id, asked.perTeam);
     return Response.json({
       matchId: Number(id), matchName: m.name ?? null, teamCount, refusal,
       summary: convertSummary(plan), shapeError: plan.shapeError,
@@ -131,6 +137,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string; id
       playerCount: plan.playerCount, keptCount: plan.keptCount,
       /* THE FAKES: every one comes off first, and the stored spots left bring back fakesAfter. */
       fakeCount: plan.fakeCount, removeCount: plan.removes.length, fakesAfter, spotsLeft,
+      ...(waiting ? { waitingForMinimum: true } : {}),
       moveCount: plan.moves.length,
       moves: plan.moves.map((mv) => ({ name: mv.name, fromTeam: mv.fromTeam, toTeam: mv.toTeam, playerNumber: mv.playerNumber })),
     }, { headers: { "Cache-Control": "no-store" } });
@@ -383,6 +390,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
    * undo a landed deal and never retried. */
   const fakes: { before: number; after: number | null; target: number | null; spotsLeft: number | null; outcome: string; error: string | null } =
     { before: plan.fakeCount, after: null, target: null, spotsLeft: null, outcome: "unknown", error: null };
+  let waiting = false;
   try {
     const origin = new URL(req.url).origin;
     const fr = await fakesPost(new Request(`${origin}/api/matchday/${env}/matches/${id}/fakes`, {
@@ -391,6 +399,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     }), { params: Promise.resolve({ env, id }) });
     const fj = (await fr.json().catch(() => null)) as Record<string, unknown> | null;
     const num = (v: unknown) => (Number.isFinite(Number(v)) && v != null ? Number(v) : null);
+    waiting = fj?.waitingForMinimum === true;
     fakes.after = num(fj?.fakesAfter); fakes.target = num(fj?.target); fakes.spotsLeft = num(fj?.spotsLeft);
     fakes.outcome = String(fj?.outcome ?? (fr.ok ? "unknown" : "failed")).toLowerCase();
     fakes.error = typeof fj?.error === "string" ? fj.error : null;
@@ -400,7 +409,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   const fakesOk = fakes.outcome === "landed";
   results.push({
     kind: "fakes",
-    label: `Fakes for the spots left: ${fakes.target ?? "?"} on (spots left ${fakes.spotsLeft ?? "?"}, ${plan.fakeCount} were on before)`,
+    label: waiting ? "Fakes left to MatchDay: this match is still filling" : `Fakes for the spots left: ${fakes.target ?? "?"} on (spots left ${fakes.spotsLeft ?? "?"}, ${plan.fakeCount} were on before)`,
     verdict: fakesOk ? "LANDED" : fakes.outcome === "refused" ? "NOT APPLIED" : "FAILED", detail: fakes.error ?? undefined,
   });
 
@@ -415,7 +424,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
       ? `Converted. 4 teams of ${plan.perTeam}, ${plan.spotsAfter} spots, ${landed} player(s) dealt, ${removesLanded} fake(s) off first.`
       // A PARTIAL SAYS WHO, BY NAME. "Some moves failed" is not something anyone can act on.
       : `PARTIAL — the shape is 4 teams of ${plan.perTeam} and ${landed} of ${plan.moves.length} move(s) landed. Still on their old team: ${stranded.join("; ")}. Do not press again; move them by hand or re-run and check.`)
-      + (fakesOk ? ` ${fakes.after ?? fakes.target ?? 0} fake(s) on for the spots left (${fakes.spotsLeft ?? "?"}), re-read confirmed.`
+      + (waiting ? " This match is still filling, so MatchDay puts its fakes back on its own."
+        : fakesOk ? ` ${fakes.after ?? fakes.target ?? 0} fake(s) on for the spots left (${fakes.spotsLeft ?? "?"}), re-read confirmed.`
         : ` BUT THE FAKES WERE NOT BROUGHT TO THE SPOTS LEFT: ${fakes.error ?? fakes.outcome}. Set them by hand.`)
       + (capVerdict != null && capVerdict !== "LANDED"
         ? ` AND THE SPOTS WERE NOT SET TO ${plan.spotsAfter} (${capVerdict}): the match still has the opened count. Set the spots by hand.` : ""),

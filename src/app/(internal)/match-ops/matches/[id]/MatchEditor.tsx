@@ -152,10 +152,10 @@ function HoldsSection({ meta, open, onToggle }: { meta: Record<string, unknown>;
         ) : (
           <>
             {meta.holdState ? <div className="ladderNote" data-testid="holds-state" style={{ marginTop: 0, marginBottom: 8 }}>
-              <b>{String(meta.holdState) === "ON" ? "Made." : String(meta.holdState) === "WAITING" ? "Not made yet." : "Cancelled."}</b>{" "}
+              <b>{String(meta.holdState) === "ON" ? "Made." : String(meta.holdState) === "WAITING" ? "Not made yet." : "Match cancelled."}</b>{" "}
               {String(meta.holdState) === "ON" ? "The match reached its minimum: holds on spots are charged, and anyone joining now is charged at once."
                 : String(meta.holdState) === "WAITING" ? "Holds on spots are charged the moment the match reaches its minimum; nobody has been charged for a spot yet."
-                : "Holds were released and charges refunded."}
+                : "See each player's result below."}
             </div> : null}
             <div className="holdsWrap">
               <table className="holdsT" data-testid="holds-table">

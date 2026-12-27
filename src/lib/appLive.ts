@@ -103,6 +103,8 @@ export function todayRow(m: ReturnType<typeof trimMatch> & { venueMaxPlayers?: n
     // The end in the match's own wall clock ("ENDS 8:00 PM"), and two settings the Match screen lists.
     endDate: typeof raw?.endDate === "string" ? raw.endDate : null,
     category: m.category, isAutoBump: m.isAutoBump,
+    // 1.93 rules, only where the API says so: the one kind of match that can be waiting for its minimum.
+    ...(typeof m.holdRules === "boolean" ? { holdRules: m.holdRules } : {}),
     ladder, spotsLeft: spotsLeftNow(ladder, hoursToKickoff),
     group: matchGroup(am, nowMs),
     attention: attention(am, nowMs),

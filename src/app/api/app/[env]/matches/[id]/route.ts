@@ -19,6 +19,8 @@ import { cityAllowed } from "@/lib/appModel";
 import { checkinFor, countedPlayers, fetchMarks, fetchPlayersLive, isEnv, reviewsOut, rosterOut, todayRow } from "@/lib/appLive";
 import { trimMatch, type Raw } from "@/lib/gamedayApiShape";
 import { rosterRowIsFake } from "@/lib/gamedayModel";
+import { readPlayersNeeded } from "@/lib/playersNeededLive";
+import { appNeeded } from "@/lib/playersNeeded";
 import { apiGet, StageConfigError, StageHostGuardError } from "@/lib/matchdayStageApi";
 import { CONFINED_CITY_ERROR } from "@/lib/cityConfinement";
 import { reviewMasked } from "@/lib/reviewAccount";
@@ -49,7 +51,10 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
     if (!cityAllowed(auth, auth.scopeCityName, cityName)) {
       return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
     }
-    const marks = await fetchMarks(auth.supabase, env, [Number(id)]);
+    const [marks, needed] = await Promise.all([
+      fetchMarks(auth.supabase, env, [Number(id)]),
+      readPlayersNeeded(env, id, match).then(appNeeded),
+    ]);
     const teams = ((match.teams as Row[]) ?? [])
       .map((t) => ({ id: Number(t.id), teamNumber: Number(t.teamNumber), name: (t.name as string) ?? `Team ${t.teamNumber}` }))
       .sort((a, b) => a.teamNumber - b.teamNumber);
@@ -71,6 +76,8 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
         secondManager: (() => { const s = match.secondManager as Row | null | undefined; return s ? [s.firstName, s.lastName].filter(Boolean).join(" ").trim() || null : null; })(),
         description: typeof match.description === "string" ? match.description.trim() || null : null,
         occupancy: Number((match._count as Row | undefined)?.players ?? 0),
+        // Is it still filling, and "more to play" with its limits. Absent where the API has none of it.
+        ...(needed ? { playersNeeded: needed } : {}),
       },
       teams,
       players: rosterOut(players, marks ? marks.get(Number(id)) ?? [] : null),

@@ -13,6 +13,13 @@
 // then the rung in force and every later rung (spotsLeftWriteDiff), then the roster brought to the
 // fake count that rung implies (fakesFor). One saveId groups all of them in change_log.
 //
+// STILL FILLING (1.93; Ryan, 2026-12-26). While a match waits for its minimum players see "N more to play", so:
+//   more to play PUT /api/matchday/{env}/matches/{id}/players-needed { needed }
+// and a spots left change is REFUSED before anything is written, which is what an older app build meets. The
+// backend says whether the match is waiting (readPlayersNeeded); it is asked again after "Cancels below" is saved,
+// and once more by the players-needed handler right before it writes. GET answers the same reading for the sheet.
+// On an API without 1.93, or a match not on its rules, none of this runs and the answer is what it always was.
+//
 // STOP ON THE FIRST WRITE THAT DID NOT LAND. Writes never retry and are never sent past a failure.
 // The response reports every step's own outcome, then a LIVE read-back of the match and roster, and
 // says plainly where the read-back disagrees with what was asked for.
@@ -28,6 +35,10 @@ import { realOccupancyFromRoster, rosterRowCounts, rosterRowIsFake } from "@/lib
 import { RUNG_KEYS, fakesFor, spotsLeftNow, spotsLeftWriteDiff, type Ladder } from "@/lib/fakeLadder";
 import { PUT as desktopMatchPut } from "@/app/api/matchday/[env]/matches/[id]/route";
 import { POST as desktopFakesPost } from "@/app/api/matchday/[env]/matches/[id]/fakes/route";
+import { PUT as desktopNeededPut } from "@/app/api/matchday/[env]/matches/[id]/players-needed/route";
+import { readPlayersNeeded } from "@/lib/playersNeededLive";
+import { appNeeded, moreToPlayRefusal, spotsLeftRefusal } from "@/lib/playersNeeded";
+import { reviewMasked } from "@/lib/reviewAccount";
 import { forwardedAuth } from "@/lib/staffAppForward";
 
 export const runtime = "nodejs";
@@ -35,7 +46,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 type Row = Record<string, unknown>;
-type Step = { what: "minimum" | "spots-ladder" | "spots-roster"; status: number; outcome: string; error: string | null; sent: unknown };
+type Step = { what: "minimum" | "spots-ladder" | "spots-roster" | "more-to-play"; status: number; outcome: string; error: string | null; sent: unknown };
 
 const SOURCE = "Staff app · Adjust";
 const ladderOf = (m: Row): Ladder => Object.fromEntries(RUNG_KEYS.map((k) => [k, Number(m[k] ?? 0)]));
@@ -56,6 +67,31 @@ async function readLive(env: "staging" | "production", id: string) {
   };
 }
 
+/** What Adjust opens on, live: spots left, and where the API has it whether the match is still filling. */
+async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: string }> }) {
+  const auth = await authenticateApp(req);
+  if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
+  const refused = readRefusal(auth);
+  if (refused) return Response.json({ error: refused.error }, { status: refused.status });
+  const { env, id } = await ctx.params;
+  if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
+  if (!/^\d+$/.test(id)) return Response.json({ error: "match id must be numeric" }, { status: 400 });
+  try {
+    const m = await readLive(env, id);
+    const city = ((m.match.field as Row | undefined)?.city as Row | undefined)?.name;
+    if (!cityAllowed(auth, auth.scopeCityName, typeof city === "string" ? city : null)) {
+      return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
+    }
+    const needed = appNeeded(await readPlayersNeeded(env, id, m.match));
+    return Response.json({
+      minPlayerCount: m.minPlayerCount, spotsLeft: m.spotsLeft, spotsLeftHighest: Math.max(0, m.capacity - m.real),
+      real: m.real, fakes: m.fakes, capacity: m.capacity, readAt: new Date().toISOString(),
+      ...(needed ? { playersNeeded: needed } : {}),
+    }, { headers: { "Cache-Control": "no-store" } });
+  } catch (e) { return fail(e); }
+}
+export const GET = reviewMasked(getRoute);
+
 export async function POST(req: Request, ctx: { params: Promise<{ env: string; id: string }> }) {
   const auth = await authenticateApp(req);
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
@@ -65,13 +101,16 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
   if (!/^\d+$/.test(id)) return Response.json({ error: "match id must be numeric" }, { status: 400 });
 
-  const body = (await req.json().catch(() => null)) as { minPlayerCount?: unknown; spotsLeft?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { minPlayerCount?: unknown; spotsLeft?: unknown; moreToPlay?: unknown } | null;
   const wantMin = body?.minPlayerCount == null ? null : Number(body.minPlayerCount);
   const wantSpots = body?.spotsLeft == null ? null : Number(body.spotsLeft);
+  const wantMore = body?.moreToPlay == null ? null : Number(body.moreToPlay);
+  if (wantMore != null && !Number.isInteger(wantMore)) return Response.json({ error: "moreToPlay must be a whole number" }, { status: 400 });
+  if (wantMore != null && wantSpots != null) return Response.json({ error: "Send moreToPlay or spotsLeft, not both. Nothing was changed." }, { status: 400 });
   if ((wantMin != null && !Number.isInteger(wantMin)) || (wantSpots != null && !Number.isInteger(wantSpots))) {
     return Response.json({ error: "minPlayerCount and spotsLeft must be whole numbers" }, { status: 400 });
   }
-  if (wantMin == null && wantSpots == null) return Response.json({ error: "nothing to change" }, { status: 400 });
+  if (wantMin == null && wantSpots == null && wantMore == null) return Response.json({ error: "nothing to change" }, { status: 400 });
 
   try {
     const before = await readLive(env, id);
@@ -79,6 +118,13 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     const city = ((before.match.field as Row | undefined)?.city as Row | undefined)?.name;
     if (!cityAllowed(auth, auth.scopeCityName, typeof city === "string" ? city : null)) {
       return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
+    }
+    // WHICH NUMBER PLAYERS SEE, before any write.
+    const needed = await readPlayersNeeded(env, id, before.match);
+    const wrongNumber = wantSpots != null ? spotsLeftRefusal(needed) : wantMore != null ? moreToPlayRefusal(needed, wantMore, wantMin) : null;
+    if (wrongNumber) {
+      const now = appNeeded(needed);
+      return Response.json({ error: wrongNumber.error, ...(now ? { playersNeeded: now } : {}) }, { status: wrongNumber.status });
     }
     // The same bounds the desktop steppers enforce: minimum 2..capacity, spots 0..capacity - real.
     if (wantMin != null && (wantMin < 2 || wantMin > before.capacity)) {
@@ -117,33 +163,52 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
       }
     }
 
+    /* MORE TO PLAY, after "Cancels below", which moves its limit and can make the match. So it is asked again here,
+     * and the players-needed handler asks once more right before its one write. */
+    if (!stopped && wantMore != null) {
+      const now = steps.length ? await readPlayersNeeded(env, id, before.match) : needed;
+      const no = moreToPlayRefusal(now, wantMore);
+      if (no) steps.push({ what: "more-to-play", status: no.status, outcome: "refused", error: no.error, sent: null });
+      else await call("more-to-play", desktopNeededPut, `/api/matchday/${env}/matches/${id}/players-needed`, "PUT", { needed: wantMore, matchName: before.match.name ?? null });
+    }
+
     // REFUSED BEFORE ANYTHING WAS WRITTEN: the desktop handler's own status and sentence, as-is. A
     // refusal is not a save, so it is not dressed as one with a 200 and a read-back panel.
     const first = steps[0];
-    if (first && (first.status === 401 || first.status === 403)) {
+    if (first && (first.status === 401 || first.status === 403 || (first.what === "more-to-play" && first.status === 409))) {
       return Response.json({ error: first.error ?? "Refused.", steps }, { status: first.status });
     }
 
     if (steps.length) clearToday(env);
     // THE READ-BACK. Live, after every write, and compared field by field with what was asked.
     const after = await readLive(env, id);
+    const neededAfter = appNeeded(await readPlayersNeeded(env, id, after.match));
     const expectFakes = wantSpots != null ? fakesFor(after.capacity, wantSpots, after.real) : null;
     const disagreements: string[] = [];
     if (wantMin != null && after.minPlayerCount !== wantMin) disagreements.push(`Cancels below reads back as ${after.minPlayerCount}, not ${wantMin}.`);
     if (wantSpots != null && after.spotsLeft !== wantSpots) disagreements.push(`Spots left reads back as ${after.spotsLeft}, not ${wantSpots}.`);
     if (expectFakes != null && after.fakes !== expectFakes) disagreements.push(`The roster holds ${after.fakes} fake players, not ${expectFakes}.`);
 
+    const moreAfter = neededAfter && "moreToPlay" in neededAfter ? neededAfter.moreToPlay : null;
+    if (wantMore != null && moreAfter !== wantMore) {
+      disagreements.push(neededAfter?.waitingForMinimum === false ? "This match is made now, so it shows spots left."
+        : moreAfter == null ? "More to play could not be read back." : `More to play reads back as ${moreAfter}, not ${wantMore}.`);
+    }
+
     return Response.json({
       saveId,
       steps,
       landed: steps.length > 0 && steps.every((s) => s.outcome === "landed"),
-      requested: { minPlayerCount: wantMin, spotsLeft: wantSpots },
+      requested: { minPlayerCount: wantMin, spotsLeft: wantSpots, ...(wantMore != null ? { moreToPlay: wantMore } : {}) },
       before: { minPlayerCount: before.minPlayerCount, spotsLeft: before.spotsLeft, real: before.real, fakes: before.fakes, capacity: before.capacity },
       readBack: { minPlayerCount: after.minPlayerCount, spotsLeft: after.spotsLeft, real: after.real, fakes: after.fakes, capacity: after.capacity, readAt: new Date().toISOString() },
       disagreements,
+      ...(neededAfter ? { playersNeeded: neededAfter } : {}),
     });
-  } catch (e) {
-    if (e instanceof StageHostGuardError || e instanceof StageConfigError) return Response.json({ error: e.message }, { status: 500 });
-    return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 502 });
-  }
+  } catch (e) { return fail(e); }
+}
+
+function fail(e: unknown) {
+  if (e instanceof StageHostGuardError || e instanceof StageConfigError) return Response.json({ error: e.message }, { status: 500 });
+  return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 502 });
 }

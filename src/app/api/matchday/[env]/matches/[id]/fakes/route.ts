@@ -35,6 +35,8 @@ import { fakeLimitSentence, FAKE_PLAYERS_AT_LIMIT } from "@/lib/matchdayMessage"
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { realOccupancyFromRoster, rosterRowCounts, rosterRowIsFake } from "@/lib/gamedayModel";
 import { fakesFollowingSpotsLeft } from "@/lib/fakeLadder";
+import { readPlayersNeeded } from "@/lib/playersNeededLive";
+import { isWaiting, NEEDED_UNREADABLE } from "@/lib/playersNeeded";
 import { planFakeRoster, fakePlanNote, openFakeSlots, type PlanRow } from "@/lib/fakeRosterPlan";
 
 export const runtime = "nodejs";
@@ -81,6 +83,19 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     const matchName = b.matchName ?? (match.name as string) ?? null;
 
     const rows = await readRoster();
+    /* STILL FILLING (1.93; Ryan, 2026-12-26): a match waiting for its minimum takes its fakes from "more to play",
+     * never from spots left, so nothing here touches its roster. After a size change (followSpotsLeft) that is the
+     * right end state and not a failure; a spots left number (targetFakes) is refused. */
+    const filling = await readPlayersNeeded(env, id, match);
+    if (filling.state === "unreadable") {
+      return Response.json({ ok: false, outcome: "failed", error: NEEDED_UNREADABLE }, { status: 502 });
+    }
+    if (isWaiting(filling)) {
+      const fakes = countFakes(rows), note = "This match is still filling, so spots left does not set its fake players. None were changed.";
+      return b.followSpotsLeft === true
+        ? Response.json({ ok: true, outcome: "landed", noop: true, waitingForMinimum: true, fakesBefore: fakes, fakesAfter: fakes, note })
+        : Response.json({ ok: false, outcome: "refused", waitingForMinimum: true, fakesBefore: fakes, fakesAfter: fakes, error: note }, { status: 409 });
+    }
     let spotsLeft: number | null = null;
     if (b.followSpotsLeft === true) {
       const real = realOccupancyFromRoster(Number((match._count as Record<string, unknown> | undefined)?.players ?? 0), rows);

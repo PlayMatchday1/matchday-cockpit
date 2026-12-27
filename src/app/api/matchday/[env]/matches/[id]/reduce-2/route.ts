@@ -58,6 +58,8 @@ import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { refreshMatchMirror } from "@/lib/mirrorWriteThrough";
 import { assertMatchInScope } from "@/lib/matchOpsAuth";
 import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
+import { readPlayersNeeded } from "@/lib/playersNeededLive";
+import { isWaiting, NEEDED_UNREADABLE } from "@/lib/playersNeeded";
 import { markInForce, rungKey, ladderClampPatch } from "@/lib/fakeLadder";
 import {
   buildReducePlan, reduceRefusal, capacityRefusal, capacityRefusalWhy,
@@ -115,7 +117,10 @@ async function planFor(env: PathEnv, id: string, perTeamAsked: number | null) {
   const m = await apiGet<ApiMatch>(env, `/admin/matches/${id}`);
   const teamCount = (m.teams ?? []).length;
   const perTeam = perTeamAsked ?? defaultPerTeam(m.maxTeamSize2Team);
-  const ladder = ladderNow(m, Date.now());
+  /* STILL FILLING (1.93): the fakes are not spots left's to set, so no rung is applied: every fake that fits stays. */
+  const filling = await readPlayersNeeded(env, id, m);
+  if (filling.state === "unreadable") throw new Error(NEEDED_UNREADABLE);
+  const ladder = isWaiting(filling) ? { ...ladderNow(m, Date.now()), rung: null } : ladderNow(m, Date.now());
   const plan = buildReducePlan(
     { maxPlayerCount: m.maxPlayerCount, maxTeamSize2Team: m.maxTeamSize2Team, teamCount, rungInForce: ladder.rung },
     toPlayers(m), perTeam,

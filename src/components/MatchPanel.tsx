@@ -704,7 +704,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
     /* THE SIZE (Ryan, 2026-11-05): 6 to 12 a side, the ones this roster may run at, and the fakes:
      * every one comes off first, and the stored spots left bring fakesAfter back on. */
     perTeam: number; sizes: number[]; sizeReason: string | null; sizeRefusal: string | null;
-    fakeCount: number; removeCount: number; fakesAfter: number; spotsLeft: number | null } | null>(null);
+    fakeCount: number; removeCount: number; fakesAfter: number; spotsLeft: number | null; waitingForMinimum?: boolean } | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
   const [cvResults, setCvResults] = useState<{ kind: string; label: string; verdict: string; detail?: string }[] | null>(null);
   const [cvMsg, setCvMsg] = useState<{ text: string; bad: boolean } | null>(null);
@@ -1960,7 +1960,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                       {cv.fakeCount === 0
                         ? "No fake players on this match."
                         : `${cv.fakeCount} fake player${cv.fakeCount === 1 ? "" : "s"} come${cv.fakeCount === 1 ? "s" : ""} off first.`}
-                      {" "}{cv.fakesAfter > 0
+                      {" "}{cv.waitingForMinimum ? "This match is still filling, so MatchDay puts its fakes back on its own." : cv.fakesAfter > 0
                         ? `${cv.fakesAfter} go back on afterwards for the spots left (${cv.spotsLeft ?? "?"}).`
                         : `None go back on: the spots left (${cv.spotsLeft ?? "?"}) need no fakes at ${cv.spotsAfter} spots.`}
                     </div>

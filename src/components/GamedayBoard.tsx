@@ -812,6 +812,14 @@ export default function GamedayBoard({
       });
       const j = await res.json().catch(() => null);
       const outcome = String(j?.outcome ?? "").toLowerCase();
+      /* STILL FILLING (1.93): the server left the roster alone, because spots left counts only once the match is
+       * made. The steps landed, which is all this save is on such a match. */
+      if (j?.waitingForMinimum === true) {
+        setSaveState((p) => ({ ...p, [id]: { s: "landed", msg: `LANDED: ${target} spot${target === 1 ? "" : "s"} left, after it's made. No fake players were changed.` } }));
+        clear();
+        await load(date, true);
+        return;
+      }
       /* AMBIGUOUS IS NOT A FAILURE. A 502 from the write client means the request may have landed;
        * saying "the roster write failed" would be a claim we cannot support, and an operator who
        * believes it will re-run a save that has no idempotency key behind it. */
