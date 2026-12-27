@@ -171,6 +171,62 @@ Every webhook hit and every send is logged to console (per spec). Grep
 
 ---
 
+## Turning on the STOP forward
+
+A player's reply to MatchDay's number comes to this Clubhouse and is stored for Player Chats. With this on, the
+Clubhouse then sends the same signed message on to the backend, which records STOP and START. The code ships
+switched off: with `BACKEND_TELNYX_WEBHOOK_URL` empty nothing is sent. Nothing changes in Telnyx, and the webhook
+address there must stay this Clubhouse's.
+
+Do these in order. The backend goes first: without its key it answers 503, and a STOP forwarded then is lost.
+
+1. **The code is live.** The commit "Credited holds and the STOP forward" is on `main` and its Vercel deployment is
+   Ready.
+2. **Backend key.** Telnyx Mission Control, Account, API Keys, copy the **Public Key**. It must be the same key the
+   Clubhouse has as `TELNYX_PUBLIC_KEY`. Then:
+
+   ```
+   heroku config:set TELNYX_PUBLIC_KEY='<the public key>' -a playmatchday
+   ```
+
+   This restarts the backend. Not set as of 2026-12-27.
+3. **Clubhouse address.** In Vercel, project `matchday-clubhouse`, Settings, Environment Variables, add for
+   **Production only**:
+
+   ```
+   BACKEND_TELNYX_WEBHOOK_URL = https://playmatchday.herokuapp.com/webhooks/telnyx
+   ```
+
+   The whole address, exactly. Any other host or path is refused and logged, and nothing is sent.
+4. **Redeploy**, because Vercel gives a new setting only to deployments made after it: Redeploy the current Production
+   deployment from the Vercel dashboard, or let the next push to `main` do it. Never `vercel deploy --prod`.
+
+**Check it.** Text STOP to MatchDay's number from your own phone, then START to undo it. Telnyx really does block your
+number in between. For each one:
+
+- the message shows in Player Chats as usual;
+- the backend log says `Telnyx STOP reply: 1 account(s) updated`, then the same for START
+  (`heroku logs -t -a playmatchday`). 0 accounts means the number is on no live account, or its newest answer already
+  said so;
+- the Vercel log has no line starting `[crm:webhook] forward to backend`. That line is written only when a forward
+  did not work.
+
+| Vercel log says                         | What it means                                                              |
+| --------------------------------------- | -------------------------------------------------------------------------- |
+| `refused, HTTP 503`                     | The backend has no `TELNYX_PUBLIC_KEY` (step 2).                           |
+| `refused, HTTP 403`                     | The two keys differ, or the message was more than 5 minutes old.           |
+| `refused, HTTP 500`                     | The backend could not save it.                                             |
+| `failed, TimeoutError`                  | No answer within 3 seconds. It may still have been recorded.               |
+| `not sent, ... is wrong`                | The address in step 3 is not exactly the one above.                        |
+
+A forward is tried once. A STOP missed this way is not in the backend's record and is not sent again; Telnyx still
+blocks the number itself. STOPs from before this was on are not filled in.
+
+**Turn it off.** Empty or delete `BACKEND_TELNYX_WEBHOOK_URL` in Vercel and redeploy. Player Chats is not affected
+either way.
+
+---
+
 ## Reverting
 
 If something goes sideways, the safest backout is:

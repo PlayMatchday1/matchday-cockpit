@@ -10719,3 +10719,24 @@ Branch `feature/1.93-ladders`, local only.
   message were not forwarded. NOT exercised: a real text, Vercel, or either deployed backend.
 - What a missed forward costs: that STOP is not in the backend's record. Nothing sends it again. Telnyx still blocks
   the number itself (backend-193 `docs/1.93-plan.md` section 19.16).
+
+## What a cancelled 1.93 match does with a charge (read in backend-193 at 4e912dc8, 2026-12-27; code only)
+
+- The normal cancel, by staff or for too few players: every taken charge comes back as MatchDay credit, and a hold
+  not taken is released (`matches.service.ts` `cancelPaidMatchV2`, `releaseHoldsOfCancelledMatch`;
+  `hold-payments.service.ts` `creditForMatch`). A city that keeps today's payments gives the match price as credit,
+  without the service fee (`cancelCreditOf`).
+- NOT credit, back to the CARD: in a city that keeps today's payments, a charge the cancel itself did not credit. The
+  5 minute catch-up refunds it (`hold-payments.service.ts` `refundOnCancelledMatch`, reason `MATCH_CANCELLED`). Two
+  ways in: a payment that finished just as the match was cancelled, and a match whose price is $0 when it is
+  cancelled although players paid earlier (`freeMatch` sends it to `cancelFreeMatch`, which credits nothing). In a
+  card hold city the same two cases end as credit.
+- NOT credit either: a player staff refunded to the card before the cancel (`refundAndCancelPlayerMatchByAdmin`,
+  `handleStripeRefundByAdmin`). The cancel gives nothing on top.
+- That staff card refund marks the booking `refunded` and leaves the hold `CAPTURED`, and `staffStatus` reads any
+  refunded booking with a captured hold as `CREDITED` (`staff-holds.service.ts` `bookingCreditedBack`). So a player
+  staff refunded to the CARD would show as Credited on the match page. Read in code, not reproduced; the fix is the
+  backend's.
+- So the line "Holds were released and charges refunded." above the Holds and waitlist table was left as it is,
+  waiting for Ryan's choice of words.
+- Turning on the STOP forward: the steps are in `docs/crm-mvp.md`, "Turning on the STOP forward".
