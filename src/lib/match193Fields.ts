@@ -90,6 +90,13 @@ export function hasFakeNeeded(m: Data): boolean {
   return !!m && FAKE_NEEDED_KEYS.every((k) => k in m && (m[k] === null || typeof m[k] === "number"));
 }
 
+/** Whether staff see the Spots to make ladder on this match: only one on the 1.93 rules. Production sends the five
+ *  keys on a match on today's rules too (21668 read 2 at every step with holdRules false, 2026-12-28), and a match on today's rules
+ *  never waits for its minimum, so there the panel stays as it was. */
+export function showsFakeNeeded(m: Data): boolean {
+  return hasFakeNeeded(m) && m!.holdRules === true;
+}
+
 /** What a 0 in a Spots to make box is told, before anything is sent (Ryan, 2026-12-26). */
 export const FAKE_NEEDED_ZERO = "Use 1 or more, or leave it empty for no fake players.";
 

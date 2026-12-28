@@ -10760,3 +10760,6 @@ Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
   (`matches.service.ts` 1788). Staging 14214 at 51 hours: sent 4, still showed 7, reported NOT APPLIED.
 - Production's `/api-docs-json` lists `players-needed`, `players-needed-now`, and the categories BEGINNER and SOCIAL
   (read once, 2026-12-26). Whether 1.93 is switched on there was not checked.
+- Production `GET /admin/matches/21668` (2026-12-28): `holdRules` false, `holdState` null, `holds` [], and all five
+  `fakeNeeded*h` keys at 2. So the keys being present does not mean 1.93 is on for the match: the panel's Spots to make
+  block shows only where `holdRules` is true (`showsFakeNeeded`).

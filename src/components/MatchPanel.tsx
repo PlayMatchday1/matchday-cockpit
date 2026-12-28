@@ -41,7 +41,7 @@ import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch,
   MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber, AUTO_BUMP_HINT_193, AUTO_BUMP_HINT_TODAY,
-  FAKE_NEEDED_KEYS, FAKE_NEEDED_DEFAULT, FAKE_NEEDED_ZERO, fakeNeededZero, fakeNeededKey, hasFakeNeeded, fakesToMake } from "@/lib/match193Fields";
+  FAKE_NEEDED_KEYS, FAKE_NEEDED_DEFAULT, FAKE_NEEDED_ZERO, fakeNeededZero, fakeNeededKey, showsFakeNeeded, fakesToMake } from "@/lib/match193Fields";
 import type { PlayersNeeded } from "@/lib/playersNeeded";
 import { FAKE_PLAYERS_AT_LIMIT } from "@/lib/matchdayMessage";
 import type { TournamentCheck } from "@/lib/release193";
@@ -906,7 +906,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
    * words when it refuses a value (0) on Save. */
   const [needed, setNeeded] = useState<PlayersNeeded | null>(null);
   const [makeErr, setMakeErr] = useState<string | null>(null);
-  const hasMake = hasFakeNeeded(orig);
+  const hasMake = showsFakeNeeded(orig);
   useEffect(() => {
     setNeeded(null);
     if (!hasMake) return;
