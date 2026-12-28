@@ -330,22 +330,21 @@ export default function LocationsLeaflet(props: {
   onSelectNational: (key: string) => void;
   focus: { lat: number; lng: number; zoom: number; n: number } | null;
   natFilter: NatFilter;
-  showRadius: boolean;
   /** Activity mode: bubbles are the bucket-split set and carry `bucket`; city tags show the split. */
   colourBy: "coverage" | "activity";
   /** Closed fields the selected bubble's players played at (grey pins); empty when nothing is selected. */
   playedClosed: PlayedClosed;
   /** Field pins to light up: the fields in the selected bubble's "Where they play". */
   playedFieldIds: Set<number>;
-  /** "Show field reach": every field's ring. Off by default; a selected field shows its own ring regardless. */
+  /** "Field reach": every field's ring. Off by default; a selected field shows its own ring regardless. */
   showReach: boolean;
-  /** "Show competitors": the venues to draw (already narrowed to the city), or empty when off. */
+  /** "Competitors": the venues to draw (already narrowed to the city), or empty when off. */
   competitors: CompetitorVenue[];
   selectedCompetitor: number | null;
   movableCompetitor: number | null;
   onSelectCompetitor: (id: number) => void;
   onMoveCompetitor: (id: number, lat: number, lng: number) => void;
-  /** Shared venues to draw (already narrowed to the city), or empty when "Show competitors" is off. */
+  /** Shared venues to draw (already narrowed to the city), or empty when "Competitors" is off. */
   shared: SharedVenue[];
   selectedShared: number | null;
   onSelectShared: (supplyId: number) => void;
@@ -359,7 +358,7 @@ export default function LocationsLeaflet(props: {
   onDrop?: (lat: number, lng: number) => void;
 }) {
   const { cities, city, fields, zips, reach, selected, highlightFieldId, onCity, onSelect,
-    national, nationalAll, selectedNational, onSelectNational, focus, natFilter, showRadius,
+    national, nationalAll, selectedNational, onSelectNational, focus, natFilter,
     colourBy, playedClosed, playedFieldIds, showReach, onBounds,
     competitors, selectedCompetitor, movableCompetitor, onSelectCompetitor, onMoveCompetitor,
     shared, selectedShared, onSelectShared } = props;
@@ -399,10 +398,10 @@ export default function LocationsLeaflet(props: {
       {!city && <CityTagLayout cities={cities} showCount={showCount} obstacles={bubbles} onLayout={setDirs} />}
       <Focus focus={focus} />
 
-      {/* Coverage radius per city — only when "Show coverage radius" is on: a thin outline, no fill. */}
-      {!city && showRadius && cities.map((c) => (
-        <Circle key={`radius-${c.id}`} center={[c.lat, c.lng]} radius={c.radiusMiles * MI_TO_M} interactive={false}
-          pathOptions={{ color: FOREST, weight: 1, opacity: 0.5, fill: false }} />
+      {/* FIELD REACH ON ALL CITIES: every field's ring, visible from about metro zoom. */}
+      {!city && showReach && fields.map((f) => (
+        <Circle key={`nring-${f.id}`} center={[f.lat, f.lng]} radius={reach * (props.reachUnit === "km" ? 1000 : MI_TO_M)} interactive={false}
+          pathOptions={{ color: FOREST, weight: 1.2, opacity: 0.45, fillColor: FOREST, fillOpacity: 0.06 }} />
       ))}
 
       {!city && <ClusteredBubbles items={nationalItems} selectedKey={selectedNational} onSelect={onSelectNational} />}
@@ -417,7 +416,7 @@ export default function LocationsLeaflet(props: {
         );
       })}
 
-      {/* FIELD REACH RINGS: only with "Show field reach" on — except the selected (or highlighted)
+      {/* FIELD REACH RINGS: only with "Field reach" on — except the selected (or highlighted)
           field, whose ring is the area its player list covers. */}
       {city && fields.map((f) => {
         const on = highlightFieldId === f.id || (selected?.kind === "field" && selected.id === f.id);

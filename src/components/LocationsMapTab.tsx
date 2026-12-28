@@ -1,19 +1,22 @@
 "use client";
 
-// THE MAP TAB of /growth/locations. Data: GET /api/growth/locations/map — Supabase only, never
+// THE MAP of /growth/locations: the toolbar, the map with its side panel, and the players table (v2,
+// 2026-12-28, Figma "Growth › Locations v2"). It is that whole page, and the Map tab of the Poland board. Data: GET /api/growth/locations/map — Supabase only, never
 // MatchDay (the API dyno's 512 MB quota; Ryan's hard rule). Every number on this tab is computed on
 // the server (src/lib/locationsMap.ts); this file only picks which of them to show.
 //
-// The city lives in the URL (?tab=map&city=<id>) via onCity, so a shared link opens that city.
+// The city lives in the URL (?city=<id>) via onCity, so a shared link opens that city.
 // Reach (3 / 5 / 10 / 15 mi; km on the Poland tab, /match-ops/market-locations) and the selected pin or bubble are view state, not URL state.
 
 import dynamic from "next/dynamic";
 import { compareCityLabels } from "@/lib/cityOrder";
-import { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, useRef } from "react";
+import Link from "next/link";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { REACHES, type LocationsMap, type MapField, type MapZip, type NationalZip, type Reach } from "@/lib/locationsMap";
 import type { NatFilter, PlayedClosed, Selection, ViewBounds } from "@/components/LocationsLeaflet";
-import { MARKS_CSS, bubbleHtml, cityTagHtml, pinHtml, testPinHtml } from "@/components/locationsMarks";
+import { MARKS_CSS, bubbleHtml, testPinHtml } from "@/components/locationsMarks";
 import LocationsWherePlay from "@/components/LocationsWherePlay";
 import LocationsPlayersPanel from "@/components/LocationsPlayersPanel";
 import type { AreaPlayer } from "@/lib/areaPlayers";
@@ -21,11 +24,12 @@ import LocationsCompetitorCard, { PlaceVenueCard, SharedVenueCard, type Placing 
 import { COMP_CSS, SOURCE_FILL, SOURCE_NAME, compHtml, sharedHtml, type CompetitorPayload, type CompetitorVenue, type SharedVenue } from "@/lib/competitorVenues";
 import { fmtDistance, type DistanceUnit } from "@/lib/locationScopes";
 import LocationsTestFields, { TEST_FIELDS_CSS, pinsInView, useTestFields } from "@/components/LocationsTestFields";
-import { ACTIVITIES, ACTIVITY_FILL, ACTIVITY_INK, ACTIVITY_LABEL, ACTIVITY_SHORT, type Activity, type BubblePlays, type PlayField } from "@/lib/wherePlayed";
+import type { LocationsSync } from "@/lib/locationsReport";
+import { ACTIVITIES, ACTIVITY_FILL, ACTIVITY_LABEL, ACTIVITY_SHORT, type Activity, type BubblePlays, type PlayField } from "@/lib/wherePlayed";
 
 // Legend samples: the SAME HTML the map draws (locationsMarks), shrunk — so the legend cannot drift
 // from the marks. Static strings built from constants; nothing user-supplied goes into them.
-const Sample = ({ html, scale = 0.72 }: { html: string; scale?: number }) => (
+const Sample = ({ html, scale = 0.6 }: { html: string; scale?: number }) => (
   <i className="lm-sample" style={{ transform: `scale(${scale})` }} dangerouslySetInnerHTML={{ __html: html }} />
 );
 
@@ -35,8 +39,6 @@ const LocationsLeaflet = dynamic(() => import("@/components/LocationsLeaflet"), 
   loading: () => <div className="lm-map lm-map-loading">Loading map…</div>,
 });
 
-const IN_REACH = "#1baf7a";
-const GAP = "#eb6834";
 const int = (n: number) => n.toLocaleString("en-US");
 const pct = (n: number, d: number) => (d > 0 ? `${Math.round((n / d) * 100)}%` : "—");
 const NO_PLAYERS = "No players have set a location here yet.";
@@ -49,11 +51,39 @@ const ShowMore = ({ total, open, onToggle, testId }: { total: number; open: bool
     </button>
   ) : null;
 type PanelTab = "test" | "fields" | "gaps";
+/** A market the city menu leaves out (Ryan, 2026-12-28). Its tag on the map still opens it. */
+const NOT_IN_MENU: ReadonlySet<string> = new Set(["Philadelphia"]);
+
+/** One segmented control in the toolbar. */
+function Seg<K extends string | number>({ label, options, value, onPick, testId }: {
+  label: string; options: { key: K; label: string }[]; value: K; onPick: (k: K) => void; testId: string;
+}) {
+  return (
+    <div className="lm-ctl" role="group" aria-label={label}>
+      <span className={"loc-control-label lm-lab-" + testId}>{label}</span>
+      <div className="lm-seg">
+        {options.map((o) => (
+          <button type="button" key={o.key} aria-pressed={value === o.key} data-testid={`${testId}-${o.key}`}
+            className={"lm-seg-btn" + (value === o.key ? " lm-seg-on" : "")} onClick={() => onPick(o.key)}>{o.label}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Toggle({ label, on, onChange, disabled, title, testId }: {
+  label: string; on: boolean; onChange: (on: boolean) => void; disabled?: boolean; title?: string; testId: string;
+}) {
+  return (
+    <button type="button" role="switch" aria-checked={on} disabled={disabled} title={title} data-testid={testId}
+      className={"lm-tog" + (on ? " lm-tog-on" : "")} onClick={() => onChange(!on)}><i aria-hidden />{label}</button>
+  );
+}
 const NAT_FILTERS: { key: NatFilter; label: string }[] = [
   { key: "all", label: "All players" }, { key: "in_market", label: "In market" }, { key: "waitlist", label: "Outside coverage" },
 ];
 
-export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, onLoading, apiBase = "/api/growth/locations", unit = "mi", home, competitors = true }: {
+export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, onLoading, onSync, apiBase = "/api/growth/locations", unit = "mi", home, competitors = true }: {
   cityId: number | null;
   reloadKey: number;
   onCity: (id: number | null) => void;
@@ -62,7 +92,9 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
   /** SCOPED (the Poland tab): its map route's base, the unit that route answers in (reaches and
    *  every distance), where the map opens, and no competitor layer (Growth's route, US only). */
   apiBase?: string;
-  /** Told when the map's own read starts and ends: the page's Refresh button follows it on this tab. */
+  /** The location sync's own times, which the map's answer carries: the page header's stamp. */
+  onSync?: (sync: LocationsSync) => void;
+  /** Told when the map's own read starts and ends: the page's Refresh button follows it. */
   onLoading?: (loading: boolean) => void;
   unit?: DistanceUnit;
   home?: [number, number];
@@ -82,10 +114,8 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
   const [natFilter, setNatFilter] = useState<NatFilter>("all");
   const [selNat, setSelNat] = useState<string | null>(null);
   const [focus, setFocus] = useState<{ lat: number; lng: number; zoom: number; n: number } | null>(null);
-  const [showRadius, setShowRadius] = useState(false);
   // FIELD REACH RINGS are off by default (Ryan, 2026-10-09); a selected field still shows its own.
   const [showReach, setShowReach] = useState(false);
-  const [howOpen, setHowOpen] = useState(false);
   // PHONE WIDTH: the side panel stacks under the map, closed until asked for (Ryan, 2026-10-29).
   const [panelOpen, setPanelOpen] = useState(false);
   // COLOUR BY (Ryan, 2026-10-08): Coverage is today's map; Activity colours bubbles by when their
@@ -103,8 +133,8 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
   const tfSelect = tf.setSelected;
   useEffect(() => { if (selected) tfSelect(null); }, [selected, tfSelect]);
   useEffect(() => { if (tf.selected) { setSelected(null); setHighlight(null); } }, [tf.selected]);
-  /* PANEL TABS (2026-11-08): Test fields / Fields / Gaps. A test pin picked on the map opens Test fields. */
-  const [ptab, setPtab] = useState<PanelTab>("test");
+  /* PANEL TABS: Fields / Test fields / Gaps. A test pin picked on the map opens Test fields. */
+  const [ptab, setPtab] = useState<PanelTab>("fields");
   const ptabShown: PanelTab = ptab === "test" && !tf.enabled ? "fields" : ptab;
   useEffect(() => { if (tf.selected) setPtab("test"); }, [tf.selected]);
   // Fetch Leaflet's code NOW, alongside the data, not after it: it was a second wait of 0.5 to 2 s.
@@ -128,19 +158,20 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
+      if (body.sync) onSync?.(body.sync as LocationsSync);
       setMaps((m) => ({ reload: rk, byKey: { ...(m.reload === rk ? m.byKey : {}), [key]: body as LocationsMap } }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
     finally { onLoading?.(false); }
-  }, [apiBase, cityId, viewKey, reloadKey, onLoading]);
+  }, [apiBase, cityId, viewKey, reloadKey, onLoading, onSync]);
   const haveView = data != null;
   useEffect(() => { if (!haveView) void load(); }, [load, haveView]);
   // A city id the map does not know (a stale link) opens All cities, as it always did.
   useEffect(() => { if (data && cityId != null && data.cities.length > 0 && !data.cities.some((c) => c.id === cityId)) onCity(null); }, [data, cityId, onCity]);
 
   /* COMPETITORS (Ryan, 2026-10-09): venues from competitor_venues, what they sell from the
-   * Competitors page's capture. Read for anyone with Growth; "Show competitors" is off by default. */
+   * Competitors page's capture. Read for anyone with Growth; "Competitors" is off by default. */
   const [comp, setComp] = useState<CompetitorPayload | null>(null);
   const [compErr, setCompErr] = useState<string | null>(null);
   const [showComp, setShowComp] = useState(false);
@@ -248,9 +279,6 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
   const fields = useMemo(() => (city ? (data?.fields ?? []).filter((f) => f.cityId === city.id) : []), [data, city]);
   const zips = useMemo(() => (city ? ((act ? data?.zipsActivity : data?.zips) ?? []).filter((z) => z.cityId === city.id && keep(z.bucket)) : []), [data, city, act, keep]);
   const fieldById = useMemo(() => new Map((data?.fields ?? []).map((f) => [f.id, f])), [data]);
-  // Pills keep the city table's own order (by id), like Master Schedule; the list ranks by players.
-  // Only cities with an active field are markets: they get pills and rows; the others are named once.
-  const pillCities = useMemo(() => [...(data?.cities ?? [])].filter((c) => c.hasFields).sort((a, b) => compareCityLabels(a.name, b.name)), [data]);
   const noFieldCities = useMemo(() => (data?.cities ?? []).filter((c) => !c.hasFields), [data]);
   const cityById = useMemo(() => new Map((data?.cities ?? []).map((c) => [c.id, c])), [data]);
   const nationalSet = useMemo(() => (act ? data?.nationalActivity : data?.national) ?? [], [data, act]);
@@ -259,14 +287,55 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
   // A selection the filter has hidden is dropped, so the detail card never describes an absent bubble.
   useEffect(() => { if (selNat && !national.some((z) => z.key === selNat)) setSelNat(null); }, [national, selNat]);
 
-  if (error && !data) {
-    return <div className="loc-card"><div className="loc-state">{error} <button type="button" className="loc-btn" onClick={() => void load()}>Retry</button></div></div>;
-  }
-  if (!data) return <div className="loc-card"><div className="loc-state">Loading map…</div></div>;
+  const compAll = comp?.venues ?? [];
+  const compMarkets = [...new Set(compAll.map((v) => v.market))].sort();
+  const compTitle = !comp ? (compErr ? `Couldn't load competitors: ${compErr}` : "Loading competitors…")
+    : !comp.ready ? "Competitor locations are not in the database yet (migration 0220)."
+    : compMarkets.length === 0 ? "No competitor venues have a location yet."
+    : `Competitors are mapped for ${compMarkets.join(" and ")} only: the cities with a Plei or GoodRec capture.`;
+
+  /* THE TOOLBAR. It stays up while another city loads, from whichever view is already here. The menu lists
+   * every market, and a city whose only field is waiting for a location (Atlanta, 2026-12-28). */
+  const known: LocationsMap | null = data ?? Object.values(maps.byKey)[0] ?? null;
+  const badCityIds = new Set((known?.badFields ?? []).map((f) => f.cityId));
+  const menuCities = (known?.cities ?? []).filter((c) => c.id === cityId || ((c.hasFields || badCityIds.has(c.id)) && !NOT_IN_MENU.has(c.name)))
+    .sort((a, b) => compareCityLabels(a.name, b.name));
+  const toolbar = known && known.cities.length > 0 && (
+    <div className="loc-card lm-tools" data-testid="loc-toolbar">
+      <div className="lm-tools-row">
+        <label className="lm-city">
+          <select value={cityId ?? ""} aria-label="City" data-testid="city-select" onChange={(e) => onCity(e.target.value ? Number(e.target.value) : null)}>
+            <option value="">All cities</option>
+            {menuCities.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <ChevronDown size={14} strokeWidth={2.2} aria-hidden />
+        </label>
+        {/* Show filters the All cities map only, so a city does not offer it. */}
+        {cityId == null && <Seg label="Show" options={NAT_FILTERS} value={natFilter} onPick={setNatFilter} testId="nat" />}
+        <Seg label="Colour by" options={[{ key: "coverage" as const, label: "Coverage" }, { key: "activity" as const, label: "Activity" }]} value={colourBy} onPick={setColourBy} testId="colour" />
+        <Seg label="Reach" options={REACHES.map((r) => ({ key: r, label: `${r}${r === REACHES[REACHES.length - 1] ? ` ${U}` : ""}` }))} value={reach} onPick={setReach} testId="reach" />
+        <div className="lm-togs">
+          <Toggle label="Field reach" on={showReach} onChange={setShowReach} testId="show-reach" />
+          {/* No competitor layer on a scoped map: the capture is US-only and its route is Growth's. */}
+          {competitors && <Toggle label="Competitors" on={showComp} disabled={!comp?.ready || compMarkets.length === 0} title={compTitle} testId="show-competitors"
+            onChange={(on) => { setShowComp(on); if (!on) { setSelComp(null); setSelShared(null); setMoving(null); setPlacing(null); } }} />}
+        </div>
+      </div>
+      {act && (
+        <div className="lm-tools-row lm-tools-sub">
+          <Seg label="Last played" options={(["all", ...ACTIVITIES] as const).map((k) => ({ key: k, label: k === "all" ? "All" : ACTIVITY_SHORT[k] }))} value={actFilter} onPick={setActFilter} testId="act" />
+        </div>
+      )}
+    </div>
+  );
+  const wrap = (body: React.ReactNode) => <><style>{CSS}</style>{toolbar}<div className="loc-card">{body}</div></>;
+
+  if (error && !data) return wrap(<div className="loc-state">{error} <button type="button" className="loc-btn" onClick={() => void load()}>Retry</button></div>);
+  if (!data) return wrap(<div className="loc-state lm-loading">Loading map…</div>);
   if (data.cities.length === 0) {
-    return <div className="loc-card"><div className="loc-state">{home
+    return wrap(<div className="loc-state">{home
       ? "This market's city centre is not in the latest full location sync yet. The full sync runs once a day, overnight."
-      : "No city centres yet: they come from the location sync, which has not completed a run."}</div></div>;
+      : "No city centres yet: they come from the location sync, which has not completed a run."}</div>);
   }
 
   const fieldsSorted = [...fields].sort((a, b) => b.reach[reach] - a.reach[reach] || a.title.localeCompare(b.title));
@@ -322,8 +391,6 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
   })();
   /* Competitor venues in view: a city shows its own market (the capture's city label is the map's city
    * name), All cities shows every one. The checkbox names the markets that have any. */
-  const compAll = comp?.venues ?? [];
-  const compMarkets = [...new Set(compAll.map((v) => v.market))].sort();
   const compShown: CompetitorVenue[] = !showComp ? [] : city ? compAll.filter((v) => v.market === city.name) : compAll;
   // The venue being placed rides along as one more square — the only draggable one while placing.
   const compInView: CompetitorVenue[] = placing ? [...compShown, {
@@ -347,108 +414,26 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
     // After the placing card has rendered (it shifts the layout), and instant: a smooth scroll is cut short.
     setTimeout(() => document.querySelector('[data-testid="loc-map"]')?.scrollIntoView({ block: "center" }), 60);
   };
-  const compTitle = !comp ? (compErr ? `Couldn't load competitors: ${compErr}` : "Loading competitors…")
-    : !comp.ready ? "Competitor locations are not in the database yet (migration 0220)."
-    : compMarkets.length === 0 ? "No competitor venues have a location yet."
-    : `Competitors are mapped for ${compMarkets.join(" and ")} only: the cities with a Plei or GoodRec capture.`;
   const cityLabel = (id: number | null) => (id == null ? "—" : cityById.get(id)?.name ?? `City ${id}`);
 
   return (
-    <div className="loc-card" data-testid="loc-map-tab">
+    <div data-testid="loc-map-tab">
       <style>{CSS}</style>
       <style>{MARKS_CSS}</style>
       <style>{COMP_CSS}</style>
       {tf.enabled && <style>{TEST_FIELDS_CSS}</style>}
+      {toolbar}
+
+      <div className="loc-card">
       {error && <div className="loc-warn">Couldn&apos;t refresh the map: {error}. Showing the last data loaded.</div>}
-
-      <div className="loc-filter" role="group" aria-label="Map city">
-        <span className="loc-control-label">Cities</span>
-        <button type="button" aria-pressed={!city} className={"loc-chip" + (!city ? " loc-chip-on" : "")} onClick={() => onCity(null)}>All cities</button>
-        {pillCities.map((c) => (
-          <button type="button" key={c.id} aria-pressed={city?.id === c.id} className={"loc-chip" + (city?.id === c.id ? " loc-chip-on" : "")}
-            onClick={() => onCity(c.id)}>{c.name}</button>
-        ))}
-      </div>
-
-      {!city && (
-        <div className="lm-bar">
-          <div className="lm-reach" role="group" aria-label="Players shown" style={{ marginLeft: 0 }}>
-            <span className="loc-control-label">Show</span>
-            <div className="lm-seg">
-              {NAT_FILTERS.map((f) => (
-                <button type="button" key={f.key} aria-pressed={natFilter === f.key} data-testid={`nat-${f.key}`}
-                  className={"lm-seg-btn" + (natFilter === f.key ? " lm-seg-on" : "")} onClick={() => setNatFilter(f.key)}>{f.label}</button>
-              ))}
-            </div>
-          </div>
-          <label className="lm-check">
-            <input type="checkbox" checked={showRadius} data-testid="show-radius" onChange={(e) => setShowRadius(e.target.checked)} />
-            Show coverage radius
-          </label>
-        </div>
-      )}
-
-      {city && (
-        <div className="lm-bar">
-          <button type="button" className="loc-btn" data-testid="map-back" onClick={() => onCity(null)}>← All cities</button>
-          <div className="lm-bar-title">{city.name}</div>
-          <div className="lm-reach" role="group" aria-label="Field reach">
-            <span className="loc-control-label">Reach</span>
-            <div className="lm-seg">
-              {REACHES.map((r) => (
-                <button type="button" key={r} aria-pressed={reach === r} data-testid={`reach-${r}`}
-                  className={"lm-seg-btn" + (reach === r ? " lm-seg-on" : "")} onClick={() => setReach(r)}>{r} {U}</button>
-              ))}
-            </div>
-            <label className="lm-check">
-              <input type="checkbox" checked={showReach} data-testid="show-reach" onChange={(e) => setShowReach(e.target.checked)} />
-              Show field reach
-            </label>
-          </div>
-        </div>
-      )}
-
-      <div className="lm-bar" data-testid="colour-bar">
-        <div className="lm-reach" role="group" aria-label="Colour by" style={{ marginLeft: 0 }}>
-          <span className="loc-control-label">Colour by</span>
-          <div className="lm-seg">
-            {(["coverage", "activity"] as const).map((k) => (
-              <button type="button" key={k} aria-pressed={colourBy === k} data-testid={`colour-${k}`}
-                className={"lm-seg-btn" + (colourBy === k ? " lm-seg-on" : "")} onClick={() => setColourBy(k)}>{k === "coverage" ? "Coverage" : "Activity"}</button>
-            ))}
-          </div>
-        </div>
-        {act && (
-          <div className="lm-reach" role="group" aria-label="Activity" style={{ marginLeft: 0 }}>
-            <span className="loc-control-label">Activity</span>
-            <div className="lm-seg lm-seg-wrap">
-              {(["all", ...ACTIVITIES] as const).map((k) => (
-                <button type="button" key={k} aria-pressed={actFilter === k} data-testid={`act-${k}`}
-                  className={"lm-seg-btn" + (actFilter === k ? " lm-seg-on" : "")} onClick={() => setActFilter(k)}>
-                  {k !== "all" && <i className="lm-swatch" style={{ background: ACTIVITY_FILL[k] }} />}{k === "all" ? "All" : ACTIVITY_SHORT[k]}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {/* No competitor layer on a scoped map: the capture is US-only and its route is Growth's. */}
-        {competitors && (
-          <label className={"lm-check lm-check-comp" + (!comp?.ready || compMarkets.length === 0 ? " lm-check-off" : "")} title={compTitle} data-testid="show-competitors-label">
-            <input type="checkbox" checked={showComp} data-testid="show-competitors" disabled={!comp?.ready || compMarkets.length === 0}
-              onChange={(e) => { setShowComp(e.target.checked); if (!e.target.checked) { setSelComp(null); setSelShared(null); setMoving(null); setPlacing(null); } }} />
-            Show competitors
-          </label>
-        )}
-      </div>
-
       <div className="lm-body">
         <div className="lm-left">
           <div className="lm-map" data-testid="loc-map">
-            <LocationsLeaflet cities={data.cities} city={city} fields={fields} zips={zips} reach={reach} reachUnit={unit} home={home}
+            <LocationsLeaflet cities={data.cities} city={city} fields={city ? fields : data.fields} zips={zips} reach={reach} reachUnit={unit} home={home}
               selected={selected} highlightFieldId={highlight}
               onCity={(id) => onCity(id)} onSelect={(s) => { setSelected(s); setHighlight(null); setSelComp(null); setSelShared(null); setMoving(null); tf.setSelected(null); }}
               national={national} nationalAll={data.national} selectedNational={selNat}
-              onSelectNational={(k) => { setSelNat(k); setSelComp(null); setSelShared(null); setMoving(null); }} focus={focus} natFilter={natFilter} showRadius={showRadius}
+              onSelectNational={(k) => { setSelNat(k); setSelComp(null); setSelShared(null); setMoving(null); }} focus={focus} natFilter={natFilter}
               colourBy={colourBy} playedClosed={playedClosed} playedFieldIds={playedFieldIds} showReach={showReach} onBounds={setBounds}
               competitors={compInView} selectedCompetitor={selComp} movableCompetitor={placing ? placing.venueId : moving}
               onSelectCompetitor={(id) => { setSelComp(id); setSelShared(null); setCompMsg(null); if (moving !== id) setMoving(null); }}
@@ -462,63 +447,28 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
               dropping={tf.enabled && tf.dropping}
               onDrop={(lat, lng) => { tf.addDraft(lat, lng, `Pin at ${lat.toFixed(4)}, ${lng.toFixed(4)}`, null); tf.setDropping(false); }} />
           </div>
+          {/* THE LEGEND floats on the map, bottom left; a layer's marks are listed only while it is on. */}
           <div className="lm-legend" data-testid="map-legend">
             {act ? (
               <>
-                {ACTIVITIES.map((a) => (
-                  <span key={a} data-testid={`legend-${a}`}><Sample html={bubbleHtml(1, "in", false, { fill: ACTIVITY_FILL[a], ink: ACTIVITY_INK[a] })} />{ACTIVITY_LABEL[a]}</span>
-                ))}
-                <span><Sample html={bubbleHtml(1, "in", false, { fill: "#ffffff", ink: "#1d2b25" })} />Solid edge: {city ? `a field within ${reach} ${U}` : "inside a city's area"}</span>
-                <span><Sample html={bubbleHtml(1, "gap", false, { fill: "#ffffff", ink: "#1d2b25" })} />Dashed edge: {city ? `no field within ${reach} ${U}` : "outside coverage"}</span>
+                {ACTIVITIES.map((a) => <span key={a} data-testid={`legend-${a}`}><i className="lm-swatch" style={{ background: ACTIVITY_FILL[a] }} />{ACTIVITY_LABEL[a]}</span>)}
+                <span><i className="lm-swatch lm-swatch-dash" />{city ? `No field within ${reach} ${U}` : "Outside coverage"}</span>
               </>
             ) : (
               <>
-                <span><Sample html={bubbleHtml(3, "in")} />Players. Number = players in that area{city ? `, with a field within ${reach} ${U}` : ""}</span>
-                <span><Sample html={bubbleHtml(3, "gap")} />{city ? `No field within ${reach} ${U}` : "Outside coverage"}</span>
+                <span><Sample html={bubbleHtml(1, "in")} />Players near a field</span>
+                <span><Sample html={bubbleHtml(1, "gap")} />{city ? `No field within ${reach} ${U}` : "Outside coverage"}</span>
               </>
             )}
-            {city ? (
-              <>
-                <span><Sample html={pinHtml(false)} scale={0.8} />Field</span>
-                {(showReach || areaField) && <span><i className="lm-ring" />Field reach, {reach} {U}</span>}
-              </>
-            ) : (
-              <>
-                <span><Sample html={cityTagHtml("City", null, "top")} scale={0.85} />City</span>
-                {showRadius && <span><i className="lm-ring lm-ring-line" />Coverage radius</span>}
-              </>
-            )}
-            {tf.enabled && tf.pins.length > 0 && (
-              <>
-                <span data-testid="legend-test-field"><Sample html={testPinHtml()} scale={0.8} />Test field, not a real field</span>
-                {city && <span><i className="lm-ring lm-ring-test" />Test field reach, {reach} {U}</span>}
-              </>
-            )}
+            {tf.enabled && tf.pins.length > 0 && <span data-testid="legend-test-field"><Sample html={testPinHtml()} />Test field</span>}
             {showComp && (
-              <span data-testid="legend-competitors" className="lm-legend-comp">
-                <span><Sample html={compHtml(["plei"], 14)} scale={1} />{SOURCE_NAME.plei}</span>
+              <>
+                <span data-testid="legend-competitors"><Sample html={compHtml(["plei"], 14)} scale={1} />{SOURCE_NAME.plei}</span>
                 <span><Sample html={compHtml(["goodrec"], 14)} scale={1} />{SOURCE_NAME.goodrec}</span>
                 <span><Sample html={compHtml(["plei", "goodrec"], 14)} scale={1} />Both</span>
-                {compShown.some((v) => v.partnerBrand) && <span data-testid="legend-partner"><Sample html={compHtml(["plei"], 12, false, "x")} scale={0.9} />{[...new Set(compShown.map((v) => v.partnerBrand).filter(Boolean))].join(", ")}, a field partner of ours</span>}
-                {sharedInView.length > 0 && <span data-testid="legend-shared"><Sample html={sharedHtml("plei", false, 14)} scale={1} />Shared: competitor also runs here</span>}
-                <span className="lm-legend-sub">Competitor venue, sized by spots per week</span>
-              </span>
-            )}
-            <span className="lm-legend-note" data-testid="map-hint">
-              {city ? "Tap a bubble or a field to see its details." : "Tap a city to see its players and fields."}
-              {" "}<button type="button" className="lm-how" aria-expanded={howOpen} onClick={() => setHowOpen((o) => !o)}>How this works</button>
-            </span>
-            {howOpen && (
-              <div className="lm-how-body" data-testid="map-how">
-                <p>Each green bubble on the national map is a city. The number inside is how many players have shared a location there.</p>
-                <p>Orange bubbles are players outside every city&apos;s area. Bubbles that overlap are combined and split apart as you zoom in.</p>
-                <p>In a city, each bubble is a zip code. Players without a zip are grouped by the square mile they are in.</p>
-                <p>Bubbles are placed a little off each player&apos;s exact spot, within about half a mile, to protect their privacy.</p>
-                <p>Distances are in a straight line, not driving distance.</p>
-                <p>Each pin is a venue: MatchDay field records at the same place (Round Rock&apos;s three, for example) are one pin, grouped by the venue they are linked to on the Fields page. A venue shows if any of its fields has a match coming up or had one in the last {data.activeWindowDays} days.</p>
-                <p>Activity colours each bubble by when its players last played a match: a paid or free booking, not cancelled, not a fake player. A checkout that never went through does not count. A bubble only ever holds players from one of the five groups.</p>
-                <p>Selecting a bubble highlights it and lights up the fields its players have played at. A grey pin is a field that has closed.</p>
-              </div>
+                {compShown.some((v) => v.partnerBrand) && <span data-testid="legend-partner"><Sample html={compHtml(["plei"], 12, false, "x")} scale={0.9} />{[...new Set(compShown.map((v) => v.partnerBrand).filter(Boolean))].join(", ")}, our field partner</span>}
+                {sharedInView.length > 0 && <span data-testid="legend-shared"><Sample html={sharedHtml("plei", false, 14)} scale={1} />Also runs at our field</span>}
+              </>
             )}
           </div>
         </div>
@@ -548,15 +498,13 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
                     <div className="lm-cov-big">
                       <span className="lm-cov-now">{pct(now, total)}</span>
                       {withTf && <><span className="lm-cov-arrow" aria-hidden>→</span><span className="lm-cov-after" data-testid="cov-after">{gain == null ? "…" : pct(now + gain, total)}</span></>}
+                      <span className="lm-cov-line" data-testid="cov-line">{int(now)} of {int(total)} players</span>
                     </div>
                     <div className="lm-cov-bar" aria-hidden>
                       {withTf && gain != null && <i className="lm-cov-bar-after" style={{ width: w(now + gain) }} />}
                       <i className="lm-cov-bar-now" style={{ width: w(now) }} />
                     </div>
-                    <div className="lm-cov-line" data-testid="cov-line">
-                      {int(now)} of {int(total)} players {withTf ? "now" : `have a field within ${reach} ${U}`}
-                      {withTf && ` · ${gain == null ? "…" : `+${int(gain)}`} with ${tfHere.length} test ${tfHere.length === 1 ? "field" : "fields"}`}
-                    </div>
+                    {withTf && <div className="lm-cov-gain" data-testid="cov-gain">{gain == null ? "…" : `+${int(gain)}`} with {tfHere.length} test {tfHere.length === 1 ? "field" : "fields"}</div>}
                   </>
                 )}
               </div>
@@ -568,9 +516,9 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
             if (bad.length === 0) return null;
             return (
               <div className="lm-warnrow" data-testid="map-missing-fields">
-                {bad.length === 1
-                  ? `1 field is missing from the map: ${bad[0].title}. Its location needs fixing in MatchDay.`
-                  : `${bad.length} fields are missing from the map: ${bad.map((f) => f.title).join(", ")}. Their locations need fixing in MatchDay.`}
+                {bad.map((f, i) => (
+                  <Fragment key={f.id}>{i > 0 && " "}<b>{f.title}</b> has no map location. <Link href={`/match-ops/fields?field=${f.id}`} data-testid={`fix-field-${f.id}`}>Fix</Link></Fragment>
+                ))}
               </div>
             );
           })()}
@@ -669,10 +617,10 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
             </div>
           )}
 
-          {/* TABS (2026-11-08): one list at a time. Test fields only where test fields exist (Growth's US map). */}
+          {/* TABS: one list at a time. Test fields only where test fields exist (Growth's US map). */}
           <div className="lm-ptabs-wrap">
             <div className="lm-ptabs" role="tablist" aria-label="Panel lists">
-              {([...(tf.enabled ? [["test", "Test fields"]] : []), ["fields", "Fields"], ["gaps", "Gaps"]] as [PanelTab, string][]).map(([k, label]) => (
+              {([["fields", "Fields"], ...(tf.enabled ? [["test", "Test fields"]] : []), ["gaps", "Gaps"]] as [PanelTab, string][]).map(([k, label]) => (
                 <button type="button" key={k} role="tab" aria-selected={ptabShown === k} data-testid={`ptab-${k}`}
                   className={"lm-ptab" + (ptabShown === k ? " lm-ptab-on" : "")} onClick={() => setPtab(k)}>{label}</button>
               ))}
@@ -680,7 +628,7 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
           </div>
 
           {ptabShown === "test" && tf.enabled && (
-            <LocationsTestFields tf={tf} city={city} reach={reach} onReach={setReach} cityName={cityLabel}
+            <LocationsTestFields tf={tf} city={city} reach={reach} cityName={cityLabel}
               onFocus={(lat, lng) => setFocus({ lat, lng, zoom: 11, n: Date.now() })} />
           )}
 
@@ -690,8 +638,12 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
                 (showAllFields ? fieldsSorted : fieldsSorted.slice(0, TOP_N)).map((f) => (
                   <button type="button" key={f.id} className={"lm-r" + (highlight === f.id ? " lm-r-on" : "")}
                     onClick={() => setHighlight(highlight === f.id ? null : f.id)}>
-                    <span className="lm-r-name">{f.title}{f.fields.length > 1 && ` · ${f.fields.length} fields`}{f.venueId == null && <span className="lm-unmapped-tag" title="Not linked to a venue: fix it on the Fields page">Unmapped</span>}</span>
+                    <span className="lm-r-col">
+                      <span className="lm-r-name">{f.title}{f.venueId == null && <span className="lm-unmapped-tag" title="Not linked to a venue: fix it on the Fields page">Unmapped</span>}</span>
+                      <span className="lm-r-sub">{city.name}{f.fields.length > 1 && ` · ${f.fields.length} fields`}</span>
+                    </span>
                     <span className="lm-r-n">{int(f.reach[reach])}</span>
+                    <ChevronRight className="lm-r-go" size={14} strokeWidth={2} aria-hidden />
                   </button>
                 ))
               )}
@@ -707,6 +659,7 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
                     <span className="lm-r-sub">{int(c.fields)} {c.fields === 1 ? "field" : "fields"} · {c.players ? pct(c.coverage[reach], c.players) : "—"} within {reach} {U} of a field</span>
                   </span>
                   <span className="lm-r-n">{int(c.players)}</span>
+                    <ChevronRight className="lm-r-go" size={14} strokeWidth={2} aria-hidden />
                 </button>
               ))}
               {noFieldCities.length > 0 && <div className="lm-rfoot" data-testid="map-no-fields">No fields yet: {noFieldCities.map((c) => c.name).join(", ")}.</div>}
@@ -727,6 +680,7 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
                         : `${mi(z.nearestFieldMi)} to ${z.nearestFieldId != null ? fieldById.get(z.nearestFieldId)?.title ?? `Field ${z.nearestFieldId}` : "the nearest field"}`}</span>
                     </span>
                     <span className="lm-r-n">{int(z.players)}</span>
+                    <ChevronRight className="lm-r-go" size={14} strokeWidth={2} aria-hidden />
                   </button>
                 ))}
               {city.unplaced > 0 && <div className="lm-rfoot">{int(city.unplaced)} more {city.unplaced === 1 ? "player has" : "players have"} no location we can map.</div>}
@@ -746,6 +700,7 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
                       <span className="lm-r-sub">Nearest city: {cityLabel(o.nearestCityId)}, {mi(o.nearestCityMi)}</span>
                     </span>
                     <span className="lm-r-n">{int(o.players)}</span>
+                    <ChevronRight className="lm-r-go" size={14} strokeWidth={2} aria-hidden />
                   </button>
                 ))}
               {outsideSorted.length > TOP_N && <div className="lm-rmore"><ShowMore total={outsideSorted.length} open={showAllOutside} onToggle={() => setShowAllOutside((o) => !o)} testId="map-outside-more" /></div>}
@@ -756,6 +711,8 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
         </div>
       </div>
 
+      </div>
+
       {isAdmin && <LocationsPlayersPanel title={area.title} within={area.within} rows={area.rows} loading={(people == null || area.waiting === true) && !peopleErr} error={peopleErr}
         onClear={area.onClear} distance={area.distance} newCover={area.newCover} fieldId={area.fieldId} />}
     </div>
@@ -763,80 +720,82 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
 }
 
 const CSS = `
-.lm-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--line)}
-.lm-bar-title{font-size:15px;font-weight:900;color:var(--forest)}
-.lm-reach{display:flex;align-items:center;gap:8px;margin-left:auto}
-.lm-seg{display:inline-flex;background:var(--slot);border:1px solid var(--line);border-radius:10px;padding:3px}
-.lm-seg-btn{border:0;background:transparent;font:inherit;font-size:11.5px;font-weight:800;color:var(--muted);padding:6px 12px;border-radius:8px;cursor:pointer}
+.lm-tools-row{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:10px 14px}
+.lm-tools-sub{border-top:1px solid var(--line);padding-top:8px;padding-bottom:8px}
+.lm-city{position:relative;display:inline-flex;align-items:center;color:#fff}
+.lm-city select{appearance:none;-webkit-appearance:none;height:34px;border:0;border-radius:9px;background:var(--forest);color:#fff;font:inherit;font-size:12.5px;font-weight:800;padding:0 30px 0 13px;width:150px;text-overflow:ellipsis;cursor:pointer}
+.lm-city select:focus-visible,.lm-tog:focus-visible,.lm-seg-btn:focus-visible{outline:2px solid #2CDB87;outline-offset:1px}
+.lm-city option{color:#0d1f18;background:#fff}
+.lm-city svg{position:absolute;right:11px;pointer-events:none}
+.lm-ctl{display:flex;align-items:center;gap:7px}
+.lm-seg{display:inline-flex;background:var(--slot);border:1px solid var(--line);border-radius:9px;padding:2px}
+.lm-seg-btn{border:0;background:transparent;font:inherit;font-size:11.5px;font-weight:700;color:var(--muted);padding:6px 8px;border-radius:7px;cursor:pointer;white-space:nowrap}
 .lm-seg-on{background:#fff;color:var(--forest);box-shadow:0 1px 3px rgba(0,43,34,.13)}
-.lm-body{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:0}
-.lm-left{min-width:0;border-right:1px solid var(--line)}
-.lm-map{height:560px;position:relative;z-index:0}
+.lm-togs{display:flex;align-items:center;gap:14px;margin-left:auto}
+.lm-tog{display:inline-flex;align-items:center;gap:7px;border:0;background:none;padding:4px 0;font:inherit;font-size:12px;font-weight:700;color:var(--forest);cursor:pointer;white-space:nowrap}
+.lm-tog i{position:relative;width:26px;height:15px;border-radius:99px;background:#c9d3ce;transition:background .15s}
+.lm-tog i::after{content:"";position:absolute;left:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff;transition:transform .15s}
+.lm-tog-on i{background:#138a55}
+.lm-tog-on i::after{transform:translateX(11px)}
+.lm-tog:disabled{color:var(--muted);opacity:.6;cursor:not-allowed}
+.lm-body{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:0}
+.lm-left{position:relative;min-width:0;border-right:1px solid var(--line)}
+.lm-map{height:600px;position:relative;z-index:0}
 .lm-map-loading{display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px;background:var(--slot)}
+.lm-loading{height:600px;justify-content:center}
 .loc-leaflet{height:100%;width:100%}
-.lm-legend{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;font-size:12px;color:var(--ink);border-top:1px solid var(--line);background:#FAFCFA}
-.lm-legend-note{color:var(--muted);flex-basis:100%}
-.lm-how{border:0;background:none;padding:0;font:inherit;color:var(--forest);font-weight:700;text-decoration:underline;cursor:pointer}
-.lm-how-body{flex-basis:100%;font-size:12px;color:var(--ink);line-height:1.45}
-.lm-how-body p{margin:0 0 4px}
-.lm-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:var(--forest);cursor:pointer}
-.lm-check input{accent-color:#046B45;width:15px;height:15px;margin:0}
-.lm-nfields{color:var(--muted);font-size:11.5px}
+.lm-legend{position:absolute;left:12px;bottom:12px;z-index:1;display:flex;flex-direction:column;gap:5px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.96);box-shadow:0 3px 10px rgba(0,43,34,.14);font-size:11.5px;font-weight:600;color:var(--ink);pointer-events:none}
+.lm-legend > span{display:flex;align-items:center;gap:7px}
+.lm-legend .lm-swatch{margin:0 4px}
+.lm-swatch-dash{border:1.5px dashed #1d2b25;background:#fff}
 .lm-unmapped{margin-top:8px;font-size:12px;color:#8A5300;background:#FFF6E5;border:1px solid #F2D9A6;border-radius:8px;padding:6px 8px}
 .lm-unmapped a{color:#8A5300;font-weight:800}
 .lm-unmapped-tag{display:inline-block;margin-left:6px;font-size:10px;font-weight:800;color:#8A5300;background:#FFF3C4;border-radius:4px;padding:0 5px}
 .lm-fromzip{color:#6a4d00;background:#FFF8E3;border:1px solid #F0E3BC;border-radius:8px;padding:5px 8px}
-.lm-check-off{color:var(--muted);cursor:not-allowed}
-.lm-legend-comp{display:inline-flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
-.lm-legend-comp > span{display:inline-flex;align-items:center;gap:5px}
-.lm-legend-sub{color:var(--muted)}
 .lm-off{list-style:none;margin:0;padding:0;font-size:12px}
 .lm-off li{padding:5px 0;border-bottom:1px solid #EEF2EC}
 .lm-off li:last-child{border-bottom:0}
 .lm-off-src{color:var(--muted)}
 .lm-place{margin-top:5px;padding:4px 10px;font-size:11px}
 .lm-off-why{color:var(--muted);font-size:11.5px;margin-top:2px}
-.lm-ring-line{background:transparent}
-.lm-ring.lm-ring-test{border:1.5px dashed #6b3fd4;background:rgba(107,63,212,.06)}
 .lm-seg-wrap{flex-wrap:wrap}
 .lm-swatch{display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid #1d2b25;margin-right:5px;vertical-align:-1px}
 .lm-within-title{font-size:10px;font-weight:900;letter-spacing:.7px;text-transform:uppercase;color:var(--muted);margin:12px 0 0}
-.lm-warnrow{padding:10px 16px;font-size:12px;color:#8A5300;background:#FFF6E5;border-bottom:1px solid #F2D9A6}
+.lm-warnrow{margin:0 14px 12px;padding:7px 11px;border-radius:8px;font-size:12px;color:#8A5300;background:#FFF3DC}
+.lm-warnrow a{color:#8A5300;font-weight:800;text-decoration:underline}
 /* Legend samples are the real marks, shrunk in place. */
-.lm-sample{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-right:2px;transform-origin:center;font-style:normal}
-.lm-sample .loc-ct{position:static;transform:none}
-.lm-sample .loc-ct::after{display:none}
+.lm-sample{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex:none;transform-origin:center;font-style:normal}
+.lm-sample > *{flex:none}
+.lm-sample .loc-tpin-tag{display:none}
 .lm-near{list-style:none;margin:6px 0 0;padding:0;font-size:12.5px}
 .lm-near li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px solid #EEF2EC}
 .lm-near li span:last-child{color:var(--muted);white-space:nowrap}
-.lm-dot{display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid;margin-right:6px;vertical-align:-2px}
-.lm-dot-gap{border-style:dashed}
-.lm-pin{display:inline-block;width:10px;height:10px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#003326;margin-right:7px;vertical-align:-1px}
-.lm-ring{display:inline-block;width:14px;height:14px;border-radius:50%;border:1.5px solid rgba(0,51,38,.55);background:rgba(0,51,38,.06);margin-right:6px;vertical-align:-3px}
-.lm-cov{padding:18px 18px 16px;display:flex;flex-direction:column;gap:10px}
+.lm-cov{padding:14px 16px 12px;display:flex;flex-direction:column;gap:8px}
 .lm-cov-label{font-size:11px;font-weight:600;letter-spacing:.66px;text-transform:uppercase;color:#6b807a}
-.lm-cov-big{display:flex;align-items:baseline;gap:10px;font-variant-numeric:tabular-nums;line-height:1}
-.lm-cov-now{font-size:34px;font-weight:800;color:var(--forest);letter-spacing:-.5px}
+.lm-cov-big{display:flex;align-items:baseline;gap:8px;font-variant-numeric:tabular-nums;line-height:1}
+.lm-cov-now{font-size:30px;font-weight:800;color:var(--forest);letter-spacing:-.5px}
 .lm-cov-arrow{font-size:18px;font-weight:700;color:#9aaba5}
-.lm-cov-after{font-size:34px;font-weight:800;color:#7b4fd6;letter-spacing:-.5px}
+.lm-cov-after{font-size:30px;font-weight:800;color:#7b4fd6;letter-spacing:-.5px}
 .lm-cov-bar{position:relative;height:8px;border-radius:4px;background:#e3e9e6;overflow:hidden}
 .lm-cov-bar i{position:absolute;left:0;top:0;height:8px;border-radius:4px}
 .lm-cov-bar-after{background:rgba(123,79,214,.35)}
 .lm-cov-bar-now{background:#138a55}
-.lm-cov-line{font-size:12px;color:#6b807a;font-variant-numeric:tabular-nums}
+.lm-cov-gain{font-size:12px;font-weight:600;color:#7b4fd6}
+.lm-cov-line{margin-left:auto;white-space:nowrap;font-size:12.5px;font-weight:600;color:#6b807a;font-variant-numeric:tabular-nums}
 .lm-ptabs-wrap{padding:0 14px 12px}
-.lm-ptabs{display:flex;gap:2px;padding:3px;border-radius:10px;background:#f6f8f7}
+.lm-ptabs{display:flex;gap:2px;padding:2px;border:1px solid var(--line);border-radius:9px;background:var(--slot)}
 .lm-ptab{flex:1;border:0;background:transparent;border-radius:8px;padding:6px 12px;font:inherit;font-size:12px;font-weight:600;color:#6b807a;cursor:pointer}
 .lm-ptab-on{background:#fff;color:var(--forest);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .lm-rows{display:flex;flex-direction:column}
-.lm-r{display:flex;align-items:center;gap:10px;width:100%;border:0;border-top:1px solid var(--line);background:#fff;padding:11px 14px 11px 18px;font:inherit;text-align:left;cursor:pointer;color:var(--forest)}
+.lm-r{display:flex;align-items:center;gap:10px;width:100%;border:0;border-top:1px solid var(--line);background:#fff;padding:9px 12px 9px 16px;font:inherit;text-align:left;cursor:pointer;color:var(--forest)}
 .lm-r:hover{background:#f6f8f7}
 .lm-r:focus-visible{outline:2px solid #2CDB87;outline-offset:-2px}
 .lm-r-on,.lm-r-on:hover{background:#E3F7EC}
 .lm-r-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-.lm-r-name{flex:1;min-width:0;font-size:13px;font-weight:500}
+.lm-r-name{flex:1;min-width:0;font-size:13px;font-weight:600}
 .lm-r-col .lm-r-name{flex:none}
 .lm-r-sub{font-size:11px;color:#6b807a}
+.lm-r-go{flex:none;color:#9aaba5}
 .lm-r-n{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
 .lm-rmore{border-top:1px solid var(--line);padding:0 18px 8px}
 .lm-rfoot{border-top:1px solid var(--line);padding:10px 18px 12px;font-size:11px;color:#9aaba5}
@@ -850,24 +809,19 @@ const CSS = `
 .lm-ptitle-row .lm-ptitle{text-transform:none;letter-spacing:0;font-size:13px;color:var(--forest);margin:0}
 .lm-clear{padding:4px 10px;font-size:11px}
 .lm-detail{background:#F6FBF8}
-.lm-big{font-size:28px;font-weight:900;color:var(--forest);letter-spacing:-.5px;font-variant-numeric:tabular-nums}
 .lm-sub{font-size:12.5px;color:var(--ink);margin-top:4px}
 .lm-empty{font-size:12.5px;color:var(--muted)}
 .lm-more{display:inline-block;margin-top:8px;padding:0;background:none;border:0;font:inherit;font-size:12.5px;font-weight:700;color:var(--forest);text-decoration:underline;cursor:pointer}
 .lm-note{font-size:11.5px;color:var(--muted);margin-top:8px}
-.lm-list{width:100%;border-collapse:collapse;font-size:12.5px}
-.lm-list th{text-align:left;font-size:9.5px;font-weight:900;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:6px 6px;border-bottom:1px solid var(--line)}
-.lm-list td{padding:7px 6px;border-bottom:1px solid #EEF2EC}
-.lm-row{cursor:pointer}
-.lm-row:hover td{background:var(--slot)}
-.lm-row:focus-visible{outline:2px solid #2CDB87;outline-offset:-2px}
-.lm-row-on td{background:#E3F7EC}
-
+/* ONE ROW on a laptop: Show and Colour by lose their captions (their options name themselves). */
+@media (min-width:901px) and (max-width:1400px){.lm-lab-nat,.lm-lab-colour{display:none}.lm-tools-row{column-gap:9px}}
 @media (max-width:900px){
   .lm-body{grid-template-columns:1fr}
   .lm-left{border-right:0;border-bottom:1px solid var(--line)}
   .lm-map{height:420px}
-  .lm-reach{margin-left:0}
+  .lm-loading{height:420px}
+  .lm-togs{margin-left:0}
+  .lm-ctl{max-width:100%;overflow-x:auto}
   .lm-panel-toggle{display:flex;justify-content:space-between;align-items:center;width:100%;padding:12px 16px;border:0;border-bottom:1px solid var(--line);background:#FAFCFA;font:inherit;font-size:12.5px;font-weight:800;color:var(--forest);cursor:pointer}
   .lm-panel-scroll{position:static;display:none;max-height:420px}
   .lm-panel-open .lm-panel-scroll{display:flex}

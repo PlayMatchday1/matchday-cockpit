@@ -11,6 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectAll } from "./supabasePagination";
 import { ACTIVE_WINDOW_DAYS, type FieldSnapshot } from "./locationsMap";
 import type { AreaCity } from "./playerAreaModel";
+import type { LocationsSync } from "./locationsReport";
 import type { VenueLink } from "./venueUnits";
 import type { LocationScope } from "./locationScopes";
 
@@ -65,4 +66,17 @@ export async function fetchVenueLinks(sb: SupabaseClient): Promise<Map<number, V
   for (const l of links) if (l.mdapi_field_id != null && l.fin_venue_id != null)
     out.set(Number(l.mdapi_field_id), { venueId: Number(l.fin_venue_id), venueName: name.get(Number(l.fin_venue_id)) ?? `Venue ${l.fin_venue_id}` });
   return out;
+}
+
+/** The page header's stamp: the last successful location sync, and the last run whatever its result. A
+ *  failed read is null (the header then says so) and never takes the map down with it. */
+export async function readLocationsSync(sb: SupabaseClient): Promise<LocationsSync | null> {
+  const [last, ok] = await Promise.all([
+    sb.from("player_area_sync_runs").select("started_at,ok,error,complete").order("started_at", { ascending: false }).limit(1).maybeSingle(),
+    sb.from("player_area_sync_runs").select("finished_at").eq("ok", true).order("finished_at", { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  if (last.error || ok.error) return null;
+  const r = last.data;
+  return { dataAsOf: ok.data?.finished_at ?? null,
+    lastRun: r ? { startedAt: r.started_at, ok: r.ok, error: r.error, complete: r.complete } : null };
 }

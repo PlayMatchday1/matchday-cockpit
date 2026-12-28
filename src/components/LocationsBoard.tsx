@@ -1,36 +1,25 @@
 "use client";
 
 // LOCATIONS — where players say they live, and how fast they are telling us (Ryan, 2026-10-08).
-// Data: GET /api/growth/locations, which reads player_area_seen (written three times a day by
-// /api/sync/player-areas). This page never calls MatchDay. Aggregation is server-side; the only
-// thing computed here is the filtered VIEW of rows the server already grouped.
 //
-// Styling borrows Master Schedule's card / chip / refresh vocabulary (VeoMasterSchedule's CSS),
-// copied rather than imported because that CSS is a string private to that component.
-//
-// TWO TABS, KEPT IN THE URL: ?tab=map opens the Map (LocationsMapTab), and ?city=<id> opens a city
-// inside it, so a link lands on exactly what was shared. No tab param = Overview.
+// GROWTH > LOCATIONS IS THE MAP (v2, 2026-12-28): the header here, then LocationsMapTab (toolbar, map,
+// side panel, players). ?city=<id> opens a city; an old ?tab=map or ?tab=overview link lands on the map.
+// The header's stamp comes with the map's own answer, so this page makes no other read for it.
 //
 // ONE MARKET (2026-10-23): with `market` set this same board is Match Ops → Locations for an account
-// confined to it (/match-ops/market-locations, Poland for WAW). Its routes are the scoped
-// /api/matchops/market-locations*, which filter in SQL; every distance arrives in the market's unit
-// (km). It drops what has no meaning inside one market (New markets, the per-zip table, competitors,
-// the admin player panel) and gains a place list with the nearest field. The expandable player
-// detail is NOT offered there: its route (/api/growth/locations/player) is Growth's and unscoped.
+// confined to it (/match-ops/market-locations, Poland for WAW). It KEEPS its Overview tab, whose place
+// list with the nearest field is nowhere else; ?tab=map is its map. Its routes are the scoped
+// /api/matchops/market-locations*, which filter in SQL; every distance arrives in the market's unit (km).
 //
-// TODO(api): four fields the MatchDay API does not expose yet, so this page leaves them out entirely
+// TODO(api): fields the MatchDay API does not expose yet, so this page leaves them out entirely
 // (no empty columns, no placeholder cards). Wire each in when /admin/players carries it:
-//   - area city id        → replace the computed verdict with the backend's own assignment
 //   - area set time        → replace "First seen" (accurate to one sync interval) with the real time
 //   - location permission  → a permission column on Recent activity and a KPI split
-//   - notify requested time → "tapped notify me" counts and the notify-me CSV on Outside coverage
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import LocationsMapTab from "@/components/LocationsMapTab";
-import LocationsPlayerDetail from "@/components/LocationsPlayerDetail";
 import LocationsOpenNext from "@/components/LocationsOpenNext";
-import { Fragment } from "react";
 import { supabase } from "@/lib/supabase";
 import RefreshIcon from "@/components/RefreshIcon";
 import Link from "next/link";
@@ -38,7 +27,7 @@ import { useAuth } from "@/lib/useAuth";
 import { downloadCsv } from "@/components/growth/format";
 import { placeName } from "@/lib/playerAreaModel";
 import { fmtDistance, perMile, type DistanceUnit } from "@/lib/locationScopes";
-import { type LocationsReport, type ZipRow, type DayPoint } from "@/lib/locationsReport";
+import type { LocationsReport, LocationsSync, DayPoint } from "@/lib/locationsReport";
 
 const CHI = "America/Chicago";
 const fmtWhen = (iso: string) =>
@@ -51,18 +40,13 @@ const ZIP_COLOR = "#1baf7a";
 const STALE_AFTER_MINS = 13 * 60;
 const GPS_COLOR = "#2a78d6";
 
-type VerdictFilter = "all" | "in_market" | "waitlist" | "unidentified" | "no_area";
-const VERDICT_FILTERS: { key: VerdictFilter; label: string }[] = [
-  { key: "all", label: "All" }, { key: "in_market", label: "In market" }, { key: "waitlist", label: "Outside coverage" },
-  { key: "unidentified", label: "Unidentified" },
-];
-
 /** A market's view of the board (see the header). */
 export type LocationsMarket = { apiBase: string; name: string; cityName: string; unit: DistanceUnit; home: [number, number]; coverageRadiusMiles: number };
 
 export default function LocationsBoard({ market = null }: { market?: LocationsMarket | null } = {}) {
   const { appUser } = useAuth();
   const apiBase = market?.apiBase ?? "/api/growth/locations";
+  const isMarket = market != null; // a stable dependency: the page builds `market` afresh on every render
   const unit: DistanceUnit = market?.unit ?? "mi";
   const mi = useCallback((n: number | null) => fmtDistance(n, unit), [unit]);
   const [data, setData] = useState<LocationsReport | null>(null);
@@ -70,32 +54,28 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
   const [refreshing, setRefreshing] = useState(false);
   // On the Map tab the button follows the map's read, not the slower Overview read behind it (2026-12-28).
   const [mapLoading, setMapLoading] = useState(false);
-  const [city, setCity] = useState<number | null>(null);
-  const [vf, setVf] = useState<VerdictFilter>("all");
-  // ONE expanded Recent activity row at a time; clicking it again closes it.
-  const [openPlayer, setOpenPlayer] = useState<number | null>(null);
-  // The two long tables start COLLAPSED behind a "Show …" bar. Their open state lives here, above
-  // the data, so a Refresh or the reload after Sync now never snaps them shut; it is also kept for
-  // the browser session (sessionStorage) so a page reload keeps it too.
+  // Collapsed behind a "Show …" bar; kept above the data and for the browser session.
   const [showPlayers, setShowPlayers] = useSessionFlag("loc:showPlayers");
-  const [showAreas, setShowAreas] = useSessionFlag("loc:showAreas");
+  // Growth: the sync times the map's answer carried. A market reads them from its Overview.
+  const [mapSync, setMapSync] = useState<LocationsSync | null>(null);
   const [mapReload, setMapReload] = useState(0);
 
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const tab: "overview" | "map" = params.get("tab") === "map" ? "map" : "overview";
+  const tab: "overview" | "map" = !market || params.get("tab") === "map" ? "map" : "overview";
   const mapCityRaw = Number(params.get("city"));
   const mapCity = Number.isInteger(mapCityRaw) && mapCityRaw > 0 ? mapCityRaw : null;
   const go = useCallback((next: { tab: "overview" | "map"; city?: number | null }) => {
     const p = new URLSearchParams();
-    if (next.tab === "map") p.set("tab", "map");
+    if (isMarket && next.tab === "map") p.set("tab", "map");
     if (next.tab === "map" && next.city != null) p.set("city", String(next.city));
     const q = p.toString();
     router.replace(q ? `${pathname}?${q}` : pathname, { scroll: false });
-  }, [pathname, router]);
+  }, [pathname, router, isMarket]);
 
   const load = useCallback(async () => {
+    if (!isMarket) return; // Growth has no Overview; its map loads itself.
     setRefreshing(true);
     try {
       const { data: sess } = await supabase.auth.getSession();
@@ -112,9 +92,9 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
     } finally {
       setRefreshing(false);
     }
-  }, [apiBase]);
+  }, [apiBase, isMarket]);
   useEffect(() => { void load(); }, [load]);
-  // Refresh and a finished Sync now re-read BOTH tabs (Supabase only).
+  // Refresh re-reads both tabs (Supabase only).
   const [openNextReload, setOpenNextReload] = useState(0);
   const reloadAll = useCallback(() => { void load(); setMapReload((k) => k + 1); setOpenNextReload((k) => k + 1); }, [load]);
 
@@ -124,33 +104,11 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
     return (id: number | null) => (id == null ? "—" : m.get(id) ?? `City ${id}`);
   }, [data]);
 
-  const verdictLabel = useCallback((r: Pick<ZipRow, "verdict" | "verdictCityId">) =>
-    r.verdict === "in_market" ? cityName(r.verdictCityId)
-      : r.verdict === "waitlist" ? "Outside coverage"
-      : r.verdict === "unidentified" ? "Unidentified" : "No area", [cityName]);
   // City pills: only cities with an active field (a city without one is not a market).
   const pillCities = useMemo(() => {
     const ids = data?.marketIds ? new Set(data.marketIds) : null;
     return (data?.cities ?? []).filter((c) => !ids || ids.has(c.id));
   }, [data]);
-
-  const zipView = useMemo(() => (data?.zips ?? []).filter((r) => {
-    if (vf !== "all" && r.verdict !== vf) return false;
-    if (city == null) return true;
-    return (r.verdict === "in_market" && r.verdictCityId === city) || (r.verdict === "waitlist" && r.nearestCityId === city);
-  }), [data, vf, city]);
-
-  const exportZips = () => {
-    const rows: (string | number)[][] = [["Area", "Zip", "Place", "Players", "Nearest city", `Distance (${unit})`, "Status"]];
-    for (const r of zipView) rows.push([
-      r.zip ?? placeName(r.area) ?? r.area, r.zip ?? "", placeName(r.label) ?? "", r.players,
-      r.verdict === "unidentified" ? "" : cityName(r.nearestCityId),
-      r.verdict === "unidentified" ? "" : r.nearestMi ?? "",
-      verdictLabel(r),
-    ]);
-    const tag = [city != null ? cityName(city) : "", vf !== "all" ? vf : ""].filter(Boolean).join("-").replace(/[^A-Za-z0-9-]+/g, "_");
-    downloadCsv(`player-locations${tag ? "-" + tag : ""}.csv`, rows);
-  };
 
   // THE MARKET'S PLACE LIST and its export — the table as shown, row for row.
   const places = data?.scope?.places ?? [];
@@ -162,13 +120,14 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
 
   const busy = tab === "map" ? mapLoading : refreshing;
   // Freshness stamp: the last SUCCESSFUL sync's finish time. A newer failed run is said out loud.
-  const asOf = data?.dataAsOf ?? null;
+  const sync: LocationsSync | null = market ? data : mapSync;
+  const asOf = sync?.dataAsOf ?? null;
   const staleMins = asOf ? Math.floor((Date.now() - Date.parse(asOf)) / 60000) : 0;
   // The sync runs at 05:10, 11:10 and 17:10 UTC (vercel.json), never in evening match hours, so the
   // longest gap is the overnight 12 hours. Stale = that plus a pass (~30 minutes) and 30 minutes of
   // slack — so a single missed run is what turns the stamp grey.
   const stale = staleMins > STALE_AFTER_MINS;
-  const lastFailed = data?.lastRun && data.lastRun.ok === false;
+  const lastFailed = sync?.lastRun && sync.lastRun.ok === false;
 
   return (
     <div className="loc">
@@ -191,7 +150,7 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
                 <span>{busy ? "Refreshing…" : "Refresh"}</span>
               </button>
               <span className={"loc-stamp" + (lastFailed ? " loc-stamp-failed" : stale ? " loc-stamp-stale" : "")} data-testid="data-as-of">
-                {!data ? "Loading…"
+                {!sync ? (busy ? "Loading…" : "")
                   : !asOf ? "No sync has completed yet"
                   : `Data as of ${fmtWhen(asOf)}${stale ? ` (${staleMins >= 120 ? `${Math.floor(staleMins / 60)} hours` : `${staleMins} minutes`} ago)` : ""}${lastFailed ? ". Last sync failed." : ""}`}
               </span>
@@ -203,22 +162,22 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
             )}
           </div>
         </div>
-        <div className="loc-tabs" role="tablist" aria-label="View">
+        {market && <div className="loc-tabs" role="tablist" aria-label="View">
           <button type="button" role="tab" aria-selected={tab === "overview"} data-testid="tab-overview"
             className={"loc-tab" + (tab === "overview" ? " loc-tab-on" : "")} onClick={() => go({ tab: "overview" })}>Overview</button>
           <button type="button" role="tab" aria-selected={tab === "map"} data-testid="tab-map"
             className={"loc-tab" + (tab === "map" ? " loc-tab-on" : "")} onClick={() => go({ tab: "map", city: mapCity })}>Map</button>
-        </div>
-        {lastFailed && data?.lastRun?.error && (
-          <div className="loc-warn">Last sync failed at {fmtWhen(data.lastRun.startedAt)}: {data.lastRun.error}</div>
+        </div>}
+        {lastFailed && sync?.lastRun?.error && (
+          <div className="loc-warn">Last sync failed at {fmtWhen(sync.lastRun.startedAt)}: {sync.lastRun.error}</div>
         )}
-        {data?.lastRun?.ok && data.lastRun.complete === false && (
+        {sync?.lastRun?.ok && sync.lastRun.complete === false && (
           <div className="loc-warn">The last sync did not receive every player from MatchDay; counts may be short until the next run.</div>
         )}
       </div>
 
-      {tab === "map" ? (
-        <LocationsMapTab cityId={mapCity} reloadKey={mapReload} onLoading={setMapLoading}
+      {!market || tab === "map" ? (
+        <LocationsMapTab cityId={mapCity} reloadKey={mapReload} onLoading={setMapLoading} onSync={setMapSync}
           onCity={(id) => go({ tab: "map", city: id })} isAdmin={appUser?.is_admin === true && !market}
           {...(market ? { apiBase: market.apiBase, unit, home: market.home, competitors: false } : {})} />
       ) : error && !data ? (
@@ -232,7 +191,7 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
           {error && <div className="loc-card"><div className="loc-warn">Couldn&apos;t refresh: {error}. Showing the last data loaded.</div></div>}
           {/* A market whose city is not in the latest FULL pass yet (only a full pass reads
               /admin/cities) has no centre and no fields to measure against. Say so, not "no field". */}
-          {market && data.cities.length === 0 && (
+          {data.cities.length === 0 && (
             <div className="loc-card"><div className="loc-warn" data-testid="loc-no-city">{market.cityName} is not in the latest full location sync yet, so coverage and nearest fields cannot be worked out. The full sync runs once a day, overnight.</div></div>
           )}
 
@@ -246,18 +205,15 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
                 // "or booked", not just "played": the Users lens definition counts an upcoming booking,
                 // and on 2026-10-08 six of the nine active players with a location had booked but not
                 // yet played. "Played" alone would have been false for most of them.
-                ? <>{int(data.active.withLocation)} of {int(data.active.total)}<span className="loc-kpi-unit loc-kpi-unit-line">{market
-                  ? `active ${market.cityName} players (played or booked a ${market.cityName} match in the last 30 days)`
-                  : "active players (played or booked in the last 30 days)"}</span></>
+                ? <>{int(data.active.withLocation)} of {int(data.active.total)}<span className="loc-kpi-unit loc-kpi-unit-line">{`active ${market.cityName} players (played or booked a ${market.cityName} match in the last 30 days)`}</span></>
                 : <>{int(data.kpis.areaSet)} <span className="loc-kpi-unit">players</span></>}
               sub={data.playersTotal != null
-                ? market ? `${int(data.kpis.areaSet)} of ${int(data.playersTotal)} ${market.cityName} players, ever (booked a ${market.cityName} match or located in ${market.name})`
-                  : `${int(data.kpis.areaSet)} of ${int(data.playersTotal)} including inactive and new signups`
+                ? `${int(data.kpis.areaSet)} of ${int(data.playersTotal)} ${market.cityName} players, ever (booked a ${market.cityName} match or located in ${market.name})`
                 : `${int(data.kpis.areaSet)} players`}
               note={data.active ? undefined : "Active players could not be read just now."} />
             <Kpi label="GPS" value={int(data.kpis.gps)} sub="shared their location" />
             <Kpi label="Zip only" value={int(data.kpis.zip)} sub="typed a home zip" />
-            <Kpi label="Outside coverage" value={int(data.kpis.outside)} sub={market ? `farther than ${Math.round(market.coverageRadiusMiles * perMile(unit))} ${unit} from ${market.cityName}` : "no city within range"} />
+            <Kpi label="Outside coverage" value={int(data.kpis.outside)} sub={`farther than ${Math.round(market.coverageRadiusMiles * perMile(unit))} ${unit} from ${market.cityName}`} />
             {/* Only when there are any: since the zip-centroid fallback (0221) this is normally 0. */}
             {data.kpis.unidentified > 0 && <Kpi label="Unidentified zips" value={int(data.kpis.unidentified)} sub="zip that does not exist" />}
           </div>
@@ -295,26 +251,14 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
                     <tbody>
                       {data.recent.length === 0 && <tr><td colSpan={5} className="loc-td-empty">No player has set a location yet.</td></tr>}
                       {data.recent.map((r) => {
-                        const open = !market && openPlayer === r.playerId;
-                        // No detail row on a market's board (see the header): the row is plain, not a control.
-                        const rowProps = market ? {} : {
-                          className: "loc-row-x" + (open ? " loc-row-open" : ""), tabIndex: 0, "aria-expanded": open,
-                          onClick: (e: React.MouseEvent) => { if ((e.target as HTMLElement).closest("a")) return; setOpenPlayer(open ? null : r.playerId); },
-                          onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpenPlayer(open ? null : r.playerId); } },
-                        };
                         return (
-                          <Fragment key={r.playerId}>
-                            <tr {...rowProps} data-testid={`recent-row-${r.playerId}`}>
+                            <tr key={r.playerId} data-testid={`recent-row-${r.playerId}`}>
                               <td className="loc-nowrap">{r.seeded ? <span className="loc-muted" title="Set before tracking began">Before tracking</span> : fmtWhen(r.firstSeenAt)}</td>
                               <td><a className="loc-link" href={`/match-ops/player-lookup?id=${r.playerId}`}>{r.name ?? `Player ${r.playerId}`}</a></td>
                               <td>{r.zip ?? placeName(r.label) ?? "—"}{r.zip && r.label ? <span className="loc-muted"> ({placeName(r.label)})</span> : null}</td>
                               <td className="loc-nowrap">{r.source === "zip" ? "Zip" : "GPS"}{r.fromZip && <span className="loc-fromzip" title="MatchDay sent no coordinates; placed at the zip's Census centre">located from zip</span>}</td>
                               <td>{r.verdict === "in_market" ? cityName(r.cityId) : r.verdict === "waitlist" ? "Outside coverage" : "Unidentified"}</td>
                             </tr>
-                            {open && (
-                              <tr className="loc-row-detail"><td colSpan={5} style={{ padding: 0 }}><LocationsPlayerDetail playerId={r.playerId} /></td></tr>
-                            )}
-                          </Fragment>
                         );
                       })}
                     </tbody>
@@ -325,8 +269,7 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
             )}
           </div>
 
-          {/* 3 — A market's place list (city, players, nearest field, distance), or the US per-zip table. */}
-          {market ? (
+          {/* 3 — The market's place list: city, players, nearest field, distance. */}
             <div className="loc-card">
               <div className="loc-sec-head">
                 <div className="loc-sec-title">Places in {market.name}</div>
@@ -348,62 +291,6 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
               </div>
               <div className="loc-foot">Grouped by the place MatchDay names for each location. Distance is straight-line from the place&apos;s players&apos; average position to the nearest active field.</div>
             </div>
-          ) : (
-          <>
-          {/* 3 — Player locations */}
-          <div className="loc-card">
-            <div className="loc-sec-head">
-              <div className="loc-sec-title">Player locations</div>
-              {showAreas && <button type="button" className="loc-btn" onClick={exportZips} disabled={zipView.length === 0}>Export CSV</button>}
-            </div>
-            <ShowBar open={showAreas} onToggle={() => setShowAreas(!showAreas)} testId="show-areas"
-              label={`Show areas (${int(zipView.length)})`} openLabel={`Hide areas (${int(zipView.length)})`} />
-            {showAreas && (
-              <>
-                <div className="loc-filter" role="group" aria-label="Filter cities">
-                  <span className="loc-control-label">Cities</span>
-                  <button type="button" aria-pressed={city === null} className={"loc-chip" + (city === null ? " loc-chip-on" : "")} onClick={() => setCity(null)}>All cities</button>
-                  {pillCities.map((c) => (
-                    <button type="button" key={c.id} aria-pressed={city === c.id} className={"loc-chip" + (city === c.id ? " loc-chip-on" : "")}
-                      onClick={() => setCity(c.id)}>{c.name}</button>
-                  ))}
-                </div>
-                <div className="loc-filter" role="group" aria-label="Filter status">
-                  <span className="loc-control-label">Status</span>
-                  {VERDICT_FILTERS.map((f) => (
-                    <button type="button" key={f.key} aria-pressed={vf === f.key} className={"loc-chip" + (vf === f.key ? " loc-chip-on" : "")}
-                      onClick={() => setVf(f.key)}>{f.label}</button>
-                  ))}
-                </div>
-                {data.kpis.never != null && (
-                  <div className="loc-line" data-testid="loc-no-area">{int(data.kpis.never)} {data.kpis.never === 1 ? "player has" : "players have"} not set a location.</div>
-                )}
-                <div className="loc-tablewrap">
-                  <table className="loc-table" data-testid="loc-zips">
-                    <thead><tr><th>Area</th><th className="loc-num">Players</th><th>Nearest city</th><th className="loc-num">Distance</th><th>Status</th></tr></thead>
-                    <tbody>
-                      {zipView.length === 0 && <tr><td colSpan={5} className="loc-td-empty">Nothing matches these filters.</td></tr>}
-                      {zipView.map((r) => {
-                        const placed = r.verdict === "in_market" || r.verdict === "waitlist";
-                        return (
-                          <tr key={r.key}>
-                            <td>{r.zip ?? placeName(r.area) ?? r.area}{r.fromZip > 0 && <span className="loc-fromzip" title="MatchDay sent no coordinates; placed at the zip's Census centre">{r.fromZip === r.players ? "located from zip" : `${r.fromZip} located from zip`}</span>}</td>
-                            <td className="loc-num">{int(r.players)}</td>
-                            <td>{placed ? cityName(r.nearestCityId) : "—"}</td>
-                            <td className="loc-num">{placed ? mi(r.nearestMi) : "—"}</td>
-                            <td><span className={`loc-badge loc-badge-${r.verdict}`}>{verdictLabel(r)}</span></td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </div>
-
-          </>
-          )}
 
           {/* 4 — Unidentified zips: only when there are any */}
           {data.unidentified.length > 0 && (
@@ -421,27 +308,8 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
           )}
 
           {/* 5 — Where to open next: new fields inside the cities we serve (server-computed). */}
-          <LocationsOpenNext cities={pillCities} reloadKey={openNextReload} {...(market ? { apiBase: market.apiBase, unit } : {})} />
+          <LocationsOpenNext cities={pillCities} reloadKey={openNextReload} apiBase={market.apiBase} unit={unit} />
 
-          {/* 6 — New markets: clusters of players outside every city (within 25 miles of each other).
-              Not on a market's board: inside one market, outside-coverage places are in the place list. */}
-          {!market && <div className="loc-card">
-            <div className="loc-sec-head"><div className="loc-sec-title">New markets</div></div>
-            <div className="loc-tablewrap">
-              <table className="loc-table" data-testid="loc-outside">
-                <thead><tr><th>Place</th><th className="loc-num">Players</th><th>Nearest city</th><th className="loc-num">Distance</th></tr></thead>
-                <tbody>
-                  {data.outside.length === 0 && <tr><td colSpan={4} className="loc-td-empty">No players outside coverage yet.</td></tr>}
-                  {data.outside.map((p) => (
-                    <tr key={p.key}>
-                      <td>{p.place}</td><td className="loc-num">{int(p.players)}</td>
-                      <td>{cityName(p.nearestCityId)}</td><td className="loc-num">{mi(p.nearestMi)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>}
         </>
       )}
     </div>
@@ -559,16 +427,16 @@ const CSS = `
   --forest:#003326;--ink:#0d1f18;--muted:#5C6B62;--paper:#fff;
   --line:#dfe4da;--slot:#EFF4EF;--mint:#2CDB87;
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Helvetica,Arial,sans-serif;
-  color:var(--ink);-webkit-font-smoothing:antialiased;max-width:1360px;margin:0 auto}
+  color:var(--ink);-webkit-font-smoothing:antialiased;max-width:1600px;margin:0 auto}
 .loc *{box-sizing:border-box}
 .loc-card{background:var(--paper);border:1px solid var(--line);border-radius:16px;
-  box-shadow:0 9px 26px rgba(0,43,34,.075);overflow:hidden;margin-bottom:18px}
+  box-shadow:0 9px 26px rgba(0,43,34,.075);overflow:hidden;margin-bottom:12px}
 .loc-tabs{display:flex;gap:4px;padding:0 20px;border-top:1px solid var(--line)}
 .loc-tab{border:0;background:transparent;font:inherit;font-size:12.5px;font-weight:800;color:var(--muted);
   padding:11px 12px 10px;cursor:pointer;border-bottom:2.5px solid transparent;margin-bottom:-1px}
 .loc-tab:hover{color:var(--forest)}
 .loc-tab-on{color:var(--forest);border-bottom-color:var(--forest)}
-.loc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;padding:18px 20px;flex-wrap:wrap}
+.loc-head{display:flex;justify-content:space-between;align-items:center;gap:8px 16px;padding:12px 16px;flex-wrap:wrap}
 .loc-h-title{font-size:16px;font-weight:900;letter-spacing:-.2px;color:var(--forest)}
 .loc-h-sub{font-size:12px;color:var(--muted);margin-top:3px}
 .loc-h-right{display:flex;align-items:center;gap:11px;flex-wrap:wrap}

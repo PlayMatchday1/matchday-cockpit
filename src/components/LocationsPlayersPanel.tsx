@@ -1,15 +1,16 @@
 "use client";
 
-// PLAYERS IN THIS AREA — under the Map tab, ADMIN ONLY (the route refuses anyone else, and the tab
-// does not render this for them). Follows the map's selection: nothing selected = the city (or all
-// cities), a bubble = its players, a field = the players within the current reach of it. The tab
-// works out WHICH players; this filters, lists and exports them.
+// PLAYERS — under the Locations map, ADMIN ONLY (the route refuses anyone else, and the map does not
+// render this for them). Follows the map's selection: nothing selected = the city (or all cities), a
+// bubble = its players, a field = the players within the current reach of it. The map works out WHICH
+// players; this filters, lists and exports them.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { downloadCsv } from "@/components/growth/format";
 import { idList, klaviyoRows, playsHere, type AreaPlayer } from "@/lib/areaPlayers";
 import { copyText } from "@/lib/copyText";
-import { ACTIVITIES, ACTIVITY_FILL, ACTIVITY_LABEL, ACTIVITY_SHORT, type Activity } from "@/lib/wherePlayed";
+import { ACTIVITIES, ACTIVITY_FILL, ACTIVITY_SHORT, type Activity } from "@/lib/wherePlayed";
 
 // A match day is its LOCAL calendar day, formatted at UTC noon so no time zone can move it.
 const fmtDay = (ymd: string | null) => (ymd ? new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(new Date(`${ymd}T12:00:00Z`)) : "—");
@@ -82,62 +83,35 @@ export default function LocationsPlayersPanel({ title, within, rows, loading, er
   };
 
   return (
-    <div className="lp" data-testid="area-players">
+    <div className="loc-card lp" data-testid="area-players">
       <style>{CSS}</style>
-      <div className="lp-head">
-        <div>
-          <div className="lp-kicker">Players in this area</div>
-          <div className="lp-title" data-testid="area-players-title">
-            {title}, {loading ? "loading…" : `${players(rows.length)}${within ?? ""}`}
-            {onClear && <button type="button" className="loc-btn lp-clear" data-testid="area-players-clear" onClick={onClear}>Clear</button>}
-          </div>
-          {filtered && !loading && <div className="lp-sub" data-testid="area-players-shown">{players(shown.length)} match the filters</div>}
+      {/* With a field or pin selected there is one more filter: the menus drop their captions to stay on one line. */}
+      <div className={"lp-head" + (onClear ? " lp-head-sel" : "")}>
+        <div className="lp-title">Players</div>
+        <div className="lp-area" data-testid="area-players-title">
+          <b title={title}>{title}</b> {loading ? "loading…" : `${filtered ? `${shown.length.toLocaleString("en-US")} of ` : ""}${players(rows.length)}${within ?? ""}`}
+          {onClear && <button type="button" className="loc-btn lp-clear" data-testid="area-players-clear" onClick={onClear}>Clear</button>}
+        </div>
+        <div className="lp-filters">
+          <Pick label="Last played" value={act} onPick={setAct} testId="ap-act"
+            options={(["all", ...ACTIVITIES] as const).map((k) => [k, k === "all" ? "Any time" : ACTIVITY_SHORT[k]] as const)} />
+          <Pick label="Membership" value={member} onPick={setMember} testId="ap-mem" options={[["all", "Everyone"], ["yes", "Members"], ["no", "Not members"]]} />
+          {here && <Pick label="Here" value={played} onPick={setPlayed} testId="ap-here"
+            options={([["all", "Anyone"], ["yes", "Played here"], ["no", "Never played here"]] as const).map(([k, l]) => [k, `${l} (${playedCount[k].toLocaleString("en-US")})`] as const)} />}
+          {newCover && (
+            <button type="button" aria-pressed={newOn} data-testid="ap-new-only" className={"loc-btn lp-btn" + (newOn ? " lp-btn-on" : "")}
+              onClick={() => setOnlyNew(!onlyNew)}>No field nearby today ({newCount.toLocaleString("en-US")})</button>
+          )}
         </div>
         <div className="lp-actions">
-        {flash && <span className={"lp-flash" + (flash.ok ? "" : " lp-flash-bad")} role="status" data-testid="area-players-copied">{flash.text}</span>}
-        <button type="button" className="loc-btn lp-export" data-testid="area-players-copy-ids" disabled={loading || shown.length === 0}
-          title={shown.length === 0 ? "No players to copy" : `Every player ID in the table, comma-separated, for the Offers page's Specific players box`}
-          onClick={copyAll}>
-          Copy IDs ({shown.length.toLocaleString("en-US")})
-        </button>
-        <button type="button" className="loc-btn lp-export" data-testid="area-players-export" disabled={loading || shown.length === 0}
-          title={shown.length === 0 ? "No players to export" : `CSV for a Klaviyo list import: id (MatchDay player ID), first_name, last_name, email, phone_number (E.164), zip, city, state, last_played, activity_bucket, matches_played (all fields), favourite_field, member${here ? ", matches_here, last_here (this field)" : ""}`}
-          onClick={() => downloadCsv(`players-${slug(title)}-${new Date().toISOString().slice(0, 10)}.csv`, klaviyoRows(shown, fieldId))}>
-          Export CSV for Klaviyo ({shown.length.toLocaleString("en-US")})
-        </button>
+          {flash && <span className={"lp-flash" + (flash.ok ? "" : " lp-flash-bad")} role="status" data-testid="area-players-copied">{flash.text}</span>}
+          <button type="button" className="loc-btn lp-btn" data-testid="area-players-copy-ids" disabled={loading || shown.length === 0}
+            title={shown.length === 0 ? "No players to copy" : `Every player ID in the table (${shown.length.toLocaleString("en-US")}), comma-separated, for the Offers page's Specific players box`}
+            onClick={copyAll}>Copy IDs</button>
+          <button type="button" className="loc-btn lp-btn" data-testid="area-players-export" disabled={loading || shown.length === 0}
+            title={shown.length === 0 ? "No players to export" : `${players(shown.length)}. CSV for a Klaviyo list import: id (MatchDay player ID), first_name, last_name, email, phone_number (E.164), zip, city, state, last_played, activity_bucket, matches_played (all fields), favourite_field, member${here ? ", matches_here, last_here (this field)" : ""}`}
+            onClick={() => downloadCsv(`players-${slug(title)}-${new Date().toISOString().slice(0, 10)}.csv`, klaviyoRows(shown, fieldId))}>Export for Klaviyo</button>
         </div>
-      </div>
-
-      <div className="lp-filters">
-        <div className="lm-seg lm-seg-wrap" role="group" aria-label="Activity">
-          {(["all", ...ACTIVITIES] as const).map((k) => (
-            <button type="button" key={k} aria-pressed={act === k} data-testid={`ap-act-${k}`} title={k === "all" ? "Any activity" : ACTIVITY_LABEL[k]}
-              className={"lm-seg-btn" + (act === k ? " lm-seg-on" : "")} onClick={() => setAct(k)}>
-              {k !== "all" && <i className="lm-swatch" style={{ background: ACTIVITY_FILL[k] }} />}{k === "all" ? "All" : ACTIVITY_SHORT[k]}
-            </button>
-          ))}
-        </div>
-        <div className="lm-seg" role="group" aria-label="Member">
-          {([["all", "Everyone"], ["yes", "Members"], ["no", "Not members"]] as const).map(([k, l]) => (
-            <button type="button" key={k} aria-pressed={member === k} data-testid={`ap-mem-${k}`}
-              className={"lm-seg-btn" + (member === k ? " lm-seg-on" : "")} onClick={() => setMember(k)}>{l}</button>
-          ))}
-        </div>
-        {here && (
-          <div className="lm-seg" role="group" aria-label="Played at this field">
-            {([["all", "Anyone"], ["yes", "Played here"], ["no", "Never played here"]] as const).map(([k, l]) => (
-              <button type="button" key={k} aria-pressed={played === k} data-testid={`ap-here-${k}`}
-                title={k === "yes" ? `At least one match at ${title}` : k === "no" ? `No match at ${title} yet` : undefined}
-                className={"lm-seg-btn" + (played === k ? " lm-seg-on" : "")} onClick={() => setPlayed(k)}>{l} ({playedCount[k].toLocaleString("en-US")})</button>
-            ))}
-          </div>
-        )}
-        {newCover && (
-          <div className="lm-seg" role="group" aria-label="No field nearby today">
-            <button type="button" aria-pressed={newOn} data-testid="ap-new-only"
-              className={"lm-seg-btn" + (newOn ? " lm-seg-on" : "")} onClick={() => setOnlyNew(!onlyNew)}>No field nearby today ({newCount.toLocaleString("en-US")})</button>
-          </div>
-        )}
       </div>
 
       {error ? (
@@ -185,29 +159,49 @@ export default function LocationsPlayersPanel({ title, within, rows, loading, er
   );
 }
 
+/** One filter as a labelled menu, so the whole header stays on one line. */
+function Pick<K extends string>({ label, value, options, onPick, testId }: { label: string; value: K; options: readonly (readonly [K, string])[]; onPick: (k: K) => void; testId: string }) {
+  return (
+    <label className={"lp-pick" + (value !== "all" ? " lp-pick-on" : "")}>
+      <span>{label}</span>
+      <select value={value} aria-label={label} title={label} data-testid={testId} onChange={(e) => onPick(e.target.value as K)}>
+        {options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+      <ChevronDown size={13} strokeWidth={2.2} aria-hidden />
+    </label>
+  );
+}
+
 const CSS = `
-.lp{border-top:1px solid var(--line);padding:14px 20px 18px}
-.lp-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
-.lp-kicker{font-size:10px;font-weight:900;letter-spacing:.7px;text-transform:uppercase;color:var(--muted)}
-.lp-title{font-size:15px;font-weight:900;color:var(--forest);margin-top:3px}
-.lp-sub{font-size:12px;color:var(--muted);margin-top:2px}
-.lp-export{white-space:nowrap}
-.lp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.lp-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)}
+.lp-title{font-size:14px;font-weight:900;color:var(--forest)}
+.lp-area{display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.lp-area b{color:var(--forest);max-width:230px;overflow:hidden;text-overflow:ellipsis}
+.lp-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.lp-pick{position:relative;display:inline-flex;align-items:center;height:32px;border:1px solid var(--line);border-radius:9px;background:#fff;font-size:12px;color:var(--muted);padding-left:10px}
+.lp-pick select{appearance:none;-webkit-appearance:none;height:100%;max-width:190px;field-sizing:content;border:0;background:none;font:inherit;font-weight:700;color:var(--forest);padding:0 26px 0 6px;cursor:pointer;text-overflow:ellipsis}
+.lp-head-sel .lp-pick > span{display:none}
+.lp-pick:focus-within{outline:2px solid #2CDB87;outline-offset:1px}
+.lp-pick select:focus{outline:0}
+.lp-pick svg{position:absolute;right:8px;color:var(--muted);pointer-events:none}
+.lp-pick-on{border-color:var(--forest);background:#E3F7EC}
+.lp-btn{height:32px;padding:0 12px;border-radius:9px;white-space:nowrap}
+.lp-btn-on{border-color:var(--forest);background:#E3F7EC}
+.lp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .lp-flash{font-size:12px;font-weight:800;color:#1f7a4a}
 .lp-flash-bad{color:#b4412b}
 .lp-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--muted);background:none;border:0;padding:0;cursor:pointer}
 .lp-id:hover{color:var(--forest);text-decoration:underline}
 .lp-id-on{color:#1f7a4a;font-weight:800}
-.lp-filters{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 10px}
-.lp-empty{font-size:12.5px;color:var(--muted);padding:6px 0}
-.lp-scroll{overflow-x:auto;max-height:460px;overflow-y:auto;border:1px solid var(--line);border-radius:10px}
+.lp-empty{font-size:12.5px;color:var(--muted);padding:16px 14px}
+.lp-scroll{overflow-x:auto;max-height:460px;overflow-y:auto}
 .lp-table{width:100%;border-collapse:collapse;font-size:12.5px}
-.lp-table th{position:sticky;top:0;background:#FAFCFA;text-align:left;font-size:9.5px;font-weight:900;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.lp-table th{position:sticky;top:0;background:#FAFCFA;text-align:left;font-size:9.5px;font-weight:900;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:7px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
 /* ONE LINE PER ROW (2026-10-27): "Dallas / Fort Worth, TX" wrapped to four lines; the table scrolls sideways instead. */
-.lp-table td{padding:7px 8px;border-bottom:1px solid #EEF2EC;vertical-align:top;white-space:nowrap}
-.lp-clear{margin-left:10px;padding:2px 10px;font-size:12px;vertical-align:1px}
+.lp-table td{padding:7px 14px;border-bottom:1px solid #EEF2EC;vertical-align:top;white-space:nowrap}
+.lp-clear{margin-left:4px;padding:2px 10px;font-size:12px;vertical-align:1px}
 .lp-name{font-weight:700;color:var(--forest);white-space:nowrap}
 .lp-nowrap{white-space:nowrap}
 .lp-fromzip{display:inline-block;margin-left:6px;padding:0 6px;border-radius:99px;font-size:10.5px;font-weight:800;color:#6a4d00;background:#FFF4D6;border:1px solid #EBD9A0;white-space:nowrap}
-@media (max-width:900px){ .lp{padding:12px 14px 16px} }
+@media (max-width:900px){.lp-filters{margin-left:0}}
 `;

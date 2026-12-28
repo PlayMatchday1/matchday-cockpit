@@ -54,6 +54,9 @@ export type ZipRow = {
 /** A "New markets" row: outside-coverage players clustered within 25 miles of each other. */
 export type PlaceRow = { key: string; place: string; players: number; nearestCityId: number | null; nearestMi: number | null };
 
+/** What the page header says about the location sync. */
+export type LocationsSync = { dataAsOf: string | null; lastRun: { startedAt: string; ok: boolean | null; error: string | null; complete: boolean | null } | null };
+
 export type LocationsReport = {
   dataAsOf: string | null;
   lastRun: { startedAt: string; finishedAt: string | null; ok: boolean | null; error: string | null; complete: boolean | null } | null;

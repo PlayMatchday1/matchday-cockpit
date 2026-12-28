@@ -11,10 +11,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { REACHES, type MapCity, type Reach } from "@/lib/locationsMap";
+import type { MapCity, Reach } from "@/lib/locationsMap";
 import type { TestFieldImpact } from "@/lib/testFieldImpact";
 import type { TestPinMark } from "@/components/LocationsLeaflet";
-import { ChevronDown, ChevronRight, Eye, EyeOff, MapPin, X } from "lucide-react";
+import { ChevronRight, Eye, EyeOff, MapPin, X } from "lucide-react";
 
 type Saved = { id: string; name: string; lat: number; lng: number; query: string | null; created_by_email: string; created_by_name: string | null; created_at: string };
 type Draft = { key: string; lat: number; lng: number; name: string; query: string | null };
@@ -144,11 +144,10 @@ export function pinsInView(tf: TestFields, cityId: number | null): TestPin[] {
   return tf.pins.filter((p) => byKey.get(p.key) === cityId || (p.draft && !byKey.has(p.key)));
 }
 
-export default function LocationsTestFields({ tf, city, reach, onReach, cityName, onFocus }: {
+export default function LocationsTestFields({ tf, city, reach, cityName, onFocus }: {
   tf: TestFields;
   city: MapCity | null;
   reach: Reach;
-  onReach: (r: Reach) => void;
   cityName: (id: number | null) => string;
   onFocus: (lat: number, lng: number) => void;
 }) {
@@ -203,7 +202,7 @@ export default function LocationsTestFields({ tf, city, reach, onReach, cityName
   useEffect(() => { if (selGroup) setOpenGroups((s) => (s.has(selGroup) ? s : new Set([...s, selGroup]))); }, [selGroup]);
   const saveBlock = tf.ready === false ? "Saving needs migration 0232 first." : !tf.canEdit ? "Only admins can save test fields." : null;
 
-  const row = (p: TestPin, compact: boolean) => {
+  const row = (p: TestPin) => {
     const im = byKey.get(p.key);
     const x = im?.byReach[reach];
     const on = tf.selected === p.key;
@@ -211,25 +210,18 @@ export default function LocationsTestFields({ tf, city, reach, onReach, cityName
     const isHidden = tf.hidden.has(p.key);
     const removeBlock = p.draft ? null : !tf.canEdit ? "Only admins can remove test fields." : null;
     return (
-      <li key={p.key} className={"lm-tfr" + (compact ? " lm-tfr-c" : "") + (on ? " lm-tfr-on" : "") + (isHidden ? " lm-tfr-hid" : "")} data-testid="tf-pin">
+      <li key={p.key} className={"lm-tfr" + (on ? " lm-tfr-on" : "") + (isHidden ? " lm-tfr-hid" : "")} data-testid="tf-pin">
         <div className="lm-tfr-head">
           <button type="button" className="lm-tfr-main" aria-expanded={expanded} data-testid="tf-pin-toggle"
             title={expanded ? "Hide details" : "Show on the map and see details"}
             onClick={() => { if (expanded) { setOpen(null); return; } tf.setSelected(p.key); setOpen(p.key); onFocus(p.lat, p.lng); }}>
             <i className={"lm-tfr-dot" + (p.draft ? " lm-tfr-dot-draft" : "")} aria-hidden />
-            {compact ? (
-              <>
-                <span className="lm-tfr-name" title={p.name}>{p.name || "Unnamed"}</span>
-                <span className="lm-tfr-n" data-testid="tf-pin-players">{x ? int(x.players) : tf.impactErr ? "" : "..."}</span>
-              </>
-            ) : (
-              <span className="lm-tfr-col">
-                <b className="lm-tfr-name" title={p.name}>{p.name || "Unnamed"}</b>
-                <span className="lm-tfr-sub" data-testid="tf-pin-players">
-                  {p.draft ? "Not saved · " : ""}{x ? `${players(x.players)} within ${reach} mi` : tf.impactErr ? "" : "..."}
-                </span>
-              </span>
-            )}
+            <span className="lm-tfr-col">
+              <b className="lm-tfr-name" title={p.name}>{p.name || "Unnamed"}</b>
+              <span className="lm-tfr-sub">{[p.draft ? "Not saved" : "", im ? (im.cityId != null ? cityName(im.cityId) : "Outside every market") : ""].filter(Boolean).join(" · ") || "..."}</span>
+            </span>
+            <span className="lm-tfr-n" data-testid="tf-pin-players" title={x ? `${players(x.players)} within ${reach} mi` : undefined}>{x ? int(x.players) : tf.impactErr ? "" : "..."}</span>
+            <ChevronRight className={"lm-tfr-go" + (expanded ? " lm-tfr-go-on" : "")} size={14} strokeWidth={2} aria-hidden />
           </button>
           <button type="button" className="lm-tfr-icon" aria-pressed={!isHidden} data-testid="tf-eye"
             title={isHidden ? "Show on the map" : "Hide from the map"} aria-label={isHidden ? `Show ${p.name} on the map` : `Hide ${p.name} from the map`}
@@ -305,17 +297,6 @@ export default function LocationsTestFields({ tf, city, reach, onReach, cityName
               ))}
             </ul>
           ))}
-        {/* All cities has no Reach control in the bar above the map; the test fields keep theirs here. */}
-        {!city && tf.pins.length > 0 && (
-          <div className="lm-reach lm-tf-reach" role="group" aria-label="Test field reach">
-            <span className="loc-control-label">Reach</span>
-            <div className="lm-seg">
-              {REACHES.map((r) => (
-                <button type="button" key={r} aria-pressed={reach === r} className={"lm-seg-btn" + (reach === r ? " lm-seg-on" : "")} onClick={() => onReach(r)}>{r} mi</button>
-              ))}
-            </div>
-          </div>
-        )}
         {tf.impactErr && <div className="lm-tf-msg lm-tf-bad">Could not work out the numbers: {tf.impactErr}</div>}
         {tf.msg && <div className={"lm-tf-msg" + (tf.msg.bad ? " lm-tf-bad" : "")} data-testid="tf-msg">{tf.msg.text}</div>}
         {tf.loadErr && tf.ready !== false && <div className="lm-tf-msg lm-tf-bad">Could not load saved test fields: {tf.loadErr}</div>}
@@ -326,7 +307,7 @@ export default function LocationsTestFields({ tf, city, reach, onReach, cityName
         <>
           {!tf.impact && tf.pins.some((p) => !p.draft) && !tf.impactErr && <div className="lm-tfr-foot">Finding which test fields are in {city.name}...</div>}
           {tf.impact && inView.length === 0 && <div className="lm-tfr-foot" data-testid="tf-none-here">No test fields in {city.name} yet.</div>}
-          {inView.length > 0 && <ul className="lm-tfr-list">{inView.map((p) => row(p, false))}</ul>}
+          {inView.length > 0 && <ul className="lm-tfr-list">{inView.map(row)}</ul>}
           {elsewhere > 0 && <div className="lm-tfr-foot" data-testid="tf-elsewhere">{elsewhere} more test {elsewhere === 1 ? "field" : "fields"} in other cities</div>}
         </>
       ) : groups.length === 0 ? (
@@ -339,11 +320,11 @@ export default function LocationsTestFields({ tf, city, reach, onReach, cityName
               <li key={g.label} className="lm-tfg" data-testid="tf-city">
                 <button type="button" className={"lm-tfg-head" + (isOpen ? " lm-tfg-open" : "")} aria-expanded={isOpen}
                   onClick={() => setOpenGroups((s) => { const n = new Set(s); if (n.has(g.label)) n.delete(g.label); else n.add(g.label); return n; })}>
-                  {isOpen ? <ChevronDown size={12} strokeWidth={1.25} /> : <ChevronRight size={12} strokeWidth={1.25} />}
                   <span className="lm-tfg-name">{g.label}</span>
                   <span className="lm-tfg-n">{g.pins.length} test</span>
+                  <ChevronRight className={"lm-tfr-go" + (isOpen ? " lm-tfr-go-on" : "")} size={14} strokeWidth={2} aria-hidden />
                 </button>
-                {isOpen && <ul className="lm-tfr-list">{g.pins.map((p) => row(p, true))}</ul>}
+                {isOpen && <ul className="lm-tfr-list">{g.pins.map(row)}</ul>}
               </li>
             );
           })}
@@ -355,7 +336,7 @@ export default function LocationsTestFields({ tf, city, reach, onReach, cityName
 
 export const TEST_FIELDS_CSS = `
 .lm-tf{display:flex;flex-direction:column}
-.lm-tf-add{padding:8px 14px 10px}
+.lm-tf-add{padding:0 14px 10px}
 .lm-tf-box{display:flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:8px;padding:0 4px 0 10px;background:#fff}
 .lm-tf-box:focus-within{border-color:#7b4fd6}
 .lm-tf-boxin{flex:1;min-width:0;border:0;outline:0;background:transparent;padding:8px 0;font:inherit;font-size:12px;color:var(--forest)}
@@ -370,25 +351,23 @@ export const TEST_FIELDS_CSS = `
 .lm-tf-hits{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
 .lm-tf-hit{width:100%;text-align:left;background:#fff;border:1px solid #d8dfdb;border-radius:7px;padding:6px 8px;font:inherit;font-size:12.5px;cursor:pointer}
 .lm-tf-hit:hover{border-color:#7b4fd6}
-.lm-tf-reach{margin:10px 0 0}
 .lm-tf-msg{margin-top:6px;font-size:12px;color:#4f5f57}
 .lm-tf-bad{color:#a2340f}
 .lm-tfr-list{list-style:none;margin:0;padding:0}
 .lm-tfr{border-top:1px solid var(--line)}
 .lm-tfr-on{background:#faf8ff}
-.lm-tfr-head{display:flex;align-items:center;gap:6px;padding:0 10px 0 0}
-.lm-tfr-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;border:0;background:none;padding:11px 0 11px 18px;font:inherit;text-align:left;cursor:pointer;color:var(--forest)}
-.lm-tfr-c .lm-tfr-main{padding-left:40px}
+.lm-tfr-head{display:flex;align-items:center;gap:2px;padding:0 8px 0 0}
+.lm-tfr-go{flex:none;color:#9aaba5;transition:transform .15s}
+.lm-tfr-go-on{transform:rotate(90deg)}
+.lm-tfr-main{flex:1;min-width:0;display:flex;align-items:center;gap:9px;border:0;background:none;padding:9px 4px 9px 16px;font:inherit;text-align:left;cursor:pointer;color:var(--forest)}
 .lm-tfr-dot{flex:none;width:10px;height:10px;border-radius:50%;background:#7b4fd6}
-.lm-tfr-c .lm-tfr-dot{width:8px;height:8px}
 .lm-tfr-dot-draft{background:#fff;border:2px dashed #7b4fd6}
 .lm-tfr-hid .lm-tfr-dot{opacity:.35}
 .lm-tfr-hid .lm-tfr-name{color:#6b807a}
-.lm-tfr-col{min-width:0;display:flex;flex-direction:column;gap:1px}
+.lm-tfr-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .lm-tfr-name{min-width:0;font-size:13px;font-weight:600;color:var(--forest);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lm-tfr-c .lm-tfr-name{flex:1;font-size:12px;font-weight:500}
 .lm-tfr-sub{font-size:11px;color:#6b807a;font-variant-numeric:tabular-nums}
-.lm-tfr-n{font-size:12px;font-weight:600;color:#6b807a;font-variant-numeric:tabular-nums}
+.lm-tfr-n{font-size:13px;font-weight:700;color:var(--forest);font-variant-numeric:tabular-nums}
 .lm-tfr-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;border-radius:6px;background:none;color:#6b807a;cursor:pointer}
 .lm-tfr-x{color:#9aaba5}
 .lm-tfr-icon:hover:not(:disabled){background:#f6f8f7;color:var(--forest)}
@@ -396,7 +375,7 @@ export const TEST_FIELDS_CSS = `
 .lm-tfr-pad{padding:0 14px 10px 38px}
 .lm-tfr-foot{border-top:1px solid var(--line);padding:10px 18px 12px;font-size:12px;font-weight:500;color:#9aaba5}
 .lm-tfg{border-top:1px solid var(--line)}
-.lm-tfg-head{width:100%;display:flex;align-items:center;gap:10px;border:0;background:#fff;padding:11px 14px 11px 18px;font:inherit;text-align:left;cursor:pointer;color:#6b807a}
+.lm-tfg-head{width:100%;display:flex;align-items:center;gap:10px;border:0;background:#fff;padding:10px 12px 10px 16px;font:inherit;text-align:left;cursor:pointer;color:#6b807a}
 .lm-tfg-open{background:#f6f8f7}
 .lm-tfg-name{flex:1;min-width:0;font-size:13px;font-weight:700;color:var(--forest)}
 .lm-tfg-n{background:#f1ecfc;color:#7b4fd6;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600}

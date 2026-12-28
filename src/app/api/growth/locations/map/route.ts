@@ -13,6 +13,7 @@
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { buildLocationsMap, type LocationsMap } from "@/lib/locationsMap";
 import { loadLocationsInputs } from "@/lib/locationsInputs";
+import { readLocationsSync } from "@/lib/locationsData";
 import { cityParam, sliceLocationsMap } from "@/lib/locationsMapSlice";
 
 export const runtime = "nodejs";
@@ -30,13 +31,14 @@ export async function GET(req: Request) {
   const t1 = Date.now();
 
   try {
+    const syncP = readLocationsSync(sb);
     const { players, cities, citiesAsOf, fieldSnapshots, history, venueLinks, now, playsAsOf, playsStored, reused } = await loadLocationsInputs(sb, null, new URL(req.url).searchParams.get("fresh") === "1");
     const t2 = Date.now();
     // The same inputs (reused, locationsInputs.ts) give the same map: build it once per input set.
     let map = builds.get(history);
     if (!map) { map = buildLocationsMap({ players, cities, fieldSnapshots, history, venueLinks, now }); builds.set(history, map); }
     // ?city=<id> sends that city's share, no city the All cities share (locationsMapSlice.ts).
-    const body = JSON.stringify({ ...sliceLocationsMap(map, cityParam(req.url)), citiesAsOf, playsAsOf });
+    const body = JSON.stringify({ ...sliceLocationsMap(map, cityParam(req.url)), citiesAsOf, playsAsOf, sync: await syncP });
     const t3 = Date.now();
     return new Response(body, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store",
       "Server-Timing": `auth;dur=${t1 - t0}, inputs;dur=${t2 - t1};desc="${playsStored ? "stored plays" : "live plays"}${reused ? ", reused" : ""}", build;dur=${t3 - t2}` } });

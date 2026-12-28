@@ -10794,3 +10794,14 @@ Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
 - **Played-field positions take the newest copy too** (`playHistory.ts`); the first match met used to win.
 - **Positive longitude, `GET /admin/fields`, 33 fields, 2026-12-28 19:53 UTC:** only the two Warsaw fields (1684,
   2146), correctly. Field 992 (Lou Fusz, not in that list any more) is stored in old matches with lat and lng swapped.
+
+## Locations v2: the map is the page (2026-12-28)
+
+- **`/growth/locations` has no Overview tab** (Ryan). `?city=<id>` opens a city; `?tab=` is ignored there. The Poland
+  board (`/match-ops/market-locations`) keeps its Overview, whose place list is nowhere else (`LocationsBoard.tsx`).
+- **`GET /api/growth/locations/map` also sends `sync`** (last successful location sync, last run): the header's
+  "Data as of" (`readLocationsSync`, `src/lib/locationsData.ts`). The page no longer calls `/api/growth/locations`.
+- **No page calls these any more:** `/api/growth/locations`, `/api/growth/locations/player`,
+  `/api/growth/locations/open-next`. The routes are still there; Poland uses its own scoped ones.
+- **The city menu leaves out Philadelphia** (`NOT_IN_MENU`, `LocationsMapTab.tsx`): its tag and its row still open it.
+  A city whose only field has no usable location stays in the menu.
