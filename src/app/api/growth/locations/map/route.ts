@@ -30,7 +30,7 @@ export async function GET(req: Request) {
   const t1 = Date.now();
 
   try {
-    const { players, cities, citiesAsOf, fieldSnapshots, history, venueLinks, now, playsAsOf, playsStored, reused } = await loadLocationsInputs(sb);
+    const { players, cities, citiesAsOf, fieldSnapshots, history, venueLinks, now, playsAsOf, playsStored, reused } = await loadLocationsInputs(sb, null, new URL(req.url).searchParams.get("fresh") === "1");
     const t2 = Date.now();
     // The same inputs (reused, locationsInputs.ts) give the same map: build it once per input set.
     let map = builds.get(history);

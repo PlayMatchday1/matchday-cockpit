@@ -15,26 +15,28 @@ import { areaLabelPattern, type LocationScope } from "./locationScopes";
 export type LocationsInputs = Awaited<ReturnType<typeof readLocationsInputs>>;
 
 /* REUSED WHILE NOTHING HAS CHANGED (2026-10-27). The unscoped inputs are kept in this server instance
- * and handed out again while the last location sync run and the last play-history refresh are the
- * same ones (two one-row reads), for at most 10 minutes: that cap is what bounds a field's 60-day
+ * and handed out again while the last location sync run, the last play-history refresh and the
+ * last field-location write (fieldLocationCopy.ts) are the same ones (three one-row reads), for at most 10 minutes: that cap is what bounds a field's 60-day
  * active window or a match sync landing in between. Concurrent requests share one read. A failed
- * read is never kept. Scoped (Poland) reads are not cached. Callers must not mutate what they get. */
+ * read is never kept. Scoped (Poland) reads are not cached. Callers must not mutate what they get.
+ * `fresh` (the page's Refresh button) always reads again, and keeps what it read. */
 const KEEP_MS = 10 * 60_000;
 let kept: { key: string; at: number; value: Promise<LocationsInputs> } | null = null;
 
 async function freshnessKey(sb: SupabaseClient): Promise<string> {
-  const [run, stats] = await Promise.all([
+  const [run, stats, field] = await Promise.all([
     sb.from("player_area_sync_runs").select("finished_at").not("finished_at", "is", null).order("finished_at", { ascending: false }).limit(1).maybeSingle(),
     sb.from("locations_play_stats").select("refreshed_at").order("refreshed_at", { ascending: false }).limit(1).maybeSingle(),
+    sb.from("locations_played_fields").select("refreshed_at").order("refreshed_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
   // A failed check never matches a kept entry, so it reads fresh.
-  return `${run.error ? `x${Date.now()}` : run.data?.finished_at ?? ""}|${stats.error ? "none" : stats.data?.refreshed_at ?? ""}`;
+  return `${run.error ? `x${Date.now()}` : run.data?.finished_at ?? ""}|${stats.error ? "none" : stats.data?.refreshed_at ?? ""}|${field.error ? "none" : field.data?.refreshed_at ?? ""}`;
 }
 
-export async function loadLocationsInputs(sb: SupabaseClient, scope?: LocationScope | null): Promise<LocationsInputs & { reused: boolean }> {
+export async function loadLocationsInputs(sb: SupabaseClient, scope?: LocationScope | null, fresh = false): Promise<LocationsInputs & { reused: boolean }> {
   if (scope) return { ...(await readLocationsInputs(sb, scope)), reused: false };
   const key = await freshnessKey(sb);
-  if (kept && kept.key === key && Date.now() - kept.at < KEEP_MS) return { ...(await kept.value), reused: true };
+  if (!fresh && kept && kept.key === key && Date.now() - kept.at < KEEP_MS) return { ...(await kept.value), reused: true };
   const entry = { key, at: Date.now(), value: readLocationsInputs(sb, null) };
   kept = entry;
   try { return { ...(await entry.value), reused: false }; }

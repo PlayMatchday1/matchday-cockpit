@@ -9,7 +9,7 @@
 
 import dynamic from "next/dynamic";
 import { compareCityLabels } from "@/lib/cityOrder";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { REACHES, type LocationsMap, type MapField, type MapZip, type NationalZip, type Reach } from "@/lib/locationsMap";
 import type { NatFilter, PlayedClosed, Selection, ViewBounds } from "@/components/LocationsLeaflet";
@@ -53,7 +53,7 @@ const NAT_FILTERS: { key: NatFilter; label: string }[] = [
   { key: "all", label: "All players" }, { key: "in_market", label: "In market" }, { key: "waitlist", label: "Outside coverage" },
 ];
 
-export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, apiBase = "/api/growth/locations", unit = "mi", home, competitors = true }: {
+export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, onLoading, apiBase = "/api/growth/locations", unit = "mi", home, competitors = true }: {
   cityId: number | null;
   reloadKey: number;
   onCity: (id: number | null) => void;
@@ -62,6 +62,8 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, ap
   /** SCOPED (the Poland tab): its map route's base, the unit that route answers in (reaches and
    *  every distance), where the map opens, and no competitor layer (Growth's route, US only). */
   apiBase?: string;
+  /** Told when the map's own read starts and ends: the page's Refresh button follows it on this tab. */
+  onLoading?: (loading: boolean) => void;
   unit?: DistanceUnit;
   home?: [number, number];
   competitors?: boolean;
@@ -108,14 +110,21 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, ap
   // Fetch Leaflet's code NOW, alongside the data, not after it: it was a second wait of 0.5 to 2 s.
   useEffect(() => { void import("@/components/LocationsLeaflet"); }, []);
 
+  const freshFor = useRef(reloadKey);
   const load = useCallback(async () => {
     const key = viewKey, rk = reloadKey;
     setError(null);
+    onLoading?.(true);
+    // The first read after Refresh skips the server's kept copy (locationsInputs.ts); later views reuse it.
+    const q = new URLSearchParams();
+    if (cityId != null) q.set("city", String(cityId));
+    if (freshFor.current !== rk) q.set("fresh", "1");
+    freshFor.current = rk;
     try {
       const { data: sess } = await supabase.auth.getSession();
       const token = sess.session?.access_token;
-      const res = await fetch(`${apiBase}/map${cityId != null ? `?city=${cityId}` : ""}`, {
-        cache: "no-store", headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const res = await fetch(`${apiBase}/map${q.size ? `?${q}` : ""}`, {
+        cache: "no-store", signal: AbortSignal.timeout(60_000), headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
@@ -123,7 +132,8 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, ap
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [apiBase, cityId, viewKey, reloadKey]);
+    finally { onLoading?.(false); }
+  }, [apiBase, cityId, viewKey, reloadKey, onLoading]);
   const haveView = data != null;
   useEffect(() => { if (!haveView) void load(); }, [load, haveView]);
   // A city id the map does not know (a stale link) opens All cities, as it always did.

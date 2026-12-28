@@ -376,6 +376,8 @@ export default function FieldsView() {
         if (j.verdict === "LANDED") lines.push(`Saved ${Object.keys(diff).length} change${diffN === 1 ? "" : "s"}.`);
         else if (j.verdict === "NOT APPLIED") lines.push("Nothing changed — nothing was sent.");
         else { lines.push(`Changes ${j.verdict}${j.error ? `: ${j.error}` : ""}.`); bad = true; }
+        if (j.locations?.ok) lines.push("The Locations map has the new location.");
+        else if (j.locations) lines.push("The Locations map could not be updated now. It catches up with the next hourly match sync.");
       }
 
       /* THE STAGED-NUMBER FLUSH STOOD HERE and is gone with the create-mode section (2026-09-10).

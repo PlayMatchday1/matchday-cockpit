@@ -68,6 +68,8 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
   const [data, setData] = useState<LocationsReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // On the Map tab the button follows the map's read, not the slower Overview read behind it (2026-12-28).
+  const [mapLoading, setMapLoading] = useState(false);
   const [city, setCity] = useState<number | null>(null);
   const [vf, setVf] = useState<VerdictFilter>("all");
   // ONE expanded Recent activity row at a time; clicking it again closes it.
@@ -158,6 +160,7 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
     downloadCsv(`player-locations-${(market?.name ?? "market").replace(/[^A-Za-z0-9]+/g, "_")}.csv`, rows);
   };
 
+  const busy = tab === "map" ? mapLoading : refreshing;
   // Freshness stamp: the last SUCCESSFUL sync's finish time. A newer failed run is said out loud.
   const asOf = data?.dataAsOf ?? null;
   const staleMins = asOf ? Math.floor((Date.now() - Date.parse(asOf)) / 60000) : 0;
@@ -181,11 +184,11 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
           </div>
           <div className="loc-h-right">
             <span className="loc-fresh">
-              <button type="button" className="loc-refresh" data-testid="loc-refresh" disabled={refreshing}
+              <button type="button" className="loc-refresh" data-testid="loc-refresh" disabled={busy}
                 title="Re-read Clubhouse. The sync from MatchDay runs three times a day, outside evening match hours; this button does not call MatchDay."
                 onClick={reloadAll}>
-                <RefreshIcon size={14} spinning={refreshing} />
-                <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
+                <RefreshIcon size={14} spinning={busy} />
+                <span>{busy ? "Refreshing…" : "Refresh"}</span>
               </button>
               <span className={"loc-stamp" + (lastFailed ? " loc-stamp-failed" : stale ? " loc-stamp-stale" : "")} data-testid="data-as-of">
                 {!data ? "Loading…"
@@ -215,7 +218,7 @@ export default function LocationsBoard({ market = null }: { market?: LocationsMa
       </div>
 
       {tab === "map" ? (
-        <LocationsMapTab cityId={mapCity} reloadKey={mapReload}
+        <LocationsMapTab cityId={mapCity} reloadKey={mapReload} onLoading={setMapLoading}
           onCity={(id) => go({ tab: "map", city: id })} isAdmin={appUser?.is_admin === true && !market}
           {...(market ? { apiBase: market.apiBase, unit, home: market.home, competitors: false } : {})} />
       ) : error && !data ? (

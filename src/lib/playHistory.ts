@@ -31,17 +31,21 @@ export async function fetchPlayHistory(
   const valid = rows.filter((r) => r.user_id != null && r.match_api_id != null && isSettledPlayRow(r));
   const matchIds = [...new Set(valid.map((r) => r.match_api_id as number))];
   type M = { api_id: number; field_id: number | null; field_title: string | null; start_date: string | null; start_date_utc: string | null;
-    lat: unknown; lng: unknown; cityId: unknown };
+    lat: unknown; lng: unknown; cityId: unknown; upd: unknown };
   const matches = new Map<number, M>();
   for (const c of chunks(matchIds)) {
     const ms = await selectAll<M>(() => sb.from("mdapi_matches")
-      .select("api_id,field_id,field_title,start_date,start_date_utc,lat:raw->field->lat,lng:raw->field->lng,cityId:raw->field->cityId")
+      .select("api_id,field_id,field_title,start_date,start_date_utc,lat:raw->field->lat,lng:raw->field->lng,cityId:raw->field->cityId,upd:raw->field->updatedAt")
       .in("api_id", c).eq("is_cancelled", false).is("deleted_at", null).order("api_id"));
     for (const m of ms) matches.set(m.api_id, m);
   }
   const nowMs = now.getTime();
   const playsByPlayer = new Map<number, Play[]>();
   const fields = new Map<number, PlayField>();
+  /* A FIELD'S POSITION IS ITS NEWEST STORED COPY, by the field's own updatedAt, as the map's field set
+   * does (activeFields). The first match met used to win, so a corrected location never reached a field
+   * whose first match is older than the sync's window (Dresden Park, 2026-12-28). Order is still first met. */
+  const posAt = new Map<number, string>();
   // One play per player per match, whatever the roster holds (a re-booked row is still one match).
   const seen = new Set<string>();
   for (const r of valid) {
@@ -56,15 +60,18 @@ export async function fetchPlayHistory(
     const list = playsByPlayer.get(r.user_id as number) ?? [];
     list.push({ fieldId: m.field_id, ms, day: (m.start_date ?? "").slice(0, 10) });
     playsByPlayer.set(r.user_id as number, list);
-    if (!fields.has(m.field_id)) {
-      const lat = typeof m.lat === "number" && Number.isFinite(m.lat) ? m.lat : null;
-      const lng = typeof m.lng === "number" && Number.isFinite(m.lng) ? m.lng : null;
+    const upd = typeof m.upd === "string" ? m.upd : "";
+    const had = posAt.get(m.field_id);
+    if (had == null || upd > had) {
+      posAt.set(m.field_id, upd);
+      // A location that cannot be right (0,0 or out of range) is no location.
+      const good = typeof m.lat === "number" && typeof m.lng === "number" && Number.isFinite(m.lat) && Number.isFinite(m.lng)
+        && Math.abs(m.lat) <= 90 && Math.abs(m.lng) <= 180 && !(m.lat === 0 && m.lng === 0);
+      const prev = fields.get(m.field_id);
       fields.set(m.field_id, {
-        id: m.field_id, title: m.field_title ?? `Field ${m.field_id}`,
-        cityId: typeof m.cityId === "number" ? m.cityId : null,
-        // A location that cannot be right (0,0 or out of range) is no location.
-        lat: lat != null && lng != null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0) ? lat : null,
-        lng: lat != null && lng != null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0) ? lng : null,
+        id: m.field_id, title: prev?.title ?? m.field_title ?? `Field ${m.field_id}`,
+        cityId: typeof m.cityId === "number" ? m.cityId : prev?.cityId ?? null,
+        lat: good ? m.lat as number : null, lng: good ? m.lng as number : null,
         closed: !activeFieldIds.has(m.field_id),
       });
     }

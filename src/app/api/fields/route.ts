@@ -30,6 +30,7 @@ import {
 } from "@/lib/fieldsModel";
 import { fieldScopeFor, fieldCityInScope, type Bound } from "@/lib/fieldScope";
 import { assertFieldInScope, assertCityInScope } from "@/lib/fieldScopeServer";
+import { copyFieldLocation, touchesLocation } from "@/lib/fieldLocationCopy";
 import { buildCityDirectory, fieldFormCities } from "@/lib/cityDirectory";
 
 export const runtime = "nodejs";
@@ -51,6 +52,7 @@ type ApiField = {
   recommendedPlayerCount: number | null; orderPosition: number | null;
   /** 1.93 (staging v946). Absent on an API without it. */
   isNew?: boolean;
+  updatedAt?: string | null;
   cover: string | null; images?: { id: number; url: string }[] | null;
   city?: { id?: number; abbr?: string | null; name?: string | null } | null;
 };
@@ -357,7 +359,11 @@ export async function PUT(req: Request) {
   const row = await readBack(envNow(), id);
   const landed = row != null && keys.every((k) => String((row as unknown as Record<string, unknown>)[k] ?? "") === String(body[k] ?? ""));
   const verdict = landed ? "LANDED" : row == null ? "UNKNOWN" : outcome === "unknown" ? "UNKNOWN" : "FAILED";
-  return Response.json({ verdict, id, sent: body, row, logged, error: error ? error.message.slice(0, 200) : null },
+  /* THE LOCATIONS PAGE'S COPY, right away (fieldLocationCopy.ts). Production only: that copy is production's.
+   * A failure here never changes the verdict: the save itself landed, and the hourly match sync catches up. */
+  const locations = landed && envNow() === "production" && touchesLocation(keys)
+    ? await copyFieldLocation(makeServerClient(), row) : null;
+  return Response.json({ verdict, id, sent: body, row, logged, locations, error: error ? error.message.slice(0, 200) : null },
     { status: landed ? 200 : 502 });
 }
 

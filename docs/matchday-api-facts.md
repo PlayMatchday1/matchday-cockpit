@@ -10777,3 +10777,20 @@ Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
 - Stored by the backend, not in Supabase: `fields.cover_framing` (Default) and `field_covers.cover_framing` (named
   covers), `cover-framing.ts`. The player app reads it from 1.93 (app-1.93-56-161: THIS WEEK rows `row`, FEATURED and
   TODAY'S cards and the match page `card`, field search `fieldCard`); the 1.92 app (ota-1.92-30-c) has no code for it.
+
+## Locations map: where a field's position comes from, and how fast a fix shows (2026-12-28)
+
+- **The map never reads `/admin/fields`.** A field's position is `mdapi_matches.raw.field` (lat, lng, cityId), the
+  copy with the newest `field.updatedAt` among its matches in the last 60 days (`activeFields`). The match sync writes
+  it: hourly at :40 (`/api/sync/matches/hourly`, not in the 08 or 11 UTC hours), 11:10 UTC, and the night pass
+  (`vercel.json`).
+- **Evidence, Dresden Park (2215):** `PUT /admin/fields/2215 {"lng":-84.29734434450343}` landed 19:47:29 UTC
+  (`change_log`); the hourly sync had finished at 19:42:30 (`fin_sync_log`), so all 33 stored matches still held
+  +84.297. `GET /admin/fields` read -84.297 with `updatedAt` 19:47:29.374Z: a field edit bumps `updatedAt`.
+- **Since 2026-12-28 a Fields save that changes lat, lng or cityId updates that copy at once**
+  (`src/lib/fieldLocationCopy.ts`, called by `PUT /api/fields`): the field's newest 300 matches and its
+  `locations_played_fields` row, from the read-back, with no extra MatchDay request. A row whose `synced_at` moved
+  meanwhile is left to the sync.
+- **Played-field positions take the newest copy too** (`playHistory.ts`); the first match met used to win.
+- **Positive longitude, `GET /admin/fields`, 33 fields, 2026-12-28 19:53 UTC:** only the two Warsaw fields (1684,
+  2146), correctly. Field 992 (Lou Fusz, not in that list any more) is stored in old matches with lat and lng swapped.
