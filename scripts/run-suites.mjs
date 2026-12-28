@@ -319,6 +319,8 @@ const NODE_SUITES = [
   "scripts/telnyx-forward-test.ts",
   // What staff read a hold as: Charged, Credited, Not charged.
   "scripts/hold-labels-test.ts",
+  // A cover photo's framing saves when the drag ends: one write at a time, and no drag is dropped.
+  "scripts/framing-saver-test.ts",
   // The staff app's one control on a 1.93 match: more to play while it waits for its minimum, spots left otherwise.
   "scripts/more-to-play-test.ts",
   // THE PLAYER CHATS CONTEXT PANE. Every section header states its section's answer while shut, so

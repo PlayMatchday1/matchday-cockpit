@@ -56,7 +56,8 @@ export const COVER_CSS = `
 .fc-fr-box{position:relative;overflow:hidden;background:#e9efec;touch-action:none;user-select:none;max-width:100%}
 .fc-fr-box.can{cursor:grab}
 .fc-fr-box.can:active{cursor:grabbing}
-.fc-fr-box.busy{opacity:.7}
+.fc-fr-lbl .fc-fr-st{margin-left:auto;font-weight:600;white-space:nowrap}
+.fc-fr-lbl .fc-fr-st.ok{color:#0f4d30}
 .fc-fr-box:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .fc-fr-box img{position:absolute;max-width:none;pointer-events:none;display:block}
 .fc-fr-grad{position:absolute;inset:0;pointer-events:none}

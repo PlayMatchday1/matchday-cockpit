@@ -10763,3 +10763,17 @@ Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
 - Production `GET /admin/matches/21668` (2026-12-28): `holdRules` false, `holdState` null, `holds` [], and all five
   `fakeNeeded*h` keys at 2. So the keys being present does not mean 1.93 is on for the match: the panel's Spots to make
   block shows only where `holdRules` is true (`showsFakeNeeded`).
+
+## Cover framing: the drag did save; the drawer did not show it (2026-12-28)
+
+- Reported as "nothing saves" on production field 1486. change_log has both drags that day, PUT
+  `/admin/fields/1486/covers/default/framing`, row y 43.8 (17:37:55Z) and y 46 (17:38:13Z), both `landed`; a fresh load
+  of the drawer read back row {50, 46}.
+- What was wrong was on screen: "Saving" and the result were under all three previews, below the bottom of the drawer;
+  and a drag made while a save was running was ignored (`onDown` returned on `busy`).
+- Now `src/lib/framingSaver.ts`: 400 ms after the release, one write at a time, a drag made meanwhile is sent next,
+  closing the drawer sends what is waiting; the result reads beside each preview. Staging 256: row 32.4 then card 28.3
+  during the first save, both 200; row 37 dragged then closed at once, read back on reopening; put back to 41.5.
+- Stored by the backend, not in Supabase: `fields.cover_framing` (Default) and `field_covers.cover_framing` (named
+  covers), `cover-framing.ts`. The player app reads it from 1.93 (app-1.93-56-161: THIS WEEK rows `row`, FEATURED and
+  TODAY'S cards and the match page `card`, field search `fieldCard`); the 1.92 app (ota-1.92-30-c) has no code for it.
