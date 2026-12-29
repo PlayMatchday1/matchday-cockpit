@@ -10832,3 +10832,15 @@ Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
   and hid the fields and players. So above 12 pins only the selected pin has a ring, and above 40 the unselected
   ones are dots (`TEST_RINGS`, `TEST_PINS_FULL`, `LocationsLeaflet.tsx`).
 - **There is no bulk upload.** A test field is still added one at a time (find an address or drop a pin, Save).
+- **After the change (production, deployment lez7im9gu, e1519a9, 2026-12-29).** Control: the first 25 saved pins
+  give the same numbers as before it, all 25 pins x 4 reaches x 4 figures and both cities' before and after
+  (0 differences), in 2.0 s and 14 KB (was 6 s and 830 KB); so the stored last play agrees with the live read
+  here. All 26 saved pins: 200 in 1.4 s. One pin with `membersFor`: 784 players, the same list as before, 1.4 s, 39 KB.
+- **300 made-up pins in Dallas / Fort Worth** (answered inside the browser tab; the saved-pin read still returned
+  26 afterwards, none of them made up): the calculation 3.7 s and 169 KB, coverage at 10 mi 39% to 91% (+777), 300
+  list rows, the name filter 17 ms, panning 17 ms a frame with none over 50 ms. Selecting one: 1 ring, 1 full pin,
+  299 dots, and "210 players within 10 mi" in the players table, the pin's own number.
+- **2,400 made-up pins (300 around each of 8 centres):** the calculation 4.4 s and 1.34 MB (the limit is 4.5 MB),
+  dots drawn 2.2 s after the click, panning 17 ms a frame, two frames over 200 ms on a zoom (the longest 583 ms).
+- **Not exercised:** a real save or remove at this size (the made-up pins were never written), and the paged read
+  with more than 1,000 rows in the table.
