@@ -9,6 +9,10 @@
 // on blur), Watch, Cancels, Player Reviews, Money by Field. Then, collapsed, Cancel patterns (the old page's
 // one section that stays).
 //
+// ALL CITIES (Ryan, 2026-12-29): one card above the first city, the city strips added up week by week
+// (allCitiesCardHtml). Only when the city filter is All cities and the account is not confined to a city; the
+// PDF carries it under the same rule.
+//
 // A CITY MANAGER sees their own city's card only, Money by Field included, and edits that city's note. The
 // route filters on the server; the hidden city filter here is a courtesy.
 //
@@ -21,7 +25,7 @@ import { useAuth, isCityManager } from "@/lib/useAuth";
 import { normalizeCity } from "@/lib/cityMap";
 import { shortWho } from "@/lib/notes";
 import {
-  addDaysYmd, cardRowsHtml, noteBodyHtml, offerLines, offerLinesHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, lwTrendCss, moneyTableHtml, rangeLabel, trendStripHtml,
+  addDaysYmd, allCitiesCardHtml, cardRowsHtml, noteBodyHtml, offerLines, offerLinesHtml, cardTopHtml, lastFullWeekStart, lwCss, lwNotesCss, lwPageHtml, lwTrendCss, moneyTableHtml, rangeLabel, trendStripHtml,
   type LwCity, type LwNote, type LwReport,
 } from "@/lib/lastWeekByCityView";
 import CancelPatterns from "./CancelPatterns";
@@ -107,6 +111,8 @@ export default function LastWeekByCityView() {
 
   const report = data?.report.weekStart === week ? data.report : null;
   const shown = useMemo(() => (report?.cities ?? []).filter((c) => !cityFilter || c.key === cityFilter), [report, cityFilter]);
+  /* All cities: the filter is on All cities, and the report is every city's (a city manager's is one city). */
+  const allCities = !!report && !cityFilter && !confined && !data?.scope;
   const moneyBy = useMemo(() => new Map((report?.money ?? []).map((m) => [m.key, m])), [report]);
 
   /* PDF: the script's standalone page plus the Notes, one city per page, printed from a hidden frame. */
@@ -115,7 +121,7 @@ export default function LastWeekByCityView() {
     const notes: Record<string, string> = {};
     for (const n of data?.notes ?? []) notes[n.city] = n.body;
     const html = lwPageHtml({ range: report.range, cities: shown, money: report.money },
-      { notes, onePerPage: true, trendWeeks: report.weeks, title: "Slate Review", docTitle: `Slate Review, ${report.range}${cityFilter ? `, ${shown[0]?.label ?? ""}` : ""}` });
+      { notes, onePerPage: true, trendWeeks: report.weeks, allCities, title: "Slate Review", docTitle: `Slate Review, ${report.range}${cityFilter ? `, ${shown[0]?.label ?? ""}` : ""}` });
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
     Object.assign(frame.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
@@ -166,6 +172,7 @@ export default function LastWeekByCityView() {
         {error && <div className="empty">Could not load the report: {error}</div>}
         {!error && !report && <div className="empty">{loading ? "Building the report for this week. The first load of a week takes about 15 seconds." : "No report."}</div>}
         {report && shown.length === 0 && <div className="empty">No city had a match this week.</div>}
+        {report && allCities && <div style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: allCitiesCardHtml(shown, report.money, report.weeks) }} />}
         {report && shown.map((c) => (
           <CityCard key={c.key} c={c} money={moneyBy.get(c.key) ? moneyTableHtml(moneyBy.get(c.key)!, "hover", true) : ""} week={week}
             trend={trendStripHtml(moneyBy.get(c.key), report.weeks)}

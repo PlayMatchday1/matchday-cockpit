@@ -124,11 +124,44 @@ const trendBlock = (label: string, xs: (number | null)[], weeks: string[], chang
   return `<div class="trb"><div class="th"><div class="tk">${label} · last 4 weeks</div><div class="tnow"><span class="tbig${now != null && Math.round(now) < 0 ? " neg" : ""}">${now == null ? "" : usd(now)}</span>${change}</div></div><div class="tcs">${cols}</div></div>`;
 };
 /** The city strip: Revenue and Net, last 4 weeks, side by side. Empty when the report carries no trend. */
-export const trendStripHtml = (cm: CityMoney | undefined, weeks: string[]) => {
-  const t = cm?.total.trend;
+export const trendStripHtml = (cm: CityMoney | undefined, weeks: string[]) => trendStripOf(cm?.total.trend, weeks);
+const trendStripOf = (t: MoneyTrend | undefined, weeks: string[]) => {
   if (!t) return "";
   return `<div class="trs">${trendBlock("Revenue", t.revenue, weeks, revChange(t.revenue, " vs last week"), false)}${trendBlock("Net", t.net, weeks, netChange(t.net, " vs last week"), true)}</div>`;
 };
+/* ── ALL CITIES (Ryan, 2026-12-29) ───────────────────────────────────────────────────────────────
+ * One card above the first city: "All cities", the matches / made / cancelled pills, and the same Revenue
+ * and Net strip, each week the sum of the city strips under it. No dot, no rating, no Last 4 weeks bars.
+ *
+ * THE SUM IS OF THE FIGURES THE CITY STRIPS SHOW: each city's week is rounded to the dollar first (as usd()
+ * draws it) and then added, so the card equals the city cards added up by hand, to the dollar, every week.
+ * Adding the unrounded figures can land $1 off what the cards read. A city with no bar that week adds
+ * nothing; a week no city ran has no bar. scripts/slate-all-cities-test.ts holds this, on the drawn markup. */
+export type AllCities = { matches: number; made: number; low: number; trend: MoneyTrend | null };
+export function allCitiesTotal(cities: Pick<LwCity, "key" | "matches" | "made" | "low">[], money: CityMoney[]): AllCities {
+  const by = new Map(money.map((m) => [m.key, m]));
+  const trends = cities.map((c) => by.get(c.key)?.total.trend).filter((t): t is MoneyTrend => !!t);
+  const add = (lists: (number | null)[][]) => {
+    const len = Math.max(0, ...lists.map((l) => l.length));
+    return Array.from({ length: len }, (_, i) => {
+      const vs = lists.map((l) => l[i]).filter((v): v is number => v != null);
+      return vs.length ? vs.reduce((s, v) => s + Math.round(v), 0) : null;
+    });
+  };
+  const sum = (k: "matches" | "made" | "low") => cities.reduce((s, c) => s + c[k], 0);
+  return { matches: sum("matches"), made: sum("made"), low: sum("low"),
+    trend: trends.length ? { revenue: add(trends.map((t) => t.revenue)), net: add(trends.map((t) => t.net)) } : null };
+}
+/** The All cities card. Empty with fewer than one city, or when the report carries no trend (an old cache). */
+export const allCitiesCardHtml = (cities: Pick<LwCity, "key" | "matches" | "made" | "low">[], money: CityMoney[], weeks: string[]) => {
+  const a = allCitiesTotal(cities, money);
+  if (!cities.length || !a.trend) return "";
+  return `<section class="card all" data-city="all"><div class="top"><div class="ah"><h2>All cities</h2>
+<div class="stats"><span class="pill">${a.matches} matches</span><span class="pill ok">${a.made} made</span><span class="pill bad">${a.low} cancelled</span></div></div></div>
+${trendStripOf(a.trend, weeks)}</section>
+`;
+};
+
 /** One table cell: 4 small bars and the change against last week. */
 const trendCell = (xs: (number | null)[] | undefined, change: string, zeroLine: boolean) => {
   if (!xs) return `<td class="tr4"></td>`;
@@ -155,6 +188,8 @@ ${s}.mb i{position:absolute;width:8px;background:#d9e7e0;border-radius:1.5px} ${
 ${s}.mb i.neg{background:#f6c4bb} ${s}.mb i.last.neg{background:#d93a25}
 ${s}.mb u{position:absolute;left:-2px;right:-2px;height:1px;background:#9aa6a1}
 ${s}.money td.tr4 .tch{font-size:10px}
+${s}.card.all{border-top-color:#003326} ${s}.ah{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px} ${s}.ah h2{margin:0}
+${s}.card.all .trs{padding-bottom:0}
 @media (max-width:560px){${s}.trs{flex-direction:column;gap:12px}}
 @media print{${s}.trs{padding:5px 0;gap:24px} ${s}.trb{display:flex;align-items:flex-end;gap:16px} ${s}.th{flex:0 0 auto} ${s}.tcs{flex:1}
 ${s}.tp{height:24px} ${s}.tbig{font-size:18px} ${s}.tnow{display:block;margin:0;min-height:0} ${s}.tnow .tch{display:block;font-size:11px}
@@ -277,20 +312,21 @@ ${s}.tw{overflow:visible}${s}.money table{width:100%;font-size:11px}${s}.foot{di
 /** The standalone page: exactly the script's file when `notes` is absent. With `notes` (the Clubhouse's
  *  PDF) the Notes rows and the notes page's print block are added, and each city starts a new page. */
 export function lwPageHtml(r: Pick<LwReport, "range" | "cities" | "money">, opts?: { notes?: Record<string, string>; onePerPage?: boolean; title?: string; docTitle?: string;
-  /** The report's 4 weeks (LwReport.weeks): draws the 4-week strip and columns (the Clubhouse's PDF). */ trendWeeks?: string[] }) {
+  /** The report's 4 weeks (LwReport.weeks): draws the 4-week strip and columns (the Clubhouse's PDF). */ trendWeeks?: string[];
+  /** The All cities card first (needs trendWeeks). It shares the first page with the first city when both fit. */ allCities?: boolean }) {
   /* THE NAME (Ryan, 2026-12-14): the Clubhouse page and its PDF are "Slate Review" and pass it; the
    * script's file keeps "Last Week by City", so it stays byte for byte what it was. */
   const title = opts?.title ?? "Last Week by City";
   const moneyByKey = new Map(r.money.map((m) => [m.key, m]));
   const extra = opts?.notes || opts?.onePerPage || opts?.trendWeeks
-    ? `<style>${lwNotesCss()}${opts?.trendWeeks ? `\n${lwTrendCss()}` : ""}${opts?.onePerPage ? `\n@media print{.card{break-after:page;page-break-after:always}.card:last-child{break-after:auto;page-break-after:auto}}` : ""}</style>\n`
+    ? `<style>${lwNotesCss()}${opts?.trendWeeks ? `\n${lwTrendCss()}` : ""}${opts?.onePerPage ? `\n@media print{.card{break-after:page;page-break-after:always}.card:last-child,.card.all{break-after:auto;page-break-after:auto}}` : ""}</style>\n`
     : "";
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(opts?.docTitle ?? title)}</title>
 <style>
 ${lwCss()}
 </style>${extra ? "\n" + extra.trimEnd() : ""}</head><body><div class="wrap">
 <header><h1>${esc(title)}</h1><p>${r.range} · Cancels are low players only. Weather and facility cancels are left out.</p></header>
-${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key], !!opts?.notes, opts?.notes ? "line" : undefined, opts?.trendWeeks)).join("")}
+${opts?.allCities && opts.trendWeeks ? allCitiesCardHtml(r.cities, r.money, opts.trendWeeks) : ""}${r.cities.map((c) => cardHtml(c, moneyByKey.get(c.key), opts?.notes?.[c.key], !!opts?.notes, opts?.notes ? "line" : undefined, opts?.trendWeeks)).join("")}
 </div></body></html>
 `;
 }

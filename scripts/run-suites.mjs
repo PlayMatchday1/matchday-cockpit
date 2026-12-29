@@ -62,6 +62,9 @@ const NODE_SUITES = [
   // lists and ordering helpers at runtime, plus a scan of src/ for a city literal out of order (Ryan,
   // 2026-12-04). Display only, but the one way a new page can come out of order again.
   "scripts/city-order-test.ts",
+  // SLATE REVIEW, ALL CITIES. The card's Revenue and Net must equal the city cards added up, every week,
+  // to the dollar as drawn (Ryan, 2026-12-29). Read back from the strips' own markup, with controls.
+  "scripts/slate-all-cities-test.ts",
   // PAGED READS. Every read of more than one page in src/ must sort on a unique key of its table, or a
   // page break inside a tie reads one row twice and another never (Field Costs lost a Keswick Park
   // match that way, Ryan, 2026-12-07). A source scan with fixture controls: the flaw is in the query
