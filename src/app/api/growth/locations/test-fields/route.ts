@@ -1,7 +1,9 @@
 // /api/growth/locations/test-fields: the saved TEST pins on Growth > Locations > Map (migration 0232,
 // growth_test_fields). Supabase only. NEVER A REAL FIELD: nothing else in the Clubhouse reads this table.
 //
-//   GET     the live pins (not removed), oldest first. Anyone with Growth.
+//   GET     every live pin (not removed), oldest first. Anyone with Growth. Read in pages: it stopped
+//           at 200 rows without saying so until 2026-12-29, and one request stops at 1,000 whatever
+//           it asks for.
 //   POST    { name, lat, lng, query? } adds one. Admin only.
 //   DELETE  ?id=<uuid> removes one (soft: removed_at / removed_by_email). Admin only.
 //
@@ -11,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
+import { selectAll } from "@/lib/supabasePagination";
 import { STATE_LABEL } from "@/lib/changeLogModel";
 
 export const runtime = "nodejs";
@@ -28,14 +31,19 @@ export type TestFieldRow = {
 export async function GET(req: Request) {
   const auth = await authenticateCapability(req, "growth");
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
-  const { data, error } = await auth.supabase.from(TABLE)
-    .select("id,name,lat,lng,query,created_by_email,created_by_name,created_at")
-    .is("removed_at", null).order("created_at").limit(200);
-  if (error) {
-    if (missingTable(error.message)) return Response.json({ ready: false, error: MISSING, pins: [], canEdit: false });
-    return Response.json({ error: error.message }, { status: 502 });
+  let pins: TestFieldRow[];
+  try {
+    // id breaks a created_at tie, so a page boundary can neither repeat nor skip a row.
+    // The table is named literally so paged-read-order-test can check the sort against it.
+    pins = await selectAll<TestFieldRow>(() => auth.supabase.from("growth_test_fields")
+      .select("id,name,lat,lng,query,created_by_email,created_by_name,created_at")
+      .is("removed_at", null).order("created_at").order("id"));
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (missingTable(msg)) return Response.json({ ready: false, error: MISSING, pins: [], canEdit: false });
+    return Response.json({ error: msg }, { status: 502 });
   }
-  return Response.json({ ready: true, pins: (data ?? []) as TestFieldRow[], canEdit: auth.isAdmin }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ ready: true, pins, canEdit: auth.isAdmin }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(req: Request) {

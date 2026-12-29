@@ -94,7 +94,9 @@ export type PinImpact = {
   cityId: number | null;
   byReach: Record<Reach, PinReach>;
   nearestFields: { id: number; title: string; cityId: number; mi: number }[];
-  /** Admin only: the route drops this for anyone else. */
+  /** Only on the ONE pin the request asked for (`membersFor`), and admin only: the route drops it for
+   *  anyone else. Every pin used to carry its list, about 660 players a pin on the 2026-12-29 pins
+   *  (830 KB for 25), which passes Vercel's 4.5 MB response limit at roughly 135 pins. */
   members?: PinMember[];
 };
 export type CityImpact = { cityId: number; players: number; leftOut: number; before: Record<Reach, number>; after: Record<Reach, number> };
@@ -105,6 +107,8 @@ export function testFieldImpact(input: {
   cities: AreaCity[]; venues: VenuePoint[]; pins: PinPoint[];
   /** Each nearby player's last valid play (ms). Absent = never played. */
   lastPlayMs: Map<number, number>; nowMs: number;
+  /** The key of the one pin whose player list is wanted (the selected pin). */
+  membersFor?: string | null;
 }): TestFieldImpact {
   const { bubbles, cities, venues, pins } = input;
   const recentFrom = input.nowMs - ACTIVE_RECENT_DAYS * 86_400_000;
@@ -119,13 +123,15 @@ export function testFieldImpact(input: {
       if (d <= c.radiusMiles && (!home || d < home.mi)) home = { id: c.id, mi: d };
     }
     const byReach = Object.fromEntries(REACHES.map((r) => [r, zero()])) as Record<Reach, PinReach>;
-    const members: PinMember[] = [];
+    const members: PinMember[] | undefined = pin.key === input.membersFor ? [] : undefined;
     for (const b of bubbles) {
       const d = milesBetween(b.lat, b.lng, pin.lat, pin.lng);
       if (d > MAX_REACH) continue;
-      const reach = REACHES.find((r) => d <= r)!;
-      const fieldReach = b.existingMi == null ? null : REACHES.find((r) => b.existingMi! <= r) ?? null;
-      for (const id of b.members) members.push({ id, mi: r1(d), reach, fieldReach });
+      if (members) {
+        const reach = REACHES.find((r) => d <= r)!;
+        const fieldReach = b.existingMi == null ? null : REACHES.find((r) => b.existingMi! <= r) ?? null;
+        for (const id of b.members) members.push({ id, mi: r1(d), reach, fieldReach });
+      }
       const recent = b.members.filter(isRecent).length;
       for (const r of REACHES) {
         if (d > r) continue;
@@ -139,7 +145,7 @@ export function testFieldImpact(input: {
     const nearestFields = venues
       .map((v) => ({ id: v.id, title: v.title, cityId: v.cityId, mi: milesBetween(pin.lat, pin.lng, v.lat, v.lng) }))
       .sort((a, b) => a.mi - b.mi).slice(0, 3).map((v) => ({ ...v, mi: r1(v.mi) }));
-    return { key: pin.key, cityId: home?.id ?? null, byReach, nearestFields, members };
+    return { key: pin.key, cityId: home?.id ?? null, byReach, nearestFields, ...(members ? { members } : {}) };
   });
 
   // Every city a pin sits in, and any other whose coverage a pin changes.

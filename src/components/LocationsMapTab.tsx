@@ -24,6 +24,7 @@ import LocationsCompetitorCard, { PlaceVenueCard, SharedVenueCard, type Placing 
 import { COMP_CSS, SOURCE_FILL, SOURCE_NAME, compHtml, sharedHtml, type CompetitorPayload, type CompetitorVenue, type SharedVenue } from "@/lib/competitorVenues";
 import { fmtDistance, type DistanceUnit } from "@/lib/locationScopes";
 import LocationsTestFields, { TEST_FIELDS_CSS, pinsInView, useTestFields } from "@/components/LocationsTestFields";
+import type { PinMember, TestFieldImpact } from "@/lib/testFieldImpact";
 import type { LocationsSync } from "@/lib/locationsReport";
 import { ACTIVITIES, ACTIVITY_FILL, ACTIVITY_LABEL, ACTIVITY_SHORT, type Activity, type BubblePlays, type PlayField } from "@/lib/wherePlayed";
 
@@ -245,7 +246,33 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
   /* A SELECTED TEST PIN'S PLAYERS can live anywhere (another city, outside coverage), so they come by id:
    * everyone within the largest reach of the pin, once per pin; the reach then filters them here. */
   const pinKey = tf.enabled ? tf.selected : null;
-  const pinAll = pinKey ? tf.impact?.pins.find((p) => p.key === pinKey)?.members ?? null : null;
+  /* ITS MEMBERS ARE ASKED FOR ON THEIR OWN (2026-12-29): the impact answer for every pin no longer
+   * carries each pin's list (see the route), so the selected pin is sent alone with membersFor. A pin's
+   * list depends only on the pin and the real fields, never on the other pins. */
+  const pinAt = pinKey ? tf.pins.find((p) => p.key === pinKey) ?? null : null;
+  const pinLat = pinAt?.lat ?? null, pinLng = pinAt?.lng ?? null;
+  const [pinMem, setPinMem] = useState<{ key: string; members: PinMember[] } | null>(null);
+  useEffect(() => {
+    if (!isAdmin || !pinKey || pinLat == null || pinLng == null) return;
+    let live = true;
+    (async () => {
+      try {
+        const { data: sess } = await supabase.auth.getSession();
+        const token = sess.session?.access_token;
+        const res = await fetch("/api/growth/locations/test-fields/impact", { method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ pins: [{ key: pinKey, lat: pinLat, lng: pinLng }], membersFor: pinKey }) });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
+        const members = (body as TestFieldImpact).pins.find((p) => p.key === pinKey)?.members ?? [];
+        if (live) { setPinMem({ key: pinKey, members }); setPeopleErr(null); }
+      } catch (e) {
+        if (live) setPeopleErr(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => { live = false; };
+  }, [isAdmin, pinKey, pinLat, pinLng, reloadKey]);
+  const pinAll = pinKey && pinMem?.key === pinKey ? pinMem.members : null;
   const pinSig = pinKey && pinAll ? `${pinKey}|${pinAll.length}|${pinAll.reduce((s, m) => s + m.id, 0)}` : null;
   const [pinPeople, setPinPeople] = useState<{ sig: string; rows: AreaPlayer[] } | null>(null);
   useEffect(() => {
@@ -366,7 +393,7 @@ export default function LocationsMapTab({ cityId, reloadKey, onCity, isAdmin, on
    * per-player reach (testFieldImpact PinMember), so the count is the pin's "Players within" number and
    * "No field nearby today" is its "New coverage". It wins over a field or bubble selection. */
   const selPin = tf.enabled && tf.selected ? tf.pins.find((p) => p.key === tf.selected) ?? null : null;
-  const pinMembers = selPin ? tf.impact?.pins.find((p) => p.key === selPin.key)?.members ?? null : null;
+  const pinMembers = selPin ? pinAll : null;
   const area: { title: string; rows: AreaPlayer[]; within?: string; distance?: Map<number, number>; newCover?: Set<number>; fieldId?: number; waiting?: boolean; onClear?: () => void } = (() => {
     const all = people ?? [];
     if (selPin) {

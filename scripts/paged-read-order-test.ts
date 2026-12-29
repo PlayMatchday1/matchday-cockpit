@@ -101,6 +101,7 @@ export const UNIQUE_KEYS: Record<string, string[][]> = {
   growth_cohort_matrix: [["first_match_month", "age", "city"]],  // UQ 0096 (city NULL = the all-cities row)
   growth_play_dims: [["match_month", "city_identifier", "field_title", "field_id"]], // UQ 0154 = its GROUP BY
   growth_downloads_month: [["month"]],                           // VIEW 0096: GROUP BY 1
+  growth_test_fields: [["id"]],                                  // PK 0232
   mdapi_clubs: [["id"]],                                         // PK 0279
   // Competitors
   competitor_captures: [["id"]],                                 // PK 0179

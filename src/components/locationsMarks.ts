@@ -46,6 +46,9 @@ export const pinHtml = (on: boolean) => `<div class="loc-fpin${on ? " loc-fpin-o
  *  "Test" label, so it never reads as a real field. `draft` = not saved yet (fainter). */
 export const testPinHtml = (draft = false, selected = false) =>
   `<div class="loc-tpin${draft ? " loc-tpin-draft" : ""}${selected ? " loc-tpin-sel" : ""}"><span class="loc-tpin-tag">Test</span><span class="loc-fpin-head">${PITCH_SVG(16)}</span></div>`;
+/** MANY TEST FIELDS (2026-12-29): past LocationsLeaflet's TEST_PINS_FULL the unselected ones are this
+ *  dot, the list row's own mark, so a few hundred do not bury the fields and the players. */
+export const testDotHtml = (draft = false) => `<div class="loc-tdot${draft ? " loc-tdot-draft" : ""}"></div>`;
 export type Dir = "right" | "left" | "top" | "bottom";
 /** `split`: in Activity mode, the city's players by bucket as a small proportional bar under the count
  *  (colours in bucket order). Values are integers built from constants — nothing user-supplied. */
@@ -106,6 +109,8 @@ export const MARKS_CSS = `
 .loc-tpin::before{content:"";position:absolute;left:2px;top:1px;width:22px;height:22px;background:#fff;border:2.5px dashed #6b3fd4;
   border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .loc-tpin-draft{opacity:.75}
+.loc-tdot{width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:#7b4fd6;border:2px solid #fff;box-shadow:0 0 0 1px #6b3fd4;cursor:pointer}
+.loc-tdot-draft{background:#fff;border:2px dashed #6b3fd4;box-shadow:none}
 .loc-tpin-sel::before{box-shadow:0 0 0 4px rgba(107,63,212,.35)}
 .loc-tpin-tag{position:absolute;left:50%;top:-15px;transform:translateX(-50%);background:#6b3fd4;color:#fff;border-radius:4px;padding:1px 5px;
   font:800 9.5px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;letter-spacing:.03em;text-transform:uppercase;white-space:nowrap}

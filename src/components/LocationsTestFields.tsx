@@ -156,6 +156,9 @@ export default function LocationsTestFields({ tf, city, reach, cityName, onFocus
   const [searching, setSearching] = useState(false);
   const [searchErr, setSearchErr] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  /* A LONG LIST GETS A NAME FILTER (2026-12-29, for a few hundred test fields in a city). It narrows
+   * the rows only: the coverage figures and the map still count and show every pin. */
+  const [filter, setFilter] = useState("");
   /* ONE ROW OPEN AT A TIME (Ryan, 2026-10-29). Selecting a pin, on the map or by its row, opens its
    * details; a new draft is selected when it is added, so it opens with its name box and Save. */
   const [open, setOpen] = useState<string | null>(null);
@@ -183,8 +186,12 @@ export default function LocationsTestFields({ tf, city, reach, cityName, onFocus
   const byKey = new Map((tf.impact?.pins ?? []).map((p) => [p.key, p]));
   const days = tf.impact?.activeRecentDays ?? 90;
   const cityOf = (key: string) => byKey.get(key)?.cityId;
-  const inView = pinsInView(tf, city?.id ?? null);
-  const elsewhere = city && tf.impact ? tf.pins.length - inView.length : 0;
+  const allInView = pinsInView(tf, city?.id ?? null);
+  const elsewhere = city && tf.impact ? tf.pins.length - allInView.length : 0;
+  const showFilter = allInView.length > FILTER_FROM;
+  const needle = showFilter ? filter.trim().toLowerCase() : "";
+  // The selected pin and unsaved drafts stay listed whatever is typed, so neither can be lost behind the filter.
+  const inView = needle ? allInView.filter((p) => p.draft || p.key === tf.selected || p.name.toLowerCase().includes(needle)) : allInView;
   /* ALL CITIES GROUPS BY CITY (2026-11-08): each city collapsed with its "N test" count, outside every
    * market last; the group holding the selected pin opens. */
   const groups: { label: string; pins: TestPin[] }[] = city ? [] : (() => {
@@ -199,6 +206,7 @@ export default function LocationsTestFields({ tf, city, reach, cityName, onFocus
   })();
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set());
   const selGroup = !city && tf.selected ? groups.find((g) => g.pins.some((p) => p.key === tf.selected))?.label ?? null : null;
+  const groupOpen = (label: string) => needle !== "" || openGroups.has(label);
   useEffect(() => { if (selGroup) setOpenGroups((s) => (s.has(selGroup) ? s : new Set([...s, selGroup]))); }, [selGroup]);
   const saveBlock = tf.ready === false ? "Saving needs migration 0232 first." : !tf.canEdit ? "Only admins can save test fields." : null;
 
@@ -303,19 +311,28 @@ export default function LocationsTestFields({ tf, city, reach, cityName, onFocus
         {tf.ready === false && <div className="lm-note">Saving is not set up yet.</div>}
       </form>
 
+      {showFilter && (
+        <div className="lm-tf-filter">
+          <input className="lm-tf-input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`Filter ${int(allInView.length)} test fields by name`}
+            aria-label="Filter test fields by name" data-testid="tf-filter" />
+          {needle && <span className="lm-tf-meta" data-testid="tf-filter-count">{int(inView.length)} of {int(allInView.length)}</span>}
+        </div>
+      )}
+
       {city ? (
         <>
           {!tf.impact && tf.pins.some((p) => !p.draft) && !tf.impactErr && <div className="lm-tfr-foot">Finding which test fields are in {city.name}...</div>}
-          {tf.impact && inView.length === 0 && <div className="lm-tfr-foot" data-testid="tf-none-here">No test fields in {city.name} yet.</div>}
+          {tf.impact && allInView.length === 0 && <div className="lm-tfr-foot" data-testid="tf-none-here">No test fields in {city.name} yet.</div>}
+          {needle && allInView.length > 0 && inView.length === 0 && <div className="lm-tfr-foot">No test field here has that in its name.</div>}
           {inView.length > 0 && <ul className="lm-tfr-list">{inView.map(row)}</ul>}
           {elsewhere > 0 && <div className="lm-tfr-foot" data-testid="tf-elsewhere">{elsewhere} more test {elsewhere === 1 ? "field" : "fields"} in other cities</div>}
         </>
       ) : groups.length === 0 ? (
-        tf.pins.length === 0 && <div className="lm-tfr-foot">No test fields yet.</div>
+        tf.pins.length === 0 ? <div className="lm-tfr-foot">No test fields yet.</div> : needle ? <div className="lm-tfr-foot">No test field has that in its name.</div> : null
       ) : (
         <ul className="lm-tfr-list">
           {groups.map((g) => {
-            const isOpen = openGroups.has(g.label);
+            const isOpen = groupOpen(g.label);
             return (
               <li key={g.label} className="lm-tfg" data-testid="tf-city">
                 <button type="button" className={"lm-tfg-head" + (isOpen ? " lm-tfg-open" : "")} aria-expanded={isOpen}
@@ -334,7 +351,13 @@ export default function LocationsTestFields({ tf, city, reach, cityName, onFocus
   );
 }
 
+/** The name filter shows once a view lists more than this many test fields. */
+const FILTER_FROM = 12;
+
 export const TEST_FIELDS_CSS = `
+.lm-tf-filter{display:flex;align-items:center;gap:8px;padding:0 14px 10px}
+.lm-tf-filter .lm-tf-input{font-size:12px;padding:6px 8px}
+.lm-tf-filter .lm-tf-meta{flex:none;margin:0;font-variant-numeric:tabular-nums}
 .lm-tf{display:flex;flex-direction:column}
 .lm-tf-add{padding:0 14px 10px}
 .lm-tf-box{display:flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:8px;padding:0 4px 0 10px;background:#fff}

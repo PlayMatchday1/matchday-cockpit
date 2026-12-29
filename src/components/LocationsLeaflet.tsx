@@ -17,7 +17,7 @@ import L from "leaflet";
 import { useEffect, useMemo, useState } from "react";
 import { Circle, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import type { MapCity, MapField, MapZip, NationalZip, Reach } from "@/lib/locationsMap";
-import { bubbleD, bubbleHtml, cityTagHtml, pinHtml, testPinHtml, type Dir } from "@/components/locationsMarks";
+import { bubbleD, bubbleHtml, cityTagHtml, pinHtml, testDotHtml, testPinHtml, type Dir } from "@/components/locationsMarks";
 import { ACTIVITIES, ACTIVITY_FILL, ACTIVITY_INK, type Activity } from "@/lib/wherePlayed";
 import { compHtml, compSide, sharedHtml, SHARED_SIDE, SOURCE_NAME, type CompetitorVenue, type SharedVenue } from "@/lib/competitorVenues";
 
@@ -269,9 +269,26 @@ function SharedSquares({ items, selectedId, onSelect }: { items: SharedVenue[]; 
  * and a dashed purple ring at the current reach in a city view. Never drawn as, or counted as, a field. */
 export type TestPinMark = { key: string; lat: number; lng: number; name: string; draft: boolean };
 const TEST_INK = "#6b3fd4";
-const testPinIcon = (draft: boolean, selected: boolean) => L.divIcon({
-  className: "loc-pin-wrap", html: testPinHtml(draft, selected), iconSize: [26, 34], iconAnchor: [13, 33], tooltipAnchor: [0, -44],
-});
+/* A FEW HUNDRED TEST FIELDS (2026-12-29). Looked at with 300 made-up pins in Dallas / Fort Worth:
+ * 300 reach rings are one solid purple patch over the city, and 300 full pins hide the fields and the
+ * players. So with more than TEST_RINGS showing, only the selected pin has its ring; with more than
+ * TEST_PINS_FULL, the unselected ones are small dots and the selected one is the full pin. The numbers
+ * do not change: every pin still counts, whatever is drawn. */
+const TEST_RINGS = 12;
+const TEST_PINS_FULL = 40;
+/* One icon per look, made once: a new divIcon per pin per render was 2,400 objects a render. */
+const testIcons = new Map<string, L.DivIcon>();
+const testPinIcon = (draft: boolean, selected: boolean, dot: boolean) => {
+  const k = `${draft ? 1 : 0}${selected ? 1 : 0}${dot ? 1 : 0}`;
+  let icon = testIcons.get(k);
+  if (!icon) {
+    icon = dot
+      ? L.divIcon({ className: "loc-pin-wrap", html: testDotHtml(draft), iconSize: [12, 12], iconAnchor: [6, 6], tooltipAnchor: [0, -8] })
+      : L.divIcon({ className: "loc-pin-wrap", html: testPinHtml(draft, selected), iconSize: [26, 34], iconAnchor: [13, 33], tooltipAnchor: [0, -44] });
+    testIcons.set(k, icon);
+  }
+  return icon;
+};
 /** While "Click the map" is on, one click drops a pin there; the crosshair says the mode is on. */
 function ClickDrop({ on, onDrop }: { on: boolean; onDrop: (lat: number, lng: number) => void }) {
   const map = useMapEvents({ click: (e) => { if (on) onDrop(e.latlng.lat, e.latlng.lng); } });
@@ -451,17 +468,21 @@ export default function LocationsLeaflet(props: {
         );
       })}
 
-      {city && (props.testPins ?? []).map((t) => (
+      {city && (props.testPins ?? []).filter((t) => (props.testPins ?? []).length <= TEST_RINGS || t.key === props.selectedTestPin).map((t) => (
         <Circle key={`tring-${t.key}-${reach}`} center={[t.lat, t.lng]} radius={reach * MI_TO_M} interactive={false}
           pathOptions={{ color: TEST_INK, weight: t.key === props.selectedTestPin ? 2.5 : 1.5, opacity: 0.8, dashArray: "6 6", fillColor: TEST_INK, fillOpacity: 0.04 }} />
       ))}
-      {(props.testPins ?? []).map((t) => (
-        <Marker key={`tpin-${t.key}-${t.draft ? "d" : "s"}-${t.key === props.selectedTestPin ? "on" : "off"}`} position={[t.lat, t.lng]}
-          icon={testPinIcon(t.draft, t.key === props.selectedTestPin)} zIndexOffset={900}
+      {(props.testPins ?? []).map((t) => {
+        const on = t.key === props.selectedTestPin;
+        const dot = !on && (props.testPins ?? []).length > TEST_PINS_FULL;
+        return (
+        <Marker key={`tpin-${t.key}-${t.draft ? "d" : "s"}-${on ? "on" : "off"}-${dot ? "dot" : "pin"}`} position={[t.lat, t.lng]}
+          icon={testPinIcon(t.draft, on, dot)} zIndexOffset={on ? 1000 : 900}
           eventHandlers={{ click: () => props.onSelectTestPin?.(t.key) }}>
           <Tooltip direction="top" className="loc-tip">Test field: {t.name}{t.draft ? " (not saved)" : ""}</Tooltip>
         </Marker>
-      ))}
+        );
+      })}
     </MapContainer>
   );
 }

@@ -10805,3 +10805,30 @@ Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
   `/api/growth/locations/open-next`. The routes are still there; Poland uses its own scoped ones.
 - **The city menu leaves out Philadelphia** (`NOT_IN_MENU`, `LocationsMapTab.tsx`): its tag and its row still open it.
   A city whose only field has no usable location stays in the menu.
+
+## Locations: the test field limit, and what it was guarding (2026-12-29)
+
+- **The limit was 25 pins, counted across every city, in one place:** `MAX_PINS` in
+  `/api/growth/locations/test-fields/impact`. The page sends every saved pin in one request, so the 26th saved pin
+  turned every test field number off for everyone, and emptied a city's Test fields list (the list needs the answer
+  to know each pin's city). Evidence, production, 2026-12-29: `GET /api/growth/locations/test-fields` returned 26
+  pins (all saved that day, 14:11Z to 16:07Z); `POST .../impact` with those 26 answered 400 "At most 25 test pins
+  at a time." in 190 ms. No reason for 25 is written down (commit 61cec71, 2026-10-27); what follows is what the
+  number was in fact holding back.
+- **A second, silent limit:** the saved-pin read ended in `.limit(200)`, so pin 201 would not have come back, with
+  no message. **The database has no limit** (`growth_test_fields`, migration 0232: no row cap, no trigger).
+- **Real cost 1, the answer's size.** Every pin carried its player list for admins. The first 25 saved pins:
+  830 KB, 16,572 player entries (about 660 a pin, most 1,026), same production probe. That is Vercel's 4.5 MB
+  response limit at roughly 135 pins. Now only the pin named in `membersFor` carries a list, and the page asks for
+  the selected pin on its own (`LocationsMapTab.tsx`).
+- **Real cost 2, the time.** The same 25 pins took 6.1 s and 5.5 s (two runs), almost all of it the live roster
+  read for everyone within 15 mi of a pin (`fetchPlayHistory`). "Played in the last 90 days" now reads the hourly
+  precompute the map uses (`locations_play_stats`, latest start per field), live only if that table is empty.
+- **The calculation itself is small.** Made-up data, no database (11,000 players in 1,200 bubbles, 40 venues):
+  2,400 pins 126 ms and a 1.19 MB answer; 3,000 pins 213 ms and 1.49 MB. `MAX_PINS` is 3,000 on that basis.
+- **The map at that size, before any change** (production page, 300 and 2,400 made-up pins answered inside the
+  browser tab, nothing saved): frames stayed at 17 ms median (p95 33 ms at 300; five frames over 200 ms at 2,400),
+  so speed was not the problem. What was: 300 reach rings drew as one solid purple patch over Dallas / Fort Worth
+  and hid the fields and players. So above 12 pins only the selected pin has a ring, and above 40 the unselected
+  ones are dots (`TEST_RINGS`, `TEST_PINS_FULL`, `LocationsLeaflet.tsx`).
+- **There is no bulk upload.** A test field is still added one at a time (find an address or drop a pin, Save).
