@@ -10,7 +10,7 @@ import "server-only"; // no-op under --conditions=react-server
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { VEO_FIELD_CODES, normalizeVeoCode, type VeoFieldCode } from "../src/lib/veo";
 import {
-  CAMERA_EARLY_MIN, CAMERA_LATE_MIN, CAMERA_REASON_LABEL, decideByCamera, fitsInWindow, ingestPath, nextLookupHealth, parseVeoRecord,
+  CAMERA_EARLY_MIN, CAMERA_LATE_MIN, CAMERA_REASON_LABEL, allowedCities, cityFromClub, titleMayPostIn, decideByCamera, fitsInWindow, ingestPath, nextLookupHealth, parseVeoRecord,
   suggestCity, titleFieldIds, titleTimeMinutes, venueKeys, type VeoCamera, type VeoRecord, type WindowMatch,
 } from "../src/lib/veoCamera";
 import { FILM_STATUS_LABEL, cameraLabel, clockIn, filmStatus, normalizeSerial } from "../src/lib/veoAutomationText";
@@ -41,8 +41,8 @@ const match = (o: Partial<WindowMatch> & { startMs: number; city: string; fieldI
 });
 const rec = (startMs: number, minutes = 62, cameraId: string | null = "cam-sa"): VeoRecord => ({ cameraId, startMs, endMs: startMs + minutes * 60000, durationS: minutes * 60, startEstimated: false, title: null });
 const cam = (cities: string[], usualFieldIds: number[] = [], autoPost = true): VeoCamera => ({ cameraId: "cam-sa", serial: null, cities, usualFieldIds, autoPost });
-const decide = (subject: string, record: VeoRecord | null, camera: VeoCamera | null, matches: WindowMatch[], recentVenues: string[] = []) =>
-  decideByCamera({ subject: `${subject} is ready to watch!`, record, camera, matches, codes, recentVenues });
+const decide = (subject: string, record: VeoRecord | null, camera: VeoCamera | null, matches: WindowMatch[], recentVenues: string[] = [], clubCities: string[] | null = null) =>
+  decideByCamera({ subject: `${subject} is ready to watch!`, record, camera, matches, codes, recentVenues, clubCities });
 
 const D = "2026-12-29";
 const sc8 = match({ apiId: 21875, startMs: cst(D, "20:00"), city: "SATX", fieldId: 102, fieldTitle: "Soccer Central Complex", venue: "vSC", wall: `${D}T20:00` });
@@ -149,17 +149,72 @@ console.log("\n— different venues: title, then camera mark, then the usual ven
   is("one venue fits and it is not the usual one: post there, the camera moved for the night", [onlyOther.action, onlyOther.apiIds], ["post", [30001]]);
 }
 
-console.log("\n— moved cameras —");
+console.log("\n— a code is read inside the camera's city: SC is Scissortail in Oklahoma City —");
 {
-  // The real one: camera 3d6b is set to San Antonio; "SCI Dec 29, 2026" names Scissortail in Oklahoma City.
-  const d = decide("SCI Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9]);
-  is("a title naming a field in another city goes to review as a moved camera", [d.action, d.reason, d.movedTo], ["review", "camera_moved", "OKC"]);
+  // The real camera: 3d6b, VC3-124291, Oklahoma City. Its manager writes SC for Scissortail.
+  const sci7 = match({ apiId: 22042, startMs: cst("2026-12-28", "19:00"), city: "OKC", fieldId: 1090, fieldTitle: "Scissortail Park", venue: "vSCI", wall: "2026-12-28T19:00" });
+  const sc7 = match({ apiId: 22120, startMs: cst("2026-12-28", "19:00"), city: "SATX", fieldId: 102, fieldTitle: "Soccer Central Complex", venue: "vSC", wall: "2026-12-28T19:00" });
+  const okc = decide("SC Dec 28, 2026", rec(cst("2026-12-28", "19:19")), cam(["OKC"]), [sci7, sc7], [], ["OKC"]);
+  is("SC on an Oklahoma City camera posts to Scissortail", [okc.action, okc.apiIds], ["post", [22042]]);
+  const satx = decide("SC Dec 28, 2026", rec(cst("2026-12-28", "19:19")), cam(["SATX"]), [sci7, sc7], [], ["SATX"]);
+  is("the same title on a San Antonio camera posts to Soccer Central", [satx.action, satx.apiIds], ["post", [22120]]);
+  is("in Oklahoma City, SC names Scissortail", [...titleFieldIds("SC Dec 28, 2026 is ready to watch!", [sci7], codes)], [1090]);
+  is("in San Antonio, SC names Soccer Central", [...titleFieldIds("SC Dec 28, 2026 is ready to watch!", [sc7], codes)], [102]);
+  // …and it breaks a tie there: two Oklahoma City venues at 7:00, the title says SC.
+  const other = match({ apiId: 50, startMs: cst("2026-12-28", "19:00"), city: "OKC", fieldId: 3000, fieldTitle: "Wheeler Park", venue: "vWheeler", wall: "2026-12-28T19:00" });
+  const tie = decide("SC Dec 28, 2026", rec(cst("2026-12-28", "19:19")), cam(["OKC"]), [sci7, other]);
+  is("…and SC breaks a tie between two Oklahoma City venues", [tie.action, tie.apiIds, tie.why], ["post", [22042], ["title venue"]]);
+  const none = decide("SC Dec 28, 2026", rec(cst("2026-12-28", "19:19")), cam(["OKC"]), [other]);
+  is("an abbreviation that fits no field here is not a reason for review", [none.action, none.apiIds], ["post", [50]]);
+}
+
+console.log("\n— moved cameras: only a field's own word says so —");
+{
+  const d = decide("Scissortail Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9]);
+  is("a title with another city's field name goes to review as a moved camera", [d.action, d.reason, d.movedTo], ["review", "camera_moved", "OKC"]);
   is("…with the match on the named field listed first", d.candidates[0], 22064);
   is("…and it is never posted to the camera's own city", d.apiIds, []);
+  const abbrev = decide("SCI Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9]);
+  is("another city's CODE alone is not proof the camera moved", abbrev.reason === "camera_moved", false);
   const here = decide("SC Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9]);
   is("CONTROL: a title naming a field in the camera's city posts", [here.action, here.apiIds], ["post", [21880]]);
   const wrongVenue = decide("SC Dec 29 9pm", rec(cst(D, "21:05")), cam(["SATX"]), [sporti9]);
   is("the title names a venue in this city that nothing fits: review", [wrongVenue.action, wrongVenue.reason, wrongVenue.candidates], ["review", "title_other_field", [30001]]);
+}
+
+console.log("\n— the Veo club is a check on the camera's city —");
+{
+  // What happened: 3d6b set to San Antonio, its club Oklahoma City.
+  const wrong = decide("SC Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9], [], ["OKC"]);
+  is("a camera set to a city its club is not in goes to review", [wrong.action, wrong.reason], ["review", "club_disagrees"]);
+  is("…with the match in the CLUB's city listed first", wrong.candidates, [22064, 21880]);
+  is("…and nothing is posted", wrong.apiIds, []);
+  const agree = decide("SC Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9], [], ["SATX"]);
+  is("CONTROL: club and camera agree, it posts", [agree.action, agree.apiIds], ["post", [21880]]);
+  const wide = decide("Untitled recording 2026-12-30_03-05-00", rec(cst(D, "21:05")), cam(["SATX"]), [sc9], [], ["DFW", "ATL", "SATX"]);
+  is("a club spanning several cities agrees with a camera in one of them", wide.action, "post");
+  const unknown = decide("SC Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9], [], null);
+  is("an unknown club says nothing", unknown.action, "post");
+  is("a new camera's city is suggested from a one-city club", cityFromClub(["OKC"]), "OKC");
+  is("…not from a club in three", cityFromClub(["DFW", "ATL", "STL"]), null);
+  is("…and a new camera still does not post, club or no club", decide("SC Dec 29", rec(cst(D, "21:05")), cam([]), [sci9], [], ["OKC"]).reason, "new_camera");
+  const r = parseVeoRecord({ camera: "c", start: "2026-12-30T04:12:36+01:00", end: "2026-12-30T05:14:00+01:00", duration: 3684, club: { slug: "okc-v5667f8f", title: "OKC" } })!;
+  is("the club is read off Veo's record", [r.clubSlug, r.clubTitle], ["okc-v5667f8f", "OKC"]);
+}
+
+console.log("\n— title matching may not post into another city —");
+{
+  is("no camera and no club: nothing is known, the title decides", allowedCities(null, null), null);
+  is("…so any match may be posted to", titleMayPostIn("SATX", null), true);
+  const okcCam = allowedCities({ cities: ["OKC"] }, ["OKC"]);
+  is("an Oklahoma City camera in the Oklahoma City club allows Oklahoma City", okcCam, ["OKC"]);
+  is("…and a San Antonio match is refused (3d6b, tonight)", titleMayPostIn("SATX", okcCam), false);
+  is("…while an Oklahoma City match is fine", titleMayPostIn("OKC", okcCam), true);
+  is("the club alone is enough when the camera has no city yet", titleMayPostIn("SATX", allowedCities({ cities: [] }, ["OKC"])), false);
+  is("the camera alone is enough when the club is unknown", titleMayPostIn("SATX", allowedCities({ cities: ["OKC"] }, null)), false);
+  is("a camera and club that disagree allow nothing", [allowedCities({ cities: ["SATX"] }, ["OKC"]), titleMayPostIn("SATX", []), titleMayPostIn("OKC", [])], [[], false, false]);
+  is("a three-city club with a Dallas camera allows Dallas only", allowedCities({ cities: ["DFW"] }, ["DFW", "ATL", "STL"]), ["DFW"]);
+  is("a match with no city is not posted to when a city is known", titleMayPostIn(null, ["OKC"]), false);
 }
 
 console.log("\n— a camera set to two cities (f302: Houston and Dallas) —");

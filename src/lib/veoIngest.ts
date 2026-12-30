@@ -28,8 +28,10 @@ import {
   type VeoFieldCode,
 } from "./veo";
 import {
+  allowedCities,
   decideByCamera,
   ingestPath,
+  titleMayPostIn,
   nextLookupHealth,
   parseVeoRecord,
   venueKeys,
@@ -111,6 +113,23 @@ export async function getOrCreateCamera(sb: SupabaseClient, cameraId: string, fi
   if (ins.data) return cameraFromRow(ins.data as CameraRow);
   const again = await sb.from("veo_cameras").select("camera_id, serial, cities, usual_field_ids, auto_post, last_film_at").eq("camera_id", cameraId).maybeSingle();
   return again.data ? cameraFromRow(again.data as CameraRow) : null;
+}
+
+// ───────────────────────────── the Veo club, a check on the camera's city ─────────────────────────────
+
+/** The cities a Veo club is in (veo_clubs.cities), or null when the club is unknown or the table cannot be
+ *  read. A club seen for the first time is recorded with no cities, so it shows up to be set. */
+export async function clubCitiesFor(sb: SupabaseClient, slug: string | null | undefined, title: string | null | undefined): Promise<string[] | null> {
+  if (!slug) return null;
+  const q = await sb.from("veo_clubs").select("cities").eq("slug", slug).maybeSingle();
+  if (q.error) { console.error("[veo:club] read failed", q.error.message); return null; }
+  if (!q.data) {
+    const ins = await sb.from("veo_clubs").insert({ slug, title: title ?? slug });
+    if (ins.error && ins.error.code !== "23505") console.error("[veo:club] insert failed", ins.error.message);
+    return null;
+  }
+  const cities = ((q.data.cities ?? []) as string[]).filter(Boolean);
+  return cities.length ? cities : null;
 }
 
 // ───────────────────────────── matches near a recording, with venues ─────────────────────────────
@@ -261,7 +280,8 @@ function recordFields(lookup: LookupResult, attempts: number, nowIso: string) {
   const r = lookup.record;
   return {
     veo_lookup_attempts: attempts, veo_lookup_at: nowIso,
-    ...(r ? { veo_camera_id: r.cameraId, veo_start: new Date(r.startMs).toISOString(), veo_end: new Date(r.endMs).toISOString(), veo_duration_s: r.durationS, veo_start_estimated: r.startEstimated } : {}),
+    ...(r ? { veo_camera_id: r.cameraId, veo_start: new Date(r.startMs).toISOString(), veo_end: new Date(r.endMs).toISOString(), veo_duration_s: r.durationS, veo_start_estimated: r.startEstimated,
+      veo_club_slug: r.clubSlug ?? null, veo_club_title: r.clubTitle ?? null } : {}),
   };
 }
 
@@ -276,11 +296,13 @@ export async function decideAndAct(sb: SupabaseClient, row: IngestRow, lookup: L
   let codes: Record<string, VeoFieldCode> | null = null;
   let codesAuthoritative = true;
   const loadCodes = async () => { if (!codes) { const c = await getVeoCodesMap(sb); codes = c.map; codesAuthoritative = c.authoritative; } return codes; };
+  let clubCities: string[] | null = null;
+  if (record) clubCities = await clubCitiesFor(sb, record.clubSlug, record.clubTitle);
   if (record?.cameraId) {
     try {
       camera = await getOrCreateCamera(sb, record.cameraId, record.startMs);
       const ctx = await loadCameraContext(sb, record, record.cameraId);
-      cameraDecision = decideByCamera({ subject: row.subject, record, camera, matches: ctx.matches, codes: await loadCodes(), recentVenues: ctx.recentVenues });
+      cameraDecision = decideByCamera({ subject: row.subject, record, camera, matches: ctx.matches, codes: await loadCodes(), recentVenues: ctx.recentVenues, clubCities });
     } catch (e) {
       /* The camera side could not be worked out (a database read failed). That is not Veo's fault and not
        * a reason to hold the film: fall through with no camera decision, which lands on the title. */
@@ -352,6 +374,24 @@ export async function decideAndAct(sb: SupabaseClient, row: IngestRow, lookup: L
     score_parts: decision.score ?? null,
     flagged: decision.action === "post" && decision.flagged,
   };
+
+  /* THE TITLE MAY NOT POST INTO ANOTHER CITY (Ryan, 2026-12-30). When Veo's record gives a city, through the
+   * camera or the club, a title that resolves to a match somewhere else is a review item, never a post.
+   * This holds whether camera matching is on or off: 3d6b's Oklahoma City films were being posted into San
+   * Antonio chats by title alone. With no record there is no city to check and the title decides as before. */
+  const allowed = allowedCities(camera, clubCities);
+  let otherCity = false;
+  if (decision.action === "post" && allowed != null) {
+    const m = await sb.from("mdapi_matches").select("city_identifier").eq("api_id", decision.apiId).maybeSingle();
+    // A failed read does not get the benefit of the doubt: the city could not be confirmed, so it does not post.
+    otherCity = m.error != null || !titleMayPostIn((m.data?.city_identifier as string | null) ?? null, allowed);
+  }
+  if (decision.action === "post" && otherCity) {
+    await sb.from("veo_recordings").update({ ...base, ...parsedFields, flagged: false, status: "queued", queue_reason: "title_other_city",
+      candidate_api_ids: cameraDecision?.candidates.length ? cameraDecision.candidates : [decision.apiId] }).eq("id", row.id);
+    console.log(`[veo:ingest] title match ${decision.apiId} is outside ${JSON.stringify(allowed)}; queued recording=${row.recordingId}`);
+    return { status: "queued", queue_reason: "title_other_city", path };
+  }
 
   if (decision.action === "post" && settings.autoPost) {
     try {

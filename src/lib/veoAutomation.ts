@@ -6,7 +6,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CITY_CODE_TO_DISPLAY } from "./scheduleReconcile";
 import { timezoneFor } from "./cityTimezones";
-import { CAMERA_REASON_LABEL, suggestCity, venueKeys, type CameraDecision, type CameraReason, type FieldPlace, type WindowMatch } from "./veoCamera";
+import { CAMERA_REASON_LABEL, cityFromClub, suggestCity, venueKeys, type CameraDecision, type CameraReason, type FieldPlace, type WindowMatch } from "./veoCamera";
 import { cameraLabel, cityName, clockIn, filmStatus, type FilmStatus } from "./veoAutomationText";
 
 export * from "./veoAutomationText";
@@ -42,7 +42,7 @@ export async function loadVeoAutomation(sb: SupabaseClient): Promise<VeoAutomati
     sb.from("veo_recordings").select("id, recording_id, email_subject, video_url, status, queue_reason, matched_api_id, candidate_api_ids, veo_camera_id, veo_start, veo_end, camera_decision, done_reason, received_at")
       .order("received_at", { ascending: false }).limit(12),
     sb.from("veo_recordings").select("id", { count: "exact", head: true }).eq("status", "queued"),
-    sb.from("veo_recordings").select("veo_camera_id, veo_start, veo_end, matched_api_id, status").not("veo_camera_id", "is", null).gte("veo_start", since30).limit(1000),
+    sb.from("veo_recordings").select("veo_camera_id, veo_start, veo_end, matched_api_id, status, veo_club_slug").not("veo_camera_id", "is", null).gte("veo_start", since30).limit(1000),
     sb.from("mdapi_matches").select("field_id, field_title, city_identifier").is("deleted_at", null).gte("start_date_utc", since45).limit(5000),
   ]);
   for (const q of [settingsQ, camsQ, filmsQ, queuedQ, recentQ, fieldsQ]) if (q.error) throw new Error(`veo automation read failed: ${q.error.message}`);
@@ -85,7 +85,15 @@ export async function loadVeoAutomation(sb: SupabaseClient): Promise<VeoAutomati
   // a new camera's suggested city: matches around its recent films
   const newCams = (camsQ.data ?? []).filter((c) => !(c.cities ?? []).length);
   const suggestion = new Map<string, string | null>();
+  const clubsQ = newCams.length ? await sb.from("veo_clubs").select("slug, cities") : { data: [] as { slug: string; cities: string[] | null }[] };
+  const clubCity = new Map((clubsQ.data ?? []).map((c) => [String(c.slug), cityFromClub(((c.cities ?? []) as string[]).filter(Boolean))]));
   for (const c of newCams) {
+    /* THE VEO CLUB FIRST (Ryan, 2026-12-30): a club in exactly one city is the suggestion. Where its past
+     * films fit is the fallback, because posts and titles can carry the mistake the club does not. Either
+     * way it is only a suggestion; a person confirms it before the camera posts anything. */
+    const latest = recent.filter((r) => r.veo_camera_id === c.camera_id && r.veo_club_slug).sort((a, b) => String(b.veo_start).localeCompare(String(a.veo_start)))[0];
+    const fromClub = latest ? clubCity.get(String(latest.veo_club_slug)) ?? null : null;
+    if (fromClub) { suggestion.set(c.camera_id, fromClub); continue; }
     const mine = recent.filter((r) => r.veo_camera_id === c.camera_id && r.veo_start && r.veo_end).map((r) => ({ startMs: Date.parse(String(r.veo_start)), endMs: Date.parse(String(r.veo_end)) }));
     if (mine.length < 3) { suggestion.set(c.camera_id, null); continue; }
     const lo = new Date(Math.min(...mine.map((x) => x.startMs)) - 3 * 3600_000).toISOString(), hi = new Date(Math.max(...mine.map((x) => x.endMs)) + 3 * 3600_000).toISOString();

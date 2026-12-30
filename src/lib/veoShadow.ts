@@ -16,7 +16,7 @@ import { cameraFromRow, MATCH_COLS, toWindowMatch, venueMap, type MatchRow } fro
 export const SHADOW_SPAN_DAYS = 21;
 const PAD = 3 * 3600_000;
 
-export type ShadowFilm = { id: string; subject: string; cameraId: string | null; startIso: string | null; endIso: string | null; durationS: number | null; startEstimated: boolean };
+export type ShadowFilm = { id: string; subject: string; cameraId: string | null; startIso: string | null; endIso: string | null; durationS: number | null; startEstimated: boolean; clubSlug?: string | null };
 export type ShadowMatch = { apiId: number; fieldTitle: string | null; city: string | null; startUtc: string; name: string | null };
 export type ShadowResult = { decision: CameraDecision; camera: VeoCamera | null };
 
@@ -37,6 +37,9 @@ export async function cameraDecisionsFor(sb: SupabaseClient, films: readonly Sha
       .gte("veo_start", new Date(lo - 30 * 86400_000).toISOString()).limit(2000),
     getVeoCodesMap(sb),
   ]);
+  const clubQ = await sb.from("veo_clubs").select("slug, cities");
+  if (clubQ.error) console.error("[veo:shadow] veo_clubs read failed; no club check", clubQ.error.message);
+  const clubs = new Map((clubQ.data ?? []).map((c) => [String(c.slug), ((c.cities ?? []) as string[]).filter(Boolean)]));
   for (const q of [winQ, camQ, placedQ]) if (q.error) throw new Error(`veo shadow read failed: ${q.error.message}`);
   const rows = (winQ.data ?? []) as unknown as MatchRow[];
   const placedIds = [...new Set((placedQ.data ?? []).map((p) => Number(p.matched_api_id)))];
@@ -60,7 +63,8 @@ export async function cameraDecisionsFor(sb: SupabaseClient, films: readonly Sha
       .map((p) => { const fid = placedField.get(Number(p.matched_api_id)); return fid != null ? venues.get(fid) ?? null : null; })
       .filter((v): v is string => !!v);
     const camera = cams.get(f.cameraId!) ?? null;
-    byFilm.set(f.id, { decision: decideByCamera({ subject: f.subject, record, camera, matches: near, codes: codes.map, recentVenues }), camera });
+    const clubCities = f.clubSlug ? clubs.get(f.clubSlug) ?? null : null;
+    byFilm.set(f.id, { decision: decideByCamera({ subject: f.subject, record, camera, matches: near, codes: codes.map, recentVenues, clubCities: clubCities?.length ? clubCities : null }), camera });
   }
   return { byFilm, matches: matchesOut };
 }

@@ -19,7 +19,7 @@ import { createClient } from "@supabase/supabase-js";
 import { decideByCamera } from "@/lib/veoCamera";
 import { getVeoCodesMap } from "@/lib/veoCodes";
 import { cronOnlyGet } from "@/lib/adminSession";
-import { decideAndAct, fetchVeoRecord, getOrCreateCamera, loadCameraContext, recordLookupHealth, VEO_MAX_LOOKUPS } from "@/lib/veoIngest";
+import { clubCitiesFor, decideAndAct, fetchVeoRecord, getOrCreateCamera, loadCameraContext, recordLookupHealth, VEO_MAX_LOOKUPS } from "@/lib/veoIngest";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -73,13 +73,15 @@ export async function POST(req: Request) {
         try {
           const camera = await getOrCreateCamera(sb, rec.cameraId, rec.startMs);
           const ctx = await loadCameraContext(sb, rec, rec.cameraId);
-          cameraDecision = decideByCamera({ subject: String(r.email_subject), record: rec, camera, matches: ctx.matches, codes: (await getVeoCodesMap(sb)).map, recentVenues: ctx.recentVenues });
+          cameraDecision = decideByCamera({ subject: String(r.email_subject), record: rec, camera, matches: ctx.matches, codes: (await getVeoCodesMap(sb)).map, recentVenues: ctx.recentVenues,
+            clubCities: await clubCitiesFor(sb, rec.clubSlug, rec.clubTitle) });
         } catch (e) { console.error(`[veo:lookup] camera decision failed for ${r.recording_id}`, e); }
       }
       const status = lookup.outcome === "ok" ? "ok" : lookup.outcome === "not_found" ? "not_found" : lookup.outcome === "login" ? "login" : attempts >= VEO_MAX_LOOKUPS ? "gave_up" : "pending";
       await sb.from("veo_recordings").update({
         veo_lookup_status: status, veo_lookup_attempts: attempts, veo_lookup_at: now, camera_decision: cameraDecision, updated_at: now,
-        ...(rec ? { veo_camera_id: rec.cameraId, veo_start: new Date(rec.startMs).toISOString(), veo_end: new Date(rec.endMs).toISOString(), veo_duration_s: rec.durationS, veo_start_estimated: rec.startEstimated } : {}),
+        ...(rec ? { veo_camera_id: rec.cameraId, veo_start: new Date(rec.startMs).toISOString(), veo_end: new Date(rec.endMs).toISOString(), veo_duration_s: rec.durationS, veo_start_estimated: rec.startEstimated,
+          veo_club_slug: rec.clubSlug ?? null, veo_club_title: rec.clubTitle ?? null } : {}),
       }).eq("id", r.id);
       report.stored++;
     }

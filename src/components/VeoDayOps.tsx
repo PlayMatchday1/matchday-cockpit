@@ -548,6 +548,8 @@ const QUEUE_REASON_LABEL: Record<string, string> = {
   title_time_disagrees: "the title's time disagrees with the camera",
   title_date_disagrees: "the title's date disagrees with the camera",
   two_cities_needs_title: "the camera covers two cities and the title names no field",
+  club_disagrees: "the camera's city and its Veo club disagree",
+  title_other_city: "the title points at a match in another city",
   post_failed: "the post failed",
 };
 

@@ -107,7 +107,7 @@ export async function GET(req: Request) {
      * the counts are over a window rather than the whole table rather than quietly rounding down. */
     let q = auth.supabase
       .from("veo_recordings")
-      .select("id, recording_id, match_path_slug, email_subject, video_url, received_at, status, queue_reason, matched_api_id, candidate_api_ids, match_score, flagged, posted_by_user_id, parsed_code, parsed_match_date, parsed_time_minutes, veo_camera_id, veo_start, veo_end, veo_duration_s, veo_start_estimated, camera_decision")
+      .select("id, recording_id, match_path_slug, email_subject, video_url, received_at, status, queue_reason, matched_api_id, candidate_api_ids, match_score, flagged, posted_by_user_id, parsed_code, parsed_match_date, parsed_time_minutes, veo_camera_id, veo_start, veo_end, veo_duration_s, veo_start_estimated, camera_decision, veo_club_slug")
       .order("received_at", { ascending: false })
       .limit(SCAN_CAP);
     const { data, error } = await q;
@@ -203,14 +203,15 @@ export async function GET(req: Request) {
       const cams = await auth.supabase.from("veo_cameras").select("camera_id, serial, cities");
       const camBy = new Map((cams.data ?? []).map((c) => [String(c.camera_id), c]));
       const waiting = rows.filter((r) => r.state === "queued");
-      const computed = await cameraDecisionsFor(auth.supabase, waiting.filter((r) => !rawById.get(r.id)?.camera_decision).map((r) => {
+      const computed = await cameraDecisionsFor(auth.supabase, waiting.map((r) => {
         const x = rawById.get(r.id)!;
         return { id: r.id, subject: r.subject ?? "", cameraId: (x.veo_camera_id as string | null) ?? null, startIso: (x.veo_start as string | null) ?? null, endIso: (x.veo_end as string | null) ?? null,
-          durationS: (x.veo_duration_s as number | null) ?? null, startEstimated: x.veo_start_estimated === true };
+          durationS: (x.veo_duration_s as number | null) ?? null, startEstimated: x.veo_start_estimated === true, clubSlug: (x.veo_club_slug as string | null) ?? null };
       }));
       const decisions = new Map<string, CameraDecision>();
       for (const r of waiting) {
-        const d = (rawById.get(r.id)?.camera_decision as CameraDecision | null) ?? computed.byFilm.get(r.id)?.decision ?? null;
+        // Today's cameras, clubs and rules first, so a corrected camera shows at once; the stored one as a fallback.
+        const d = computed.byFilm.get(r.id)?.decision ?? (rawById.get(r.id)?.camera_decision as CameraDecision | null) ?? null;
         if (d) decisions.set(r.id, d);
       }
       const ids = [...new Set([...decisions.values()].flatMap((d) => (d.action === "post" ? d.apiIds : d.candidates)))];

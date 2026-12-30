@@ -11002,3 +11002,29 @@ and time; that title starts with the time, so the code is empty and it queues as
 **NOT PROVEN, as of this entry.** No film has been posted by camera matching in production. The retry job
 has not run against a Veo outage. A same-venue tie (two fields, one time) did not occur in the 254 posted
 films, so "post to all of them" is tested only on fixtures. The push alert has not been seen on a phone.
+
+## Veo: the club is a check on the camera's city, and a code is read per city (2026-12-30)
+
+- **Camera 3d6b0f9e is VC3-124291, a Veo Cam 3 registered 2026-12-02 in the Veo club `okc-v5667f8f`.** Evidence:
+  Ryan, read in Veo on 2026-12-30. It films Scissortail Park (Oklahoma City), not Soccer Central. Migration
+  0291 seeded it as San Antonio because two of its films had been posted into Soccer Central chats; those
+  posts were the mistake. **A camera's city must never be inferred from titles or past posts.**
+- **The Oklahoma City manager writes "SC" for Scissortail.** `SC` is also the veo code for Soccer Central in San
+  Antonio. Titles from 3d6b: "SC-Match Dec 14, 2026", "SC-Dec 20, 7pm", "SC Dec 21, 7pm", "SC Dec 28, 2026".
+- **All 10 stored 3d6b films (Dec 3 to Dec 29) fit exactly one Scissortail match by start time**, each with
+  the camera mark: 21862, 22057, 22053, 22040, 22054, 22051, 22041, 22052, 22042, 22064. Two had been
+  auto-posted by title into San Antonio: "SC-Dec 20, 7pm" into 21966 (Soccer Central Dec 20 7:00 PM) and
+  "SC Dec 21, 7pm" into 21869 (Soccer Central Dec 21 8:00 PM). Left where they are (Ryan).
+- **Every Veo match record carries its club** (`club.slug`, `club.title`). Clubs in the 693 stored records, by
+  camera: `matchday-01656409` "MatchDay SATX" (f17f 209, 3bae 21); `matchday-htx` "MatchDay HTX" (eddc 141,
+  f302 7, c631 5); `matchday-endeavors-llc` "Matchday DAL" (24ad 81, ef51 68, 9919 43: Atlanta, St. Louis and
+  Dallas in one club); `matchday-austin` "MatchDay ATX" (c69e 56); `okc-v5667f8f` "OKC" (1604 45, 3d6b 10);
+  `el-paso` "El Paso" (ca92 3, f302 4).
+- **Camera f302 appears in two clubs**: MatchDay HTX for 7 films Aug 18 to Oct 19, El Paso for 4 films Dec 2 to
+  Dec 18. Whether that is one device moved between clubs or something else is UNKNOWN.
+- **The public match record says nothing about the device**: no model, no serial, no Veo Go marker. Its
+  `recordings[0]` has only `delivery_asset_types` and `identifier`. Whether a camera ID is a Veo Go, or is
+  shared by more than one device, cannot be read from it. UNKNOWN for all 12.
+- Dry run with 3d6b as Oklahoma City and the club check (production matcher, 2026-12-30): 244 the same chat,
+  3 different (the two 3d6b posts above, which the camera sends to Scissortail, and "ATHP| Oct 18 |8PM"), 7
+  review. All 24 waiting films recorded since Dec 23 have one clear match; 3 are from 3d6b.

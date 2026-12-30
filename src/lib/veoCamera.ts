@@ -58,6 +58,9 @@ export type VeoRecord = {
   /** True when Veo's start was the 12:00:00 placeholder and startMs is end minus length. */
   startEstimated: boolean;
   title: string | null;
+  /** The Veo club the film sits in ("okc-v5667f8f") and its name. A check on the camera's city, never the city itself. */
+  clubSlug?: string | null;
+  clubTitle?: string | null;
 };
 
 /** Read Veo's match record. Null when it has no usable start and end, which the caller treats as "not ready". */
@@ -80,7 +83,12 @@ export function parseVeoRecord(json: unknown): VeoRecord | null {
   const startMs = startEstimated ? endMs - durationS! * 1000 : rawStart;
   if (endMs <= startMs) return null;
   const cam = typeof d.camera === "string" && d.camera.trim() ? d.camera.trim() : null;
-  return { cameraId: cam, startMs, endMs, durationS, startEstimated, title: typeof d.title === "string" ? d.title : null };
+  const club = d.club && typeof d.club === "object" ? (d.club as Record<string, unknown>) : null;
+  return {
+    cameraId: cam, startMs, endMs, durationS, startEstimated, title: typeof d.title === "string" ? d.title : null,
+    clubSlug: club && typeof club.slug === "string" && club.slug.trim() ? club.slug.trim() : null,
+    clubTitle: club && typeof club.title === "string" ? club.title : null,
+  };
 }
 
 // ───────────────────────────── the inputs ─────────────────────────────
@@ -124,7 +132,8 @@ export type CameraReason =
   | "camera_moved"
   | "title_time_disagrees"
   | "title_date_disagrees"
-  | "two_cities_needs_title";
+  | "two_cities_needs_title"
+  | "club_disagrees"; // the film's Veo club is in a city the camera is not set to
 
 export type CameraDecision = {
   action: "post" | "review";
@@ -155,6 +164,7 @@ export const CAMERA_REASON_LABEL: Record<CameraReason, string> = {
   title_time_disagrees: "Title time disagrees with the camera",
   title_date_disagrees: "Title date disagrees with the camera",
   two_cities_needs_title: "Camera covers two cities and the title names no field",
+  club_disagrees: "Camera's city and its Veo club disagree",
 };
 
 // ───────────────────────────── what the title says ─────────────────────────────
@@ -172,12 +182,22 @@ const GENERIC = new Set([
 const bareTitle = (subject: string) => subject.replace(/\s+is ready to watch.*$/i, "").trim();
 const isCameraStamp = (subject: string) => /untitled recording/i.test(subject);
 
-/** The field ids the title names among `matches`: a veo code as a whole token, the parser's own code
- *  resolver, a distinctive word of a field's title, or a 3+ letter prefix of one ("ROW" for Rowlett). */
+/** The field ids the title names among `matches`.
+ *
+ * A CODE IS READ INSIDE THE CITY IT IS ASKED ABOUT (Ryan, 2026-12-30). "SC" is Soccer Central in San Antonio
+ * and Scissortail in Oklahoma City: the Oklahoma City manager writes SC for Scissortail, and camera 3d6b's
+ * films were posted into San Antonio chats because a code was treated as naming one place everywhere. So:
+ *   - `inCity` (the matches are in the camera's own city): a veo code names its fields when they are here;
+ *     a code whose fields are NOT here is read as an abbreviation, a 2+ letter prefix of a field's own word
+ *     (SC for Scissortail); and a 3+ letter prefix of a field word counts too (ROW for Rowlett).
+ *   - not `inCity` (matches in OTHER cities, asked only to notice a moved camera): codes are ignored
+ *     entirely and only a field's whole distinctive word counts ("Scissortail", "Rowlett"). An abbreviation
+ *     is never proof the camera is somewhere else. */
 export function titleFieldIds(
   subject: string,
   matches: readonly Pick<WindowMatch, "fieldId" | "fieldTitle">[],
   codes: Record<string, VeoFieldCode>,
+  inCity = true,
 ): Set<number> {
   const out = new Set<number>();
   if (isCameraStamp(subject)) return out;
@@ -186,22 +206,33 @@ export function titleFieldIds(
   const squashed = title.replace(/[^A-Z0-9]+/g, " ").trim();
   const tokens = squashed.split(" ").filter(Boolean);
   const tokenSet = new Set(tokens);
-  const add = (ids: readonly number[]) => { for (const f of ids) if (present.has(f)) out.add(f); };
+  const fieldWords = (m: Pick<WindowMatch, "fieldTitle">) => String(m.fieldTitle ?? "").toUpperCase().replace(/[^A-Z]+/g, " ").split(" ").filter((w) => w.length >= 4 && !GENERIC.has(w));
+  const words = tokens.map((t) => t.replace(/[0-9]+/g, "")).filter((t) => t.length >= 3 && !GENERIC.has(t));
 
+  if (!inCity) {
+    for (const m of matches) if (m.fieldId != null && fieldWords(m).some((w) => words.includes(w))) out.add(m.fieldId);
+    return out;
+  }
+
+  const abbreviations = new Set<string>(); // code tokens whose own fields are not in this city
+  const named = (v: VeoFieldCode, token: string) => {
+    const here = v.fieldIds.filter((f) => present.has(f));
+    if (here.length) for (const f of here) out.add(f);
+    else if (/^[A-Z]{2,}$/.test(token)) abbreviations.add(token);
+  };
   for (const [key, v] of Object.entries(codes)) {
     const flat = key.replace(/\s+/g, "");
-    if (tokenSet.has(flat) || ` ${squashed} `.includes(` ${key} `)) add(v.fieldIds);
+    if (tokenSet.has(flat) || ` ${squashed} `.includes(` ${key} `)) named(v, flat);
   }
   const parsed = parseVeoSubject(subject);
   if (parsed.ok && parsed.value.code) {
     const r = resolveVeoCodeScored(parsed.value.code, codes);
-    if (r.field) add(r.field.fieldIds);
+    if (r.field) named(r.field, parsed.value.code.replace(/[^A-Z]/g, ""));
   }
-  const words = tokens.map((t) => t.replace(/[0-9]+/g, "")).filter((t) => t.length >= 3 && !GENERIC.has(t));
   for (const m of matches) {
     if (m.fieldId == null) continue;
-    const fw = String(m.fieldTitle ?? "").toUpperCase().replace(/[^A-Z]+/g, " ").split(" ").filter((w) => w.length >= 4 && !GENERIC.has(w));
-    if (fw.some((w) => words.some((t) => w === t || (t.length >= 3 && w.startsWith(t))))) out.add(m.fieldId);
+    const fw = fieldWords(m);
+    if (fw.some((w) => words.some((t) => w === t || w.startsWith(t)) || [...abbreviations].some((a) => w.startsWith(a)))) out.add(m.fieldId);
   }
   return out;
 }
@@ -292,8 +323,11 @@ export function decideByCamera(args: {
   /** The venue of every film from this camera in the last 30 days that was placed (posted or assigned).
    *  The camera has a usual venue only when this is non-empty and every entry is the same venue. */
   recentVenues?: readonly string[];
+  /** The cities of the film's Veo club, when the club is known and says something. Null or empty = no opinion
+   *  (an unknown club, or one that spans cities the camera must decide between). */
+  clubCities?: readonly string[] | null;
 }): CameraDecision {
-  const { subject, record, camera, matches, codes, recentVenues = [] } = args;
+  const { subject, record, camera, matches, codes, recentVenues = [], clubCities = null } = args;
   const review = (reason: CameraReason, candidates: number[] = [], why: string[] = [], movedTo: string | null = null): CameraDecision =>
     ({ action: "review", reason, apiIds: [], candidates, why, movedTo });
 
@@ -304,6 +338,16 @@ export function decideByCamera(args: {
   const ids = (fs: readonly Fit[]) => fs.map((f) => f.m.apiId);
 
   if (!camera || camera.cities.length === 0) return review("new_camera", ids(allFits));
+
+  /* THE VEO CLUB IS A CHECK ON THE CAMERA'S CITY (Ryan, 2026-12-30). 3d6b was set to San Antonio from where
+   * its films had been posted, and those posts were the mistake; its club was Oklahoma City all along. A
+   * club that names cities none of which the camera is set to means one of the two is wrong: a person
+   * decides, with the matches in the CLUB's cities listed first. */
+  if (clubCities && clubCities.length > 0 && !camera.cities.some((c) => clubCities.includes(c))) {
+    const inClub = allFits.filter((f) => f.m.city != null && clubCities.includes(f.m.city));
+    const inCam = allFits.filter((f) => f.m.city != null && camera.cities.includes(f.m.city));
+    return review("club_disagrees", [...ids(inClub), ...ids(inCam)], [], clubCities[0]);
+  }
 
   const inCity = (m: WindowMatch) => m.city != null && camera.cities.includes(m.city);
   const cityFits = allFits.filter((f) => inCity(f.m));
@@ -316,7 +360,7 @@ export function decideByCamera(args: {
   /* WHAT THE TITLE NAMES IS A VENUE, NOT A FIELD (Ryan, 2026-12-30: "what matters is getting the right
    * venue"). A title that says SC names every field at Soccer Central. */
   const namedIn = venuesOf(titleFieldIds(subject, cityMatches, codes));
-  const namedOutFields = titleFieldIds(subject, otherMatches, codes);
+  const namedOutFields = titleFieldIds(subject, otherMatches, codes, false); // whole field words only, never a code
   const why: string[] = [];
   let cand = cityFits;
 
@@ -329,13 +373,12 @@ export function decideByCamera(args: {
     /* THE TITLE NAMES A VENUE IN THIS CAMERA'S CITY AND NOTHING THERE FITS. The match that does fit is
      * somewhere the title did not say, so a person decides. */
     return review("title_other_field", ids(cityFits));
-  } else if (namedOutFields.size > 0 || titleCodes(subject, codes).length > 0) {
-    /* THE TITLE NAMES A FIELD IN A CITY THIS CAMERA IS NOT SET TO. Cameras do get moved (Ryan), so this
+  } else if (namedOutFields.size > 0) {
+    /* THE TITLE NAMES A FIELD, BY ITS OWN WORD, IN A CITY THIS CAMERA IS NOT SET TO. Cameras do get moved (Ryan), so this
      * is never posted on the camera's say-so: it goes to review, saying the camera may have moved, with
      * the matches on the named field listed first. */
     const there = allFits.filter((f) => f.m.fieldId != null && namedOutFields.has(f.m.fieldId));
-    const movedTo = otherMatches.find((m) => m.fieldId != null && namedOutFields.has(m.fieldId))?.city
-      ?? titleCodes(subject, codes).map((c) => cityCodeOf(c.city)).find((c): c is string => !!c) ?? null;
+    const movedTo = otherMatches.find((m) => m.fieldId != null && namedOutFields.has(m.fieldId))?.city ?? null;
     return review("camera_moved", [...ids(there), ...ids(cityFits)], [], movedTo);
   }
 
@@ -519,4 +562,28 @@ export function nextLookupHealth(cur: LookupHealth, ok: boolean, nowMs: number, 
   const failStreak = cur.failStreak + 1;
   const alert = failStreak >= threshold && (cur.alertSentAtMs == null || nowMs - cur.alertSentAtMs > 24 * 3600_000);
   return { failStreak, alertSentAtMs: alert ? nowMs : cur.alertSentAtMs, alert };
+}
+
+// ───────────────────────────── the city a film is allowed to post in ─────────────────────────────
+
+/** WHERE A FILM MAY BE POSTED, from what Veo's record says, for the TITLE path (Ryan, 2026-12-30: title
+ *  matching "must never post to a match in another city" once the camera or the club gives one). Returns
+ *  null when neither says anything, which leaves the title to decide as before. When both speak, a match
+ *  must be in a city BOTH allow, so a camera and club that disagree allow nothing. */
+export function allowedCities(camera: Pick<VeoCamera, "cities"> | null, clubCities: readonly string[] | null | undefined): string[] | null {
+  const cam = camera && camera.cities.length ? camera.cities : null;
+  const club = clubCities && clubCities.length ? clubCities : null;
+  if (cam && club) return cam.filter((c) => club.includes(c));
+  return cam ? [...cam] : club ? [...club] : null;
+}
+
+/** May the title path post into a match in `matchCity`? True when nothing is known about the film's city. */
+export function titleMayPostIn(matchCity: string | null | undefined, allowed: readonly string[] | null): boolean {
+  if (allowed == null) return true;
+  return matchCity != null && allowed.includes(matchCity);
+}
+
+/** A city to suggest for a new camera from its Veo club: only when the club is in exactly one city. */
+export function cityFromClub(clubCities: readonly string[] | null | undefined): string | null {
+  return clubCities && clubCities.length === 1 ? clubCities[0] : null;
 }
