@@ -329,6 +329,9 @@ const NODE_SUITES = [
   // One number and a switch for what players see: the switch's positions, which number the box holds, the question
   // before a minimum that makes the match, the refusals, and the cancels-in countdown on a made match.
   "scripts/show-now-test.ts",
+  // The APP pill on a Gameday Ops row: the app's own words from the row the app is sent, and that the player list is
+  // read a list at a time by the list routes, never per match.
+  "scripts/app-pill-test.ts",
   // THE PLAYER CHATS CONTEXT PANE. Every section header states its section's answer while shut, so
   // the summaries must be DERIVED from the rows under them — a header written separately goes stale
   // silently on a pane whose job is answering a billing question. Also rations the colour (a clean

@@ -20,6 +20,8 @@ import { envBadge } from "@/lib/matchEnvBadge";
 import { DRAWER_ENV } from "@/lib/matchEnv";
 import { NEEDED_NOW_MIN, neededNowMax, adjustNumber, gameOnLine, makesMatchNow, playersSee, showNowVerdict, type PlayersNeeded } from "@/lib/playersNeeded";
 import { fakesToMake } from "@/lib/match193Fields";
+import { appPill, appRowAfterReading, type AppRow } from "@/lib/appPill";
+import { appPillFont } from "@/fonts/gameday";
 import { centsToDollars } from "@/lib/matchMoney";
 import MatchSidePanel, { MATCH_SIDE_PANEL_CSS } from "@/components/MatchSidePanel";
 import { useCrmConversationOptional } from "@/lib/crmConversation";
@@ -216,6 +218,15 @@ export default function GamedayBoard({
   const [cutMarks, setCutMarks] = useState<Record<number, CutMark>>({});
   // The spot tiles' lookups failing is said on the tiles, not swallowed (gamedaySpots.withSpots).
   const [spotsErr, setSpotsErr] = useState<string | null>(null);
+  /* WHAT PLAYERS SEE (the APP pill, src/lib/appPill.ts). Each row carries its own row of the player list (m.app),
+   * read with the day. `appErr`: that read failed, so no row has a pill and the header says why. `appPatch`: after
+   * a save on a row, the one number the answer that came back is newer about; dropped when the day next loads. */
+  const [appErr, setAppErr] = useState<string | null>(null);
+  const [appPatch, setAppPatch] = useState<Record<number, AppRow>>({});
+  const patchApp = (id: number, reading: PlayersNeeded | null) => {
+    const next = appRowAfterReading(matches.find((x) => x.id === id)?.app, reading);
+    if (next) setAppPatch((p) => ({ ...p, [id]: next }));
+  };
   /* WHICH SECTIONS ARE OPEN. Finished starts CLOSED — it is the largest section by the end of a
    * day and it is the one nobody is acting on. */
   const [openSec, setOpenSec] = useState<Record<DayBucket, boolean>>({ soon: true, live: true, done: false, cx: false });
@@ -326,7 +337,7 @@ export default function GamedayBoard({
       const j = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (quiet) setStaleFail(true); else { setErr(j?.error ?? `HTTP ${res.status}`); setMatches([]); }
-      } else { setMatches((j.matches ?? []) as ApiMatch[]); setSpotsErr(j.spotsError ?? null); landed = true; }
+      } else { setMatches((j.matches ?? []) as ApiMatch[]); setSpotsErr(j.spotsError ?? null); setAppErr(j.appError ?? null); setAppPatch({}); landed = true; }
     } catch (e) {
       if (quiet) setStaleFail(true); else { setErr(e instanceof Error ? e.message : String(e)); setMatches([]); }
     }
@@ -748,7 +759,7 @@ export default function GamedayBoard({
         if (j?.present === true) setNeededBy((p) => ({ ...p, [id]: j as PlayersNeeded }));
         return;
       }
-      if (j?.present === true) setNeededBy((p) => ({ ...p, [id]: j as PlayersNeeded })); else loadNeeded(id, true);
+      if (j?.present === true) { setNeededBy((p) => ({ ...p, [id]: j as PlayersNeeded })); patchApp(id, j as PlayersNeeded); } else loadNeeded(id, true);
       const fk = typeof j?.fakePlayers === "number" ? ` \u00b7 ${j.fakePlayers} fake` : "";
       setSaveState((p) => ({ ...p, [id]: outcome === "landed"
         ? { s: "landed", msg: `LANDED: ${needed} to play${fk}` }
@@ -792,7 +803,7 @@ export default function GamedayBoard({
         return;
       }
       const after = j?.present === true ? (j as PlayersNeeded) : null;
-      if (after) setNeededBy((p) => ({ ...p, [id]: after })); else loadNeeded(id, true);
+      if (after) { setNeededBy((p) => ({ ...p, [id]: after })); patchApp(id, after); } else loadNeeded(id, true);
       setSaveState((p) => ({ ...p, [id]: showNowVerdict(on, after, capacity(m)) }));
       setPendingNeeded((p) => { const n = { ...p }; delete n[id]; return n; });
       setPendingSpots((p) => { const n = { ...p }; delete n[id]; return n; });
@@ -1056,6 +1067,8 @@ export default function GamedayBoard({
                   : staleMins >= 2 ? `Updated ${updatedLabel} · ${staleMins}m ago`
                   : `Updated ${updatedLabel}`}
               </span>
+              {/* The player list did not load: rows have no APP pill, and this says so rather than leaving a blank. */}
+              {appErr && <span className="stamp failed" data-testid="gday-app-error" title={appErr}>App pills did not load</span>}
             </span>
           </div>
           <div className="chips">
@@ -1204,7 +1217,7 @@ export default function GamedayBoard({
                             onOpen={openDrawer} money={money} atRiskRow={atRisk(m, now)}
                             expanded={adjusting[m.id] === true} onAdjust={toggleAdjust}
                             hasPending={pendingMin[m.id] != null || pendingSpots[m.id] != null || pendingNeeded[m.id] != null}
-                            cut={cutMarks[m.id] ?? null}
+                            cut={cutMarks[m.id] ?? null} app={appPatch[m.id] ?? m.app ?? null}
                             onCutSaved={(id, mark) => setCutMarks((p) => { const n = { ...p }; if (mark) n[id] = mark; else delete n[id]; return n; })}
                             ctl={{
                               pending: pendingMin[m.id] ?? null,
@@ -1819,6 +1832,16 @@ const CSS = `
 .gdo .gnomin{color:#9AA8A0;font-style:italic;left:0;transform:none}
 .gdo .gnum{font-size:11.5px;color:#66786E;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gdo .gnum b{color:#1B3227;font-weight:600}
+/* THE APP PILL (Figma 23746:3966): dark green, the status word or number in the app's bright green, the rest in
+   ivory, bold italic capitals in the app's own face. The line it sits on has ONE height on every row. */
+.gdo .gnumcol{display:flex;flex-direction:column;gap:4px;min-width:0;flex:0 1 auto}
+.gdo .gapp{display:flex;align-items:center;gap:6px;height:19px;min-width:0}
+.gdo .gappl{font-style:normal;font-size:8.5px;font-weight:700;letter-spacing:.04em;color:#6B7370;flex:none}
+.gdo .gapill{display:inline-flex;align-items:center;min-width:0;background:#123128;color:#F4EEE1;border-radius:6px;
+  padding:3px 8px;font-size:11px;font-weight:700;font-style:italic;line-height:1.15;white-space:pre;overflow:hidden;
+  text-transform:uppercase}
+.gdo .gapill b{color:#2CDB87;font-weight:700}
+.gdo .gapill img{display:block;flex:none;margin:0 1px}
 .gdo .gdelta{margin-left:auto;flex:0 0 auto;font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;
   font-variant-numeric:tabular-nums;background:#DCF6E8;color:#046B45}
 .gdo .gdelta.bad{background:#FBD9D6;color:#A83120}
@@ -2326,7 +2349,9 @@ function MinLabel({ pct, n }: { pct: number; n: number }) {
  * THE LABEL SITS DIRECTLY BENEATH IT with no connector stub — proximity does that work, and a stub
  * at this size is three more pixels of ink saying what adjacency already says.
  */
-function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, hasPending, ctl, cut, onCutSaved }: {
+function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, hasPending, ctl, cut, onCutSaved, app }: {
+  /** This match's row of the player list, or null: what the APP pill is drawn from. */
+  app: AppRow | null;
   m: ApiMatch; now: number; selected: boolean; onOpen: (id: number) => void;
   cut: CutMark | null; onCutSaved: (id: number, mark: CutMark | null) => void;
   money: (c: number | null | undefined) => string; atRiskRow: boolean;
@@ -2363,6 +2388,8 @@ function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, 
   const endMs = m.endDateUtc ? Date.parse(m.endDateUtc) : Number.NaN;
   const minsSinceEnd = Number.isFinite(endMs) ? (now - endMs) / 60000 : -minsUntil(m, now) - 60;
   const rv = reviewCell({ avg: rvAvg, count: rvCount, minsSinceEnd });
+  // Only a match still to come has a pill: a cancelled or started match shows none.
+  const pill = stillToCome(m, now) ? appPill(app) : null;
   const clock = localClock(m);
   const [hh, ap] = [clock.replace(/\s*(AM|PM)$/i, ""), (clock.match(/(AM|PM)$/i) ?? [""])[0]];
 
@@ -2432,8 +2459,26 @@ function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, 
                 <div className="gmnl gnomin" data-testid="gday-nomin">no min</div>}
           </div>
         ) : <div className="gmeter" />}
-        <div className="gnum" data-testid="gday-nums">
-          <b>{real}</b> real{fk > 0 ? <> · {fk} fake</> : null} · {real + fk}/{cap ?? "—"}
+        {/* TWO LINES IN ONE CELL: the counts, and under them what players see in the app right now. The second
+            line is on EVERY row at one fixed height, empty where there is no pill (cancelled, started, or the
+            player list did not send the match), so every row is the same height. */}
+        <div className="gnumcol">
+          <div className="gnum" data-testid="gday-nums">
+            <b>{real}</b> real{fk > 0 ? <> · {fk} fake</> : null} · {real + fk}/{cap ?? "—"}
+          </div>
+          <div className="gapp" data-testid="gday-app" data-state={pill ? (app?.hold?.state ?? "TODAYS_RULES") : "none"}>
+            {pill && (
+              <>
+                <i className="gappl">APP</i>
+                <span className={"gapill " + appPillFont.className} data-testid="gday-app-pill"
+                  title="What the player app shows for this match in its lists right now, as MatchDay sends it to the app.">
+                  <b>{pill.hot}</b>
+                  {pill.trophy && <>{" \u00b7 "}{/* eslint-disable-next-line @next/next/no-img-element */}<img src="/gameday-trophy.svg" alt="tournament" width={12} height={11.4545} /></>}
+                  {pill.rest}
+                </span>
+              </>
+            )}
+          </div>
         </div>
         <div className={"gdelta" + (d < 0 ? " bad" : b === "done" ? " mut" : "")} data-testid="gday-delta" data-d={d}>
           {d >= 0 ? "+" : "−"}{Math.abs(d)}

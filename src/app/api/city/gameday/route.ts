@@ -30,6 +30,7 @@ import { authenticateCityManager } from "@/lib/cityManagerAuth";
 import { cityNameFor } from "@/lib/cityScope";
 import { apiGet, StageHostGuardError, StageConfigError } from "@/lib/matchdayStageApi";
 import { fetchVenueMaxPlayers, trimMatch, withVenueMaxPlayers, apiCityNameOf, type Raw } from "@/lib/gamedayApiShape";
+import { readAppRows } from "@/lib/appPillLive";
 import { withSpots } from "@/lib/gamedaySpots";
 
 export const runtime = "nodejs";
@@ -88,7 +89,14 @@ export async function GET(req: Request) {
     /* AND ONLY THEN the venue join — one query, applied to what the scope already allowed. */
     const decorated = withVenueMaxPlayers(scoped, await fetchVenueMaxPlayers(auth.supabase));
     // Who holds each spot, as on /match-ops/gameday — counts only, after the scope.
-    const { matches, spotsError } = await withSpots(auth.supabase, decorated, out);
+    const { matches: withCounts, spotsError } = await withSpots(auth.supabase, decorated, out);
+    /* WHAT PLAYERS SEE (the APP pill): the player list's own rows for the matches still to come among the ones this
+     * answer already holds, read once for the day after the scope, never per row (src/lib/appPillLive.ts). */
+    const nowMs = Date.now();
+    const wanted = withCounts.filter((m) => !m.isCancelled && Date.parse(m.startDateUtc) > nowMs).map((m) => ({ id: m.id, cityId: m.field?.city?.id ?? null }));
+    const app = await readAppRows(ENV, date, wanted);
+    const want = new Set(wanted.map((w) => w.id));
+    const matches = withCounts.map((m) => (want.has(m.id) && app.rows.has(m.id) ? { ...m, app: app.rows.get(m.id) } : m));
 
     return Response.json({
       date,
@@ -98,6 +106,8 @@ export async function GET(req: Request) {
       readOnly: true,
       matches,
       spotsError,
+      appError: app.error,
+      appRequests: app.requests,
     });
   } catch (e) {
     if (e instanceof StageHostGuardError) return Response.json({ error: e.message }, { status: 500 });

@@ -10904,3 +10904,43 @@ of earlier the same day (891e953) was never pushed and is replaced by this.
   match panel. The native staff app has neither the switch nor a To play number (`~/Code/clubhouse-app-193`
   `src/ui/AdjustSheet.tsx`); the Clubhouse route it calls accepts `moreToPlay` (4de1cb6) and shows what players see
   (`shown.moreToPlay`), where this box shows the saved setting (`neededNow`) as the website did before.
+
+## What players see, on every Gameday Ops row: the APP pill (staging, 2026-12-29)
+
+Branch `feature/show-now`. Design: Figma 23746:3966. Backend read at 2cddbd75 (`release/1.93-fixes`); the app at
+frontend-193 e9dbcccd.
+
+- **The admin match list does not carry `holdSummary`.** It is set only on the player lists: `GET /matches`,
+  `GET /matches/featured`, `GET /matches/my-matches` (backend `matches.controller.ts` 851, 928, 950,
+  `HoldSummaryService.addToList`). MISSING FROM THE ADMIN LIST, and asked of the backend: `holdSummary` on each row
+  of `GET /admin/matches`. With it the board needs no second read.
+- In the meantime the board's list routes read the PLAYER list for the day: `GET /matches?fromDate=D&toDate=D`,
+  a list at a time, once per load of the day (`src/lib/appPillLive.ts`). Evidence, staging through
+  `/api/matchday/staging/gameday`: 2026-12-30, 4 matches, 3 with an app row, 1 request; 2026-12-29, 14 matches, 2
+  with an app row, 1 request; 2026-12-28 (nothing still to come), 0 requests.
+- `GET /matches` with no `cityId` uses the caller's home city when it has one (`matches.controller.ts` getMatches).
+  So rows the board has that the first answer lacks are asked for once per city by `cityId`. Staging only has
+  matches in Austin, so whether the API account's first answer covers every city, and the per-city path, were NOT
+  exercised. At most one request plus one per city on the day; one at a time, no retry, the first error stops it and
+  the header says "App pills did not load".
+- A row of `GET /matches` on staging: 14175 read `holdSummary: { state: "WAITING", moreToPlay: 2, spotsLeft: 10,
+  full: false, tournament: null, waitlist.open: false }`, `maxPlayerCount: 18`, `_count.players: 8` (as cut by
+  `pickAppRow`). 14176 and 14177 read `MADE` with `spotsLeft: 6`; 14233 and 14234 `MADE`, 8.
+- **`_count.players` on the player list counts fake players** (14175: 2 real and 6 fake read 8). So does the
+  app's spots left on a match on today's rules.
+- The pill's words are the app's own rule in its order (frontend-193 `src/v193/home/slate.ts` `rowStatus`,
+  `tilePill`): TOURNAMENT_BUILDING `tournament.left`; FULL, with JOIN WAITLIST when `full` and `waitlist.open`;
+  WAITING with `moreToPlay` over 0; otherwise `spotsLeft`, led by GAME ON on MADE and TOURNAMENT_ON. A match with
+  no `holdSummary` (today's rules) has no state from the backend: the app subtracts `_count.players` from
+  `maxPlayerCount` itself (`useHomeMatch.ts` `spotsLeftFrom`) and the pill does the same with the same row's two
+  numbers. That one case is arithmetic done here, as the app does it.
+- No pill: a cancelled match, a match that has kicked off (`holdSummary` is null on both, and the board asks for
+  neither), and a match the player list did not send.
+- After a save: staging 14175, To play 2 to 3, the pill went "2 MORE TO PLAY" to "3 MORE TO PLAY" with the LANDED
+  line (then put back to 2, LANDED, 6 fake). The players-needed answer carries `shown.moreToPlay` and nothing about
+  spots left, so only that number is taken from it (`appRowAfterReading`); every other change shows when the day
+  reloads, which every save already does.
+- NOT seen on any API: TOURNAMENT_BUILDING, FULL, TOURNAMENT_ON, a switched-on waiting match (the backend's code
+  says its row reads MADE with 0 more to play), a match on today's rules still to come, production. The phone
+  layout was not looked at.
+

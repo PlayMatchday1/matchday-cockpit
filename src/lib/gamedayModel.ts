@@ -44,6 +44,9 @@ export type ApiMatch = {
   holdRules?: boolean;
   /** 1.93: WAITING, ON (made) or CANCELLED, as the API sends it; absent on a row without it. */
   holdState?: string;
+  /** What players see in the app's lists: this match's row of the PLAYER list (src/lib/appPill.ts). Absent on a
+   *  cancelled or started match, and when that list was not read. */
+  app?: import("./appPill").AppRow;
   /** Free first match switch (backend 1.89). ABSENT on a backend without it; only `false` means off. */
   firstMatchFreeEnabled?: boolean;
   category?: string; type?: string;

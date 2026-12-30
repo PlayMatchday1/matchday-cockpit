@@ -15,6 +15,7 @@ import { cityNameFor } from "@/lib/cityScope";
 import { apiGet, StageHostGuardError, StageConfigError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 // The row shape is SHARED with /api/city/gameday — same board, same rows. See gamedayApiShape.
 import { fetchVenueMaxPlayers, trimMatch, withVenueMaxPlayers, type Raw } from "@/lib/gamedayApiShape";
+import { readAppRows } from "@/lib/appPillLive";
 import { withSpots } from "@/lib/gamedaySpots";
 
 export const runtime = "nodejs";
@@ -81,7 +82,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
     /* WHO HOLDS EACH SPOT (paid / member / promo), from the rosters these same list rows carry —
      * counts only; the roster is not sent. Also after the scope. See src/lib/gamedaySpots.ts. */
     const { matches: withCounts, spotsError } = await withSpots(auth.supabase, decorated, out);
-    return Response.json({ date, env, matches: withCounts, spotsError });
+    /* WHAT PLAYERS SEE (the APP pill): the player list's own rows for the matches still to come among the ones this
+     * answer already holds, read once for the day after the scope, never per row (src/lib/appPillLive.ts). */
+    const nowMs = Date.now();
+    const wanted = withCounts.filter((m) => !m.isCancelled && Date.parse(m.startDateUtc) > nowMs).map((m) => ({ id: m.id, cityId: m.field?.city?.id ?? null }));
+    const app = await readAppRows(env, date, wanted);
+    const want = new Set(wanted.map((w) => w.id));
+    const withApp = withCounts.map((m) => (want.has(m.id) && app.rows.has(m.id) ? { ...m, app: app.rows.get(m.id) } : m));
+    return Response.json({ date, env, matches: withApp, spotsError, appError: app.error, appRequests: app.requests });
   } catch (e) {
     if (e instanceof StageHostGuardError) return Response.json({ error: e.message }, { status: 500 });
     if (e instanceof StageConfigError) return Response.json({ error: e.message }, { status: 500 });
