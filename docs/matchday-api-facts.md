@@ -11032,3 +11032,18 @@ films, so "post to all of them" is tested only on fixtures. The push alert has n
 - Dry run with 3d6b as Oklahoma City and the club check (production matcher, 2026-12-30): 244 the same chat,
   3 different (the two 3d6b posts above, which the camera sends to Scissortail, and "ATHP| Oct 18 |8PM"), 7
   review. All 24 waiting films recorded since Dec 23 have one clear match; 3 are from 3d6b.
+
+## Managers paste the Veo link into match chats themselves (2026-12-30)
+
+- Read on production through `GET /api/match-chats/{chatId}/messages` for the 25 chats that had a film posted
+  by the staff assign route on 2026-12-30: **14 already held the same film's link, pasted by a person**
+  (senders Abra, Frenchy, marbin and Ryan, between Dec 25 and Dec 30). Chats: 21749, 21759, 21866, 21870,
+  21884, 21928 (twice), 21995, 22006, 22018, 22042, 22064, 22120, 22123, 22675. Those 14 now show the link
+  twice. The other 11 held it once.
+- The pasted link is sometimes written without the trailing slash
+  (`https://app.veo.co/matches/20261230-sci-dec-29-2026-vddb90f3`), so a comparison on the whole URL misses it.
+  The recording id, the last segment (`vddb90f3`), is in both forms.
+- `veo_recording_posts` and the deterministic doc ids only know what Clubhouse sent. Since this entry the
+  chat itself is read before any Veo post (`chatAlreadyHasFilm`, `src/lib/veoPost.ts`): a message that is not
+  ours and carries the recording id means nothing is sent. A read that fails sends nothing.
+- That check has not run in production as of this entry.

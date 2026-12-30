@@ -43,7 +43,7 @@ import {
   type WindowMatch,
 } from "./veoCamera";
 import { getVeoCodesMap } from "./veoCodes";
-import { loadVenueCandidates, postVeoLinkToMatch } from "./veoPost";
+import { chatAlreadyHasFilm, loadVenueCandidates, postVeoLinkToMatch } from "./veoPost";
 import { sendAppPush } from "./appPush";
 
 /** Lookups per film before giving up on Veo and using the title: the one on arrival plus five retries. */
@@ -168,7 +168,7 @@ export const toWindowMatch = (r: MatchRow, venues: Map<number, string>): WindowM
 
 /** Live matches in every city from 3 hours before the recording to 3 hours after, and the venue of every
  *  film this camera had placed in the 30 days before it. One read each; from our copy, never the API. */
-export async function loadCameraContext(sb: SupabaseClient, record: VeoRecord, cameraId: string | null): Promise<{ matches: WindowMatch[]; recentVenues: string[] }> {
+export async function loadCameraContext(sb: SupabaseClient, record: VeoRecord, cameraId: string | null, cameraCities: readonly string[] = []): Promise<{ matches: WindowMatch[]; recentVenues: string[] }> {
   const win = await sb.from("mdapi_matches").select(MATCH_COLS).is("deleted_at", null)
     .gte("start_date_utc", new Date(record.startMs - WINDOW_PAD_MS).toISOString())
     .lte("start_date_utc", new Date(record.endMs + WINDOW_PAD_MS).toISOString());
@@ -187,7 +187,10 @@ export async function loadCameraContext(sb: SupabaseClient, record: VeoRecord, c
       if (ms.error) throw new Error(`recent matches read failed: ${ms.error.message}`);
       const byId = new Map(((ms.data ?? []) as unknown as MatchRow[]).map((m) => [Number(m.api_id), m]));
       // one entry per FILM, so a venue filmed ten times counts ten times
-      placedRows = (films.data ?? []).map((f) => byId.get(Number(f.matched_api_id))).filter((m): m is MatchRow => !!m);
+      /* ONLY FILMS PLACED IN THE CAMERA'S OWN CITY COUNT. 3d6b had two films posted into San Antonio by a
+       * misread title; counting those would call Soccer Central the usual venue of an Oklahoma City camera. */
+      placedRows = (films.data ?? []).map((f) => byId.get(Number(f.matched_api_id))).filter((m): m is MatchRow => !!m)
+        .filter((m) => cameraCities.length === 0 || (m.city_identifier != null && cameraCities.includes(m.city_identifier)));
     }
   }
   const venues = await venueMap(sb, [...rows, ...placedRows]);
@@ -208,7 +211,18 @@ export async function postFilmOnce(
   a: { recordingId: string; apiId: number; videoUrl: string; method: PostMethod; userId: string | null },
   /** The sender. Injected only by the guard suite; everything else uses the real one. */
   send: typeof postVeoLinkToMatch = postVeoLinkToMatch,
-): Promise<{ posted: boolean; urlMessageId: string | null }> {
+  /** Reads the chat for a copy a person already pasted. Injected only by the guard suite. */
+  inChat: (chatId: string, recordingId: string) => Promise<boolean> = chatAlreadyHasFilm,
+): Promise<{ posted: boolean; urlMessageId: string | null; byHand?: boolean }> {
+  /* A PERSON MAY ALREADY HAVE PASTED THIS FILM INTO THE CHAT. That is "already posted" as far as the players
+   * are concerned, so nothing is sent; the pair is recorded so it is never tried again. The read throws if
+   * it fails, and then nothing is sent either. */
+  if (await inChat(String(a.apiId), a.recordingId)) {
+    const rec = await sb.from("veo_recording_posts").insert({ recording_id: a.recordingId, match_api_id: a.apiId, method: "staff", posted_by_user_id: a.userId });
+    if (rec.error && rec.error.code !== "23505") console.error(`[veo:post] could not record the by-hand copy of ${a.recordingId} in ${a.apiId}`, rec.error.message);
+    console.log(`[veo:post] ${a.recordingId} is already in chat ${a.apiId}, pasted by a person; nothing sent`);
+    return { posted: false, urlMessageId: null, byHand: true };
+  }
   const claim = await sb.from("veo_recording_posts").insert({ recording_id: a.recordingId, match_api_id: a.apiId, method: a.method, posted_by_user_id: a.userId });
   if (claim.error?.code === "23505") return { posted: false, urlMessageId: null };
   /* ANY OTHER CLAIM ERROR DOES NOT STOP THE POST. The Firestore doc ids are keyed on the recording, so the
@@ -301,7 +315,7 @@ export async function decideAndAct(sb: SupabaseClient, row: IngestRow, lookup: L
   if (record?.cameraId) {
     try {
       camera = await getOrCreateCamera(sb, record.cameraId, record.startMs);
-      const ctx = await loadCameraContext(sb, record, record.cameraId);
+      const ctx = await loadCameraContext(sb, record, record.cameraId, camera?.cities ?? []);
       cameraDecision = decideByCamera({ subject: row.subject, record, camera, matches: ctx.matches, codes: await loadCodes(), recentVenues: ctx.recentVenues, clubCities });
     } catch (e) {
       /* The camera side could not be worked out (a database read failed). That is not Veo's fault and not

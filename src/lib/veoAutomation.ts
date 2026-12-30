@@ -27,6 +27,8 @@ export type VeoAutomationPayload = {
   needsPick: number;
   cityOptions: { code: string; name: string }[];
   fieldOptions: FieldOption[];
+  /** The Veo clubs seen so far and the cities each is checked against. Empty cities = the club says nothing. */
+  clubs: { slug: string; title: string; cities: string[] }[];
 };
 
 type M = { api_id: number; field_id: number | null; field_title: string | null; city_identifier: string | null; name: string | null; start_date: string | null; start_date_utc: string | null; end_date_utc: string | null; is_cancelled: boolean | null; lat: unknown; lng: unknown; field_address: string | null; field_zipcode: string | null };
@@ -107,7 +109,10 @@ export async function loadVeoAutomation(sb: SupabaseClient): Promise<VeoAutomati
     const cities = (c.cities ?? []) as string[];
     const override = ((c.usual_field_ids ?? []) as number[]).map(Number);
     const placed = recent.filter((r) => r.veo_camera_id === c.camera_id && r.status === "posted" && r.matched_api_id != null)
-      .map((r) => { const m = matchById.get(Number(r.matched_api_id)); return m?.field_id != null ? venues.get(Number(m.field_id)) ?? null : null; }).filter((v): v is string => !!v);
+      .map((r) => matchById.get(Number(r.matched_api_id)))
+      // only films placed in the camera's own city count toward its usual venue
+      .filter((m) => !!m && (cities.length === 0 || (m.city_identifier != null && cities.includes(m.city_identifier))))
+      .map((m) => (m?.field_id != null ? venues.get(Number(m.field_id)) ?? null : null)).filter((v): v is string => !!v);
     const derived = placed.length > 0 && placed.every((v) => v === placed[0]) ? placed[0] : null;
     const cityLabel = cities.length ? cities.map(cityName).join(" and ") : null;
     let fieldLabel: string;
@@ -149,7 +154,10 @@ export async function loadVeoAutomation(sb: SupabaseClient): Promise<VeoAutomati
     return { id: String(f.id), title: String(f.email_subject).replace(/\s+is ready to watch.*$/i, ""), videoUrl: String(f.video_url), cameraSays, match, status: filmStatus(String(f.status), postedIds.length) };
   });
 
+  const clubsAll = await sb.from("veo_clubs").select("slug, title, cities").order("title");
+  if (clubsAll.error) console.error("[veo:automation] veo_clubs read failed", clubsAll.error.message);
   return {
+    clubs: (clubsAll.data ?? []).map((c) => ({ slug: String(c.slug), title: String(c.title), cities: ((c.cities ?? []) as string[]).filter(Boolean) })),
     settings: { autoPost: settingsQ.data?.auto_post !== false, cameraMatching: settingsQ.data?.camera_matching === true, lookupFailStreak: Number(settingsQ.data?.lookup_fail_streak ?? 0), lookupLastError: settingsQ.data?.lookup_last_error ?? null },
     cameras, films: filmViews, needsPick: queuedQ.count ?? 0,
     cityOptions: Object.entries(CITY_CODE_TO_DISPLAY).map(([code, name]) => ({ code, name: name === "OKC" ? "Oklahoma City" : name })).sort((a, b) => a.name.localeCompare(b.name)),

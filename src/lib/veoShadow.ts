@@ -53,16 +53,19 @@ export async function cameraDecisionsFor(sb: SupabaseClient, films: readonly Sha
   const all = rows.map((r) => toWindowMatch(r, venues)).filter((m): m is WindowMatch => !!m);
   for (const r of rows) if (r.start_date_utc) matchesOut.set(Number(r.api_id), { apiId: Number(r.api_id), fieldTitle: r.field_title, city: r.city_identifier, startUtc: r.start_date_utc, name: r.name });
   const placedField = new Map(placedRows.map((m) => [Number(m.api_id), m.field_id == null ? null : Number(m.field_id)]));
+  const placedCity = new Map(placedRows.map((m) => [Number(m.api_id), m.city_identifier]));
   const cams = new Map((camQ.data ?? []).map((c) => [String(c.camera_id), cameraFromRow(c as Parameters<typeof cameraFromRow>[0])]));
 
   for (const { f, startMs, endMs } of inSpan) {
     const record: VeoRecord = { cameraId: f.cameraId, startMs, endMs, durationS: f.durationS, startEstimated: f.startEstimated, title: null };
     const near = all.filter((m) => m.startMs >= startMs - PAD && m.startMs <= endMs + PAD);
+    const camera = cams.get(f.cameraId!) ?? null;
     const recentVenues = (placedQ.data ?? [])
+      // only films placed in the camera's own city count toward its usual venue (see loadCameraContext)
+      .filter((p) => !camera?.cities.length || camera.cities.includes(String(placedCity.get(Number(p.matched_api_id)))))
       .filter((p) => p.veo_camera_id === f.cameraId && p.veo_start && Date.parse(String(p.veo_start)) < startMs && Date.parse(String(p.veo_start)) >= startMs - 30 * 86400_000)
       .map((p) => { const fid = placedField.get(Number(p.matched_api_id)); return fid != null ? venues.get(fid) ?? null : null; })
       .filter((v): v is string => !!v);
-    const camera = cams.get(f.cameraId!) ?? null;
     const clubCities = f.clubSlug ? clubs.get(f.clubSlug) ?? null : null;
     byFilm.set(f.id, { decision: decideByCamera({ subject: f.subject, record, camera, matches: near, codes: codes.map, recentVenues, clubCities: clubCities?.length ? clubCities : null }), camera });
   }

@@ -72,7 +72,7 @@ export async function POST(req: Request) {
       if (rec?.cameraId) {
         try {
           const camera = await getOrCreateCamera(sb, rec.cameraId, rec.startMs);
-          const ctx = await loadCameraContext(sb, rec, rec.cameraId);
+          const ctx = await loadCameraContext(sb, rec, rec.cameraId, camera?.cities ?? []);
           cameraDecision = decideByCamera({ subject: String(r.email_subject), record: rec, camera, matches: ctx.matches, codes: (await getVeoCodesMap(sb)).map, recentVenues: ctx.recentVenues,
             clubCities: await clubCitiesFor(sb, rec.clubSlug, rec.clubTitle) });
         } catch (e) { console.error(`[veo:lookup] camera decision failed for ${r.recording_id}`, e); }

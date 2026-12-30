@@ -16,6 +16,7 @@ import {
 import { FILM_STATUS_LABEL, cameraLabel, clockIn, filmStatus, normalizeSerial } from "../src/lib/veoAutomationText";
 import { NOT_POSTING_QUIET_CITIES, notPostingNames, type CommunityPayload } from "../src/lib/communityNotPosting";
 import { fetchVeoRecord, postFilmOnce, VEO_ALERT_STREAK, VEO_MAX_LOOKUPS } from "../src/lib/veoIngest";
+import { filmIsInMessages } from "../src/lib/veoPost";
 
 let pass = 0, fail = 0;
 const ok = (n: string) => { pass++; console.log(`  ok  ${n}`); };
@@ -335,21 +336,42 @@ console.log("\n— duplicate emails and retries: a film goes into a chat once �
   let sent = 0;
   const send = (async () => { sent++; return { copyMessageId: "c", urlMessageId: "u" }; }) as unknown as Parameters<typeof postFilmOnce>[2];
   const film = { recordingId: "vdf2d5cb", apiId: 21875, videoUrl: "https://app.veo.co/matches/x/", method: "camera" as const, userId: null };
-  const first = await postFilmOnce(sb, film, send);
-  const again = await postFilmOnce(sb, film, send);
-  const byStaff = await postFilmOnce(sb, { ...film, method: "staff", userId: "u1" }, send);
+  const notInChat = async () => false;
+  const first = await postFilmOnce(sb, film, send, notInChat);
+  const again = await postFilmOnce(sb, film, send, notInChat);
+  const byStaff = await postFilmOnce(sb, { ...film, method: "staff", userId: "u1" }, send, notInChat);
   is("the first post sends", [first.posted, sent], [true, 1]);
   is("the same email again sends nothing", again.posted, false);
   is("a person confirming it afterwards sends nothing either", byStaff.posted, false);
   is("…one message pair in all", sent, 1);
-  const second = await postFilmOnce(sb, { ...film, apiId: 21880 }, send);
+  const second = await postFilmOnce(sb, { ...film, apiId: 21880 }, send, notInChat);
   is("CONTROL: the same film into a second chat (back to back) does send", [second.posted, sent], [true, 2]);
   // A post that fails releases its claim, so the retry can post.
   const failing = (async () => { throw new Error("firestore down"); }) as unknown as Parameters<typeof postFilmOnce>[2];
   let threw = false;
-  try { await postFilmOnce(sb, { ...film, recordingId: "vfail" }, failing); } catch { threw = true; }
-  const retry = await postFilmOnce(sb, { ...film, recordingId: "vfail" }, send);
+  try { await postFilmOnce(sb, { ...film, recordingId: "vfail" }, failing, notInChat); } catch { threw = true; }
+  const retry = await postFilmOnce(sb, { ...film, recordingId: "vfail" }, send, notInChat);
   is("a failed post throws, and the retry posts", [threw, retry.posted], [true, true]);
+
+  /* A PERSON ALREADY PASTED IT. What happened on 2026-12-30: 14 chats got a second copy of a film a manager
+   * had already posted by hand, because the guard only knew what this system had sent. */
+  const sentBefore = sent;
+  const hand = await postFilmOnce(sb, { ...film, recordingId: "vhand", apiId: 22064 }, send, async () => true);
+  is("a film a person already pasted into the chat is not sent again", [hand.posted, hand.byHand, sent - sentBefore], [false, true, 0]);
+  const handAgain = await postFilmOnce(sb, { ...film, recordingId: "vhand", apiId: 22064 }, send, notInChat);
+  is("…and the pair is remembered, so it is not sent later either", [handAgain.posted, sent - sentBefore], [false, 0]);
+  let readThrew = false;
+  try { await postFilmOnce(sb, { ...film, recordingId: "vread" }, send, async () => { throw new Error("firestore read failed"); }); } catch { readThrew = true; }
+  is("a chat that cannot be read is not posted to", [readThrew, sent - sentBefore], [true, 0]);
+  // The real messages from chat 22064: Ryan pasted the link with no trailing slash at 8:07 AM.
+  const msgs = [
+    { id: "community-22064-copy", text: "Hey everyone! Join our OKC WhatsApp Community!" },
+    { id: "k953dDwbiPR1VX", text: "https://app.veo.co/matches/20261230-sci-dec-29-2026-vddb90f3" },
+  ];
+  is("a pasted link with no trailing slash counts", filmIsInMessages(msgs, "vddb90f3"), true);
+  is("CONTROL: another film's link does not", filmIsInMessages(msgs, "v03784c9"), false);
+  is("our own two messages do not count as someone else's copy", filmIsInMessages([{ id: "veo-vddb90f3-copy", text: "film" }, { id: "veo-vddb90f3-url", text: "https://app.veo.co/matches/x-vddb90f3/" }], "vddb90f3"), false);
+  is("a message with no text is skipped", filmIsInMessages([{ id: "a", text: null }], "vddb90f3"), false);
 }
 
 console.log("\n— venues are compared by location —");

@@ -8,6 +8,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { matchLocalStart, veoMessageText, type VeoCandidateRow } from "@/lib/veo";
 import { postMessagePairBatch } from "@/lib/messagePairPost";
+import { firestore } from "@/lib/firebaseAdmin";
 
 export type PostResult = { copyMessageId: string; urlMessageId: string };
 
@@ -35,6 +36,30 @@ export async function postVeoLinkToMatch(args: {
     auditTag: "veo:post",
   });
   return { copyMessageId, urlMessageId };
+}
+
+/* IS THIS FILM ALREADY IN THE CHAT, PUT THERE BY A PERSON? (Ryan, 2026-12-30.)
+ *
+ * The deterministic doc ids and veo_recording_posts only know what THIS system sent. Managers also paste
+ * the Veo link into the match chat themselves, and on 2026-12-30 that cost 14 chats a second copy of a film
+ * a manager had already posted by hand. So before any send, the chat itself is read: any message that is
+ * not one of ours and whose text carries the recording id (the last segment of every Veo link, with or
+ * without a trailing slash) means the film is already there.
+ *
+ * One read of one chat's messages. A FAILED READ THROWS: not knowing is not permission to
+ * post, and the caller files the film as a failed post to retry. */
+export async function chatAlreadyHasFilm(chatId: string, recordingId: string): Promise<boolean> {
+  // No orderBy: an ordered read silently drops documents that lack the ordering field, and a message
+  // written by the app is exactly the kind that might. A match chat is far below this ceiling.
+  const snap = await firestore().collection("Chats").doc(chatId).collection("messages").limit(1500).get();
+  return filmIsInMessages(snap.docs.map((d) => ({ id: d.id, text: (d.data() as { text?: unknown }).text })), recordingId);
+}
+
+/** Pure half of the check above, for the guard suite. */
+export function filmIsInMessages(messages: readonly { id: string; text: unknown }[], recordingId: string): boolean {
+  if (!recordingId) return false;
+  const ours = new Set([`veo-${recordingId}-copy`, `veo-${recordingId}-url`]);
+  return messages.some((m) => !ours.has(m.id) && typeof m.text === "string" && m.text.includes(recordingId));
 }
 
 // Load the candidate mdapi rows for a venue on a local date: resolve the
