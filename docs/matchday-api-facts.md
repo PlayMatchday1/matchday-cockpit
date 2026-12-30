@@ -11019,9 +11019,13 @@ films, so "post to all of them" is tested only on fixtures. The push alert has n
   camera: `matchday-01656409` "MatchDay SATX" (f17f 209, 3bae 21); `matchday-htx` "MatchDay HTX" (eddc 141,
   f302 7, c631 5); `matchday-endeavors-llc` "Matchday DAL" (24ad 81, ef51 68, 9919 43: Atlanta, St. Louis and
   Dallas in one club); `matchday-austin` "MatchDay ATX" (c69e 56); `okc-v5667f8f` "OKC" (1604 45, 3d6b 10);
-  `el-paso` "El Paso" (ca92 3, f302 4).
-- **Camera f302 appears in two clubs**: MatchDay HTX for 7 films Aug 18 to Oct 19, El Paso for 4 films Dec 2 to
-  Dec 18. Whether that is one device moved between clubs or something else is UNKNOWN.
+  `el-paso` "El Paso" (ca92 3, f302 4; see below, the name is not the place).
+- **Camera f302 is VC3-07395, the Dallas camera at J. J. Pearce** (Ryan, 2026-12-30). Its records sit in two
+  clubs: MatchDay HTX for 7 films Aug 18 to Oct 19, and the club named "El Paso" for 4 films Dec 2 to Dec 18.
+- **The Veo club named "El Paso" (`el-paso`) is not a city.** Ryan: it has been used for Houston and now holds a
+  Dallas camera. Its cities are EMPTY in `veo_clubs`, and an empty club says nothing: it never sends a film to
+  review and never suggests a city. 0293 first seeded it as El Paso from its name, which was the same mistake
+  as taking a camera's city from its titles; 0294 records the correction.
 - **The public match record says nothing about the device**: no model, no serial, no Veo Go marker. Its
   `recordings[0]` has only `delivery_asset_types` and `identifier`. Whether a camera ID is a Veo Go, or is
   shared by more than one device, cannot be read from it. UNKNOWN for all 12.

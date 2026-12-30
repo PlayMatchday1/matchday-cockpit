@@ -17,14 +17,15 @@ CREATE POLICY veo_clubs_admin_select ON public.veo_clubs FOR SELECT TO authentic
   USING (EXISTS (SELECT 1 FROM public.app_users
     WHERE LOWER(app_users.email) = LOWER(auth.jwt() ->> 'email') AND app_users.is_admin = true));
 
--- The six clubs in the 693 stored records. A club's cities are the ONLY cities a camera in it may be set to.
+-- The six clubs in the 693 stored records. A club with cities set is a check on a camera's city.
+-- A club with NO cities says nothing: the camera decides, and it never sends a film to review or suggests a city.
 INSERT INTO public.veo_clubs (slug, title, cities) VALUES
   ('okc-v5667f8f',           'OKC',           '{OKC}'),          -- Ryan, confirmed in Veo
   ('matchday-01656409',      'MatchDay SATX', '{SATX}'),         -- Ryan
   ('matchday-endeavors-llc', 'Matchday DAL',  '{DFW,ATL,STL}'),  -- Ryan: Dallas, Atlanta and St. Louis; the camera decides which
   ('matchday-htx',           'MatchDay HTX',  '{HOU}'),          -- by its name; 153 films from cameras eddc, c631 and f302
   ('matchday-austin',        'MatchDay ATX',  '{ATX}'),          -- by its name; 56 films, all from camera c69e
-  ('el-paso',                'El Paso',       '{ELP}')           -- by its name; 7 films from cameras ca92 and f302
+  ('el-paso',                'El Paso',       '{ELP}')           -- WRONG, AND CLEARED IN 0294: the club's name is misleading (it has held Houston and now a Dallas camera)
 ON CONFLICT (slug) DO NOTHING;
 
 ALTER TABLE public.veo_recordings

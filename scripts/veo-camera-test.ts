@@ -195,6 +195,15 @@ console.log("\n— the Veo club is a check on the camera's city —");
   is("a club spanning several cities agrees with a camera in one of them", wide.action, "post");
   const unknown = decide("SC Dec 29, 2026", rec(cst(D, "21:05")), cam(["SATX"]), [sc9, sci9], [], null);
   is("an unknown club says nothing", unknown.action, "post");
+  /* THE CLUB NAMED "El Paso" (Ryan, 2026-12-30): it has held Houston cameras and now holds f302, the Dallas
+   * camera at J. J. Pearce. Its cities are empty, and empty means the camera decides. */
+  const jjp = match({ apiId: 60, startMs: cst(D, "20:00"), city: "DFW", fieldId: 4000, fieldTitle: "J. J. Pearce High School", venue: "vJJP", wall: `${D}T20:00` });
+  const empty = decide("Match Dec 16, 2026", rec(cst(D, "20:08")), cam(["DFW"]), [jjp], [], []);
+  is("a club with NO cities never sends a film to review", [empty.action, empty.apiIds], ["post", [60]]);
+  is("…and suggests no city for a new camera", cityFromClub([]), null);
+  is("…and does not narrow where a title may post", allowedCities({ cities: ["DFW"] }, []), ["DFW"]);
+  is("…and with no camera city either, nothing is known", allowedCities({ cities: [] }, []), null);
+  is("CONTROL: the same film with a club that names another city IS a review", decide("Match Dec 16, 2026", rec(cst(D, "20:08")), cam(["DFW"]), [jjp], [], ["ELP"]).reason, "club_disagrees");
   is("a new camera's city is suggested from a one-city club", cityFromClub(["OKC"]), "OKC");
   is("…not from a club in three", cityFromClub(["DFW", "ATL", "STL"]), null);
   is("…and a new camera still does not post, club or no club", decide("SC Dec 29", rec(cst(D, "21:05")), cam([]), [sci9], [], ["OKC"]).reason, "new_camera");

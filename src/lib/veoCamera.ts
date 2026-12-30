@@ -323,8 +323,10 @@ export function decideByCamera(args: {
   /** The venue of every film from this camera in the last 30 days that was placed (posted or assigned).
    *  The camera has a usual venue only when this is non-empty and every entry is the same venue. */
   recentVenues?: readonly string[];
-  /** The cities of the film's Veo club, when the club is known and says something. Null or empty = no opinion
-   *  (an unknown club, or one that spans cities the camera must decide between). */
+  /** The cities of the film's Veo club, when the club is known and says something. NULL OR EMPTY = NO OPINION:
+   *  an unknown club, or one whose name is not a place (the Veo club called "El Paso" has held Houston
+   *  cameras and now a Dallas one, so its cities are empty). No opinion never sends a film to review and
+   *  never suggests a city; the camera decides. */
   clubCities?: readonly string[] | null;
 }): CameraDecision {
   const { subject, record, camera, matches, codes, recentVenues = [], clubCities = null } = args;
@@ -583,7 +585,8 @@ export function titleMayPostIn(matchCity: string | null | undefined, allowed: re
   return matchCity != null && allowed.includes(matchCity);
 }
 
-/** A city to suggest for a new camera from its Veo club: only when the club is in exactly one city. */
+/** A city to suggest for a new camera from its Veo club: only when the club is in exactly one city.
+ *  A club with no cities, or with several, suggests nothing. */
 export function cityFromClub(clubCities: readonly string[] | null | undefined): string | null {
   return clubCities && clubCities.length === 1 ? clubCities[0] : null;
 }
