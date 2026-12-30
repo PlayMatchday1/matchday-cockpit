@@ -10944,3 +10944,61 @@ frontend-193 e9dbcccd.
   says its row reads MADE with 0 more to play), a match on today's rules still to come, production. The phone
   layout was not looked at.
 
+
+## Veo films: matched by camera and start time, not by title (2026-12-30)
+
+**Veo's match record.** `GET https://app.veo.co/api/app/matches/<slug>/` (the slug in every Veo email link).
+It is Veo's own website endpoint, not a published API: treat it as something that can change or fail.
+
+- Evidence, a sweep of all 696 `veo_recordings` rows on 2026-12-30, one request at a time with a 2 second
+  pause: **693 answered 200 JSON with no login** (`privacy: "public"` on all 693), **3 answered 404** (two
+  untitled recordings and "Training- Lfa STL"). None asked for a login. None had a blank `camera`. Ryan saw
+  a blank camera on one older recording; that case is handled (title matching) and was not reproduced.
+- Fields used: `camera` (a UUID, NOT the printed serial), `start`, `end`, `duration` (seconds), `title`.
+  One real record, `20260725-sc-jul-24-800pm-v8d5b42e`: `start 2026-07-25T03:10:22.799405+02:00`,
+  `end 2026-07-25T04:16:47.004158+02:00`, `duration 3986.0`, `camera f17fdc99-...`, club "MatchDay SATX".
+- **`start` and `end` are TRUE INSTANTS** with a Copenhagen offset. They are compared with
+  `mdapi_matches.start_date_utc` / `end_date_utc`, which are true UTC (a Warsaw row read
+  `start_date 2027-01-07T21:00:00+00:00`, `start_date_utc 2027-01-07T20:00:00+00:00`). No wall clock is
+  involved in the match; `start_date` is read only for the title-time tie-break, through `matchLocalStart`.
+- **33 of 693 have a PLACEHOLDER start of exactly 12:00:00 Copenhagen** whose span to `end` is not the
+  film's `duration` (some sit on the wrong day, a few have `end` before `start`). For those the start is
+  `end - duration` (`parseVeoRecord`, `src/lib/veoCamera.ts`).
+- **The Veo club is not the city.** Club "Matchday DAL" holds the Atlanta (24ad), St. Louis (ef51) and Dallas
+  (9919) cameras; club "OKC" holds 3d6b, which filmed in San Antonio from Dec 4.
+- **12 camera IDs**, with films and where their posted films went: f17f 209 (Soccer Central, Jul 27 to
+  Nov 19), eddc 141 (ATH Pearland), 24ad 81 (Atlanta: PRUMC, Keswick, Dresden), ef51 68 (St. Louis), c69e 56
+  (Austin: LBJ, Crockett, Parmer, Westlake, Ann Richards), 1604 45 (Scissortail, last Oct 10), 9919 43
+  (Dallas), 3bae 21 (Soccer Central from Aug 31), f302 11 (titles name Tomball, Striker AND Bob Jones Park:
+  two cities), 3d6b 10, c631 5 (Houston), ca92 3 (El Paso, last Aug 20). Serials Ryan gave: 3bae =
+  VC3-133090, 24ad = VC3-85655, 9919 = VC3-38325, ef51 = VC3-86152.
+- **Each field's coordinates are on the match row**: `mdapi_matches.raw->field->lat` / `lng` (seen in the
+  `raw.field` keys of a live row). `locations_played_fields` holds them for 83 of 84 fields. 56 fields with a
+  match since July group into 44 venues at 300 metres or a shared address; the multi-field venues are NEMP
+  (10, 17, 397), Round Rock (12, 25, 18), SJD (13, 859), Lowell H. Strike (1387, 1948), Crossbar Rowlett
+  (1321, 1949), ATH Pearland (22, 32), ATH Katy (892, 1552), Scissortail (1090, 1981), Soccer Central (102,
+  199, 1354).
+
+**What was measured about timing.** Against the match each of the 254 posted films went into, the recording
+starts a median of 13 minutes after kickoff, 5th percentile 4, 95th percentile 30. Typical film 62 minutes,
+longest 109. The window is 10 minutes before kickoff to 50 after, with at least 15 minutes of the match on
+film. Moving the late edge between 35 and 60 changed at most 3 results and added no wrong one.
+
+**Dry run (production matcher, `decideByCamera`, 2026-12-30) against the 254 posted films:** 245 chose the
+same chat, 1 chose a different one ("ATHP| Oct 18 |8PM", recorded Oct 17 8:17 PM, auto-posted to the Oct 18
+9:15 PM match 19657; the camera picks Oct 17 8:00 PM, 19671), 8 went to review, 0 would post to more than one
+chat. Of 229 waiting films with a Veo record, 180 had a clear match; 24 were recorded in the last 7 days, 23
+of those with a clear match and 1 a moved camera ("SCI Dec 29, 2026" from 3d6b, set to San Antonio).
+
+**Why the old page showed 0 posted for every code.** `VeoDashboard` read `queue`, `recent` and `codeStats`
+from `GET /api/veo`, and commit df3fc5e turned that route into the Master Schedule week. The Match Chats
+badge (`useVeoReviewCount`) read the same missing `queue`. The page's "283 in Needs you" was 231 queued plus
+52 posted with a flag.
+
+**Why "9PM SC Match Dec 29, 2026" queued.** `parseVeoSubject` takes the code from the text before the date
+and time; that title starts with the time, so the code is empty and it queues as `unknown_code`
+(row vc84b6f0: `parsed_code ""`, 9:00 PM, score 50).
+
+**NOT PROVEN, as of this entry.** No film has been posted by camera matching in production. The retry job
+has not run against a Veo outage. A same-venue tie (two fields, one time) did not occur in the 254 posted
+films, so "post to all of them" is tested only on fixtures. The push alert has not been seen on a phone.

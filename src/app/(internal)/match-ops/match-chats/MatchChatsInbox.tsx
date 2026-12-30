@@ -183,7 +183,7 @@ export default function MatchChatsInbox({
         ? "Offline"
         : "Connecting";
 
-  // Veo review-queue count for the "Automated messaging" button badge (same
+  // Veo review-queue count for the "Automated posts" button badge (same
   // /api/veo query the automation page's Veo section reads).
   const veoReview = useVeoReviewCount();
 
@@ -223,7 +223,7 @@ export default function MatchChatsInbox({
             <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z" />
             </svg>
-            <span className="hidden sm:inline">Automated messaging</span>
+            <span className="hidden sm:inline">Automated posts</span>
             <span className="sm:hidden">Automated</span>
             {veoReview > 0 && (
               <span className="rounded-full px-[7px] py-[1px] text-[11px] font-bold tabular-nums" style={{ background: "rgba(0,0,0,.045)", color: "#8d9c94" }}>

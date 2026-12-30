@@ -29,6 +29,10 @@
       "schedule": "20 11 * * *"
     },
     {
+      "path": "/api/veo/lookup",
+      "schedule": "4,14,24,34,44,54 * * * *"
+    },
+    {
       "path": "/api/sync/users-recent",
       "schedule": "5 * * * *"
     },

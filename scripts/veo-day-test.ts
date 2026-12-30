@@ -289,13 +289,16 @@ const PAGE_C = noComments(PAGE), ROUTE_C = noComments(ROUTE);
   : bad("an uncoded candidate is blocked rather than marked");
 
 const INBOUND = noComments(readFileSync("src/app/api/veo/inbound/route.ts", "utf8"));
-/match_score: decision\.score\?\.total \?\? null/.test(INBOUND) && /score_parts: decision\.score \?\? null/.test(INBOUND)
+/* SELECTOR-PATH EDIT 2026-12-30, ITEMISED: the next three read src/lib/veoIngest.ts instead of the inbound
+ * route. The title decision moved there unchanged so the retry job shares it; the patterns are the same. */
+const INGEST = noComments(readFileSync("src/lib/veoIngest.ts", "utf8"));
+/match_score: decision\.score\?\.total \?\? null/.test(INGEST) && /score_parts: decision\.score \?\? null/.test(INGEST)
   ? ok("every inbound writes match_score and score_parts")
   : bad("the inbound route does not persist the score");
-/flagged: decision\.action === "post" && decision\.flagged/.test(INBOUND)
+/flagged: decision\.action === "post" && decision\.flagged/.test(INGEST)
   ? ok("flagged is true only for a POST that scored below clean")
   : bad("flagged is no longer tied to a post");
-/queue_reason: "post_failed",\s*flagged: false/.test(INBOUND)
+/queue_reason: "post_failed",\s*flagged: false/.test(INGEST)
   ? ok("a post that FAILED is not left flagged — it sent nothing")
   : bad("post_failed can carry flagged: true");
 
@@ -308,7 +311,9 @@ console.log("\n— a replayed email must not re-decide a row somebody has alread
 /queue_reason !== "post_failed"[\s\S]{0,400}NOT re-driven/.test(INBOUND)
   ? ok("a replayed email re-drives ONLY a post_failed row")
   : bad("the dedup path can re-decide any queued recording");
-/return runDecision\(existing\.data\.id as string\);/.test(INBOUND) && INBOUND.indexOf('queue_reason !== "post_failed"') < INBOUND.lastIndexOf("return runDecision(existing.data.id as string);")
+/* SELECTOR-PATH EDIT 2026-12-30, ITEMISED: runDecision takes the lookup attempt count as a second argument
+ * now, so the call no longer ends at the id. The order being asserted is the same. */
+/return runDecision\(existing\.data\.id as string,/.test(INBOUND) && INBOUND.indexOf('queue_reason !== "post_failed"') < INBOUND.lastIndexOf("return runDecision(existing.data.id as string,")
   ? ok("…and the guard sits BEFORE the re-drive, not after it")
   : bad("the re-drive is reachable without passing the guard");
 
@@ -414,7 +419,10 @@ console.log("\n— re-reading a title is not re-deciding a recording —");
  * that is not the match's — the stamp is not a Central clock, measured 30 of 30, see
  * docs/matchday-api-facts.md — so that one shape asks for the day instead. Every other title still
  * opens on its re-read day, and that is what the first assertion still says. */
-/const target = picked \?\? \(stamp \? null : readDay\);/.test(PAGE_C)
+/* EDITED 2026-12-30, BEHAVIOUR CHANGED ON PURPOSE. Was /const target = picked \?\? \(stamp \? null : readDay\);/.
+ * An untitled stamp still has no day of its own, but Veo's record now gives the recording's real start,
+ * so a stamp WITH a camera day opens on that day and only a stamp with none asks. */
+/const target = picked \?\? \(stamp && !r\.cameraDay \? null : readDay\);/.test(PAGE_C)
   ? ok("…and Assign opens on that day, unless the title is a camera stamp")
   : bad("Assign does not use the re-read day");
 /const stamp = isCameraStamp\(r\.subject\);/.test(PAGE_C)
@@ -452,8 +460,10 @@ console.log("\n— re-reading a title is not re-deciding a recording —");
   /* SIX NOW, NOT FOUR, AND THE TWO NEW ONES ARE THE SAME WRITE from two surfaces: the flag clear,
    * clicked from a Recently uploaded row and from the day view's own Confirm. The rule this
    * assertion enforces has not changed — every write in this file is one a person clicked. */
+  /* EIGHT NOW (2026-12-30), ITEMISED: the two new POSTs are the one-tap Confirm on a suggested match, the
+   * first chat and the second chat of a back to back film. Both are in a click handler (postSuggested). */
   is("…and every write in the file is one a person can click",
-    all, ["DELETE", "DELETE", "PATCH", "PATCH", "PATCH", "POST"]);
+    all, ["DELETE", "DELETE", "PATCH", "PATCH", "PATCH", "POST", "POST", "POST"]);
   const inAssign = /function useAssign[\s\S]*?\n\}/.exec(PAGE_C)?.[0] ?? "";
   is("…three of them being the assign, the dismiss and the flag clear inside useAssign",
     [...inAssign.matchAll(/method:\s*"(\w+)"/g)].map((m) => m[1]).sort(), ["DELETE", "PATCH", "POST"]);

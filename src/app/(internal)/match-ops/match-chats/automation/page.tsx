@@ -8,7 +8,7 @@ import AutomationClient from "./AutomationClient";
 // require is_admin). Reached from the "Automated messaging" button on Match
 // Chats — deliberately NOT a rail item.
 
-export const metadata: Metadata = { title: "Automated Chat Messaging" };
+export const metadata: Metadata = { title: "Automated posts" };
 
 export default function AutomationPage() {
   return (

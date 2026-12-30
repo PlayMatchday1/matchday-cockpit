@@ -22,22 +22,11 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import {
-  classifyVeo,
-  extractRecordingRef,
-  isFinalReadyEmail,
-  parseVeoSubject,
-  processingDateFromSlug,
-  resolveMatchDates,
-  resolveVeoCodeScored,
-  type VeoCandidateRow,
-  type VeoFieldCode,
-} from "@/lib/veo";
-import { getVeoCodesMap } from "@/lib/veoCodes";
-import { loadVenueCandidates, postVeoLinkToMatch } from "@/lib/veoPost";
+import { extractRecordingRef, isFinalReadyEmail } from "@/lib/veo";
+import { decideAndAct, fetchVeoRecord, recordLookupHealth } from "@/lib/veoIngest";
 
 export const runtime = "nodejs";
-export const maxDuration = 20;
+export const maxDuration = 30;
 
 function constantTimeMatch(a: string, b: string): boolean {
   const ab = Buffer.from(a, "utf8");
@@ -78,32 +67,6 @@ function serviceClient(): SupabaseClient | null {
   return createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-}
-
-// Build the per-date candidate loader classifyVeo needs. We pre-load the
-// venue's candidate matches for EACH candidate year (the slug year plus the
-// prior-year boundary fallback — at most two small day-scoped queries) into a
-// map, and hand back a synchronous per-date lookup. classifyVeo drives which
-// dates it actually consults; only dates it may ask for are pre-loaded.
-async function buildLoader(
-  supabase: SupabaseClient,
-  subject: string,
-  slug: string,
-  codes: Record<string, VeoFieldCode>,
-): Promise<(finVenueId: number, matchDate: string) => VeoCandidateRow[]> {
-  const empty = () => [] as VeoCandidateRow[];
-  const parsed = parseVeoSubject(subject);
-  if (!parsed.ok) return empty;
-  // Must resolve the SAME way classifyVeo does, or a fuzzily-read code ("ATH K")
-  // pre-loads no candidates and the classifier sees an empty day.
-  const venue = resolveVeoCodeScored(parsed.value.code, codes).field;
-  if (!venue) return empty;
-  const dates = resolveMatchDates(parsed.value, processingDateFromSlug(slug));
-  const byDate = new Map<string, VeoCandidateRow[]>();
-  for (const d of dates) {
-    byDate.set(d, await loadVenueCandidates(supabase, venue.finVenueId, d));
-  }
-  return (_finVenueId, matchDate) => byDate.get(matchDate) ?? [];
 }
 
 export async function POST(req: Request) {
@@ -166,108 +129,19 @@ export async function POST(req: Request) {
     receivedAt,
   };
 
-  // Parse + match + post/queue, updating the given row. Shared by the fresh
-  // claim path and the dedup self-heal path. The two-message post is an atomic
-  // batch keyed on deterministic doc ids, so re-driving a not-yet-'posted'
-  // recording safely re-attempts it (writes both, or no-ops if already posted).
-  const runDecision = async (rowId: string): Promise<Response> => {
-    // DB map (cached), constant fallback. `authoritative` is false when the
-    // veo_codes read failed: the fallback names a code for the review UI, it
-    // does not authorize a post.
-    const { map: codes, authoritative: codesAuthoritative } = await getVeoCodesMap(supabase);
-    const loadCandidates = await buildLoader(supabase, subject, ref.slug, codes);
-    const decision = classifyVeo({ subject, slug: ref.slug, loadCandidates, codes, codesAuthoritative });
-
-    /* WHAT THE MATCHER DECIDED, AND HOW SURE IT WAS — written on EVERY branch below.
-     *
-     * score_parts is the whole VeoScore object, not four columns, because the review page renders
-     * it as a trace and must never re-parse a subject to explain a decision that was already made.
-     * A trace derived a second time can disagree with its own total; one read off the row cannot.
-     *
-     * `flagged` is not a status. A flagged row POSTED — the flag says a component of the read was
-     * inferred rather than certain (a code matched inside a field label, a misspelled month). A
-     * queued row is never flagged; it did not post at all. */
-    const parsedFields = {
-      parsed_code: decision.code,
-      parsed_match_date: decision.matchDate,
-      parsed_time_minutes: decision.timeMinutes,
-      parsed_time_label: decision.timeLabel,
-      match_score: decision.score?.total ?? null,
-      score_parts: decision.score ?? null,
-      flagged: decision.action === "post" && decision.flagged,
-    };
-    const now = new Date().toISOString();
-
-    if (decision.action === "post") {
-      try {
-        // Atomic batch: the copy line + the bare URL land together or not at
-        // all; we only reach the 'posted' update on a successful commit.
-        const posted = await postVeoLinkToMatch({
-          supabase,
-          recordingId: ref.recordingId,
-          apiId: decision.apiId,
-          videoUrl,
-          sentByUserId: null, // automatic post
-        });
-        await supabase
-          .from("veo_recordings")
-          .update({
-            ...parsedFields,
-            status: "posted",
-            queue_reason: null,
-            matched_api_id: decision.apiId,
-            candidate_api_ids: null,
-            firestore_message_id: posted.urlMessageId,
-            posted_at: now,
-            updated_at: now,
-          })
-          .eq("id", rowId);
-        console.log(
-          `[veo:inbound] posted recording=${ref.recordingId} → match=${decision.apiId}`,
-        );
-        return Response.json(
-          { ok: true, status: "posted", matched_api_id: decision.apiId },
-          { status: 200 },
-        );
-      } catch (err) {
-        // The atomic batch failed → NOTHING was written (no half-posted
-        // state). File it as post_failed carrying the matched candidate, so it
-        // surfaces in the queue as a one-click retry rather than being lost.
-        console.error(`[veo:inbound] post failed recording=${ref.recordingId}`, err);
-        await supabase
-          .from("veo_recordings")
-          .update({
-            ...parsedFields,
-            status: "queued",
-            queue_reason: "post_failed",
-            // It did not post, so it is not a flagged post. `flagged` means "this went out on an
-            // inference"; carrying the decision's flag onto a row that sent nothing would put it
-            // in the Posted, flagged column of a page it never reached.
-            flagged: false,
-            candidate_api_ids: [decision.apiId],
-            updated_at: now,
-          })
-          .eq("id", rowId);
-        return Response.json(
-          { ok: true, status: "queued", queue_reason: "post_failed" },
-          { status: 200 },
-        );
-      }
-    }
-
-    await supabase
-      .from("veo_recordings")
-      .update({
-        ...parsedFields,
-        status: "queued",
-        queue_reason: decision.reason,
-        candidate_api_ids: decision.candidateApiIds.length ? decision.candidateApiIds : null,
-        updated_at: now,
-      })
-      .eq("id", rowId);
-    console.log(`[veo:inbound] queued recording=${ref.recordingId} reason=${decision.reason}`);
+  /* Look the film up on Veo, then decide and act (lib/veoIngest.ts, shared with the retry job).
+   * While camera matching is off this is the title decision exactly as before: classifyVeo, the same
+   * fields written, the same post. The Veo lookup is bounded at 6 seconds and a failure of it never
+   * holds a film back while camera matching is off. The two-message post is an atomic batch keyed on
+   * deterministic doc ids, so re-driving a not-yet-'posted' recording safely re-attempts it. */
+  const runDecision = async (rowId: string, attempts: number): Promise<Response> => {
+    const lookup = await fetchVeoRecord(ref.slug, 6000);
+    await recordLookupHealth(supabase, lookup.outcome !== "failed", lookup.detail);
+    const out = await decideAndAct(supabase, { id: rowId, recordingId: ref.recordingId, slug: ref.slug, subject, videoUrl }, lookup, attempts);
     return Response.json(
-      { ok: true, status: "queued", queue_reason: decision.reason },
+      out.status === "posted"
+        ? { ok: true, status: "posted", matched_api_id: out.matched_api_ids?.[0] ?? null, matched_api_ids: out.matched_api_ids ?? [] }
+        : { ok: true, status: "queued", queue_reason: out.queue_reason },
       { status: 200 },
     );
   };
@@ -289,7 +163,7 @@ export async function POST(req: Request) {
     .maybeSingle();
 
   if (!claim.error) {
-    return runDecision(claim.data!.id as string);
+    return runDecision(claim.data!.id as string, 1);
   }
   if (claim.error.code !== "23505") {
     console.error("[veo:inbound] claim insert failed", claim.error);
@@ -312,7 +186,7 @@ export async function POST(req: Request) {
    * applies to NEW recordings; the queue stays as it is. */
   const existing = await supabase
     .from("veo_recordings")
-    .select("id, status, queue_reason")
+    .select("id, status, queue_reason, veo_lookup_attempts")
     .eq("recording_id", ref.recordingId)
     .maybeSingle();
   if (existing.error || !existing.data) {
@@ -337,5 +211,5 @@ export async function POST(req: Request) {
   console.log(
     `[veo:inbound] recording=${ref.recordingId} re-driving a post_failed row`,
   );
-  return runDecision(existing.data.id as string);
+  return runDecision(existing.data.id as string, Number(existing.data.veo_lookup_attempts ?? 0) + 1);
 }

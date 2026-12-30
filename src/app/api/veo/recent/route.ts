@@ -26,6 +26,10 @@ import { fetchVeoCodeRows } from "@/lib/veoCodes";
 import { resolveVeoCodeScored } from "@/lib/veo";
 import { veoCodeRowsToMap } from "@/lib/veoCodes";
 import { recentState, tabOf, type RecentState, type RecentTab } from "@/lib/veoRecent";
+import { timezoneFor } from "@/lib/cityTimezones";
+import { CAMERA_REASON_LABEL, type CameraDecision } from "@/lib/veoCamera";
+import { cameraLabel, clockIn } from "@/lib/veoAutomationText";
+import { cameraDecisionsFor } from "@/lib/veoShadow";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -58,6 +62,14 @@ export type RecentRow = {
   city: string | null;
   /** The match it went into, when it went into one. */
   match: { apiId: number; name: string; venue: string | null; city: string | null; day: string | null } | null;
+  /** The camera that filmed it (its serial, else a short ID), from Veo's record. Null when there is none. */
+  camera: string | null;
+  /** When the recording started, in the camera's city: "Dec 29, 9:12 PM". */
+  cameraStart: string | null;
+  /** That start's local calendar day, YYYY-MM-DD, so Assign opens on the right day for an untitled film. */
+  cameraDay: string | null;
+  /** What camera matching makes of a film still waiting: the match to confirm in one tap, or the likely ones. */
+  suggest: { action: "post" | "review"; reason: string; movedTo: string | null; matches: { apiId: number; label: string }[] } | null;
 };
 
 export async function GET(req: Request) {
@@ -95,7 +107,7 @@ export async function GET(req: Request) {
      * the counts are over a window rather than the whole table rather than quietly rounding down. */
     let q = auth.supabase
       .from("veo_recordings")
-      .select("id, recording_id, match_path_slug, email_subject, video_url, received_at, status, queue_reason, matched_api_id, candidate_api_ids, match_score, flagged, posted_by_user_id, parsed_code, parsed_match_date, parsed_time_minutes")
+      .select("id, recording_id, match_path_slug, email_subject, video_url, received_at, status, queue_reason, matched_api_id, candidate_api_ids, match_score, flagged, posted_by_user_id, parsed_code, parsed_match_date, parsed_time_minutes, veo_camera_id, veo_start, veo_end, veo_duration_s, veo_start_estimated, camera_decision")
       .order("received_at", { ascending: false })
       .limit(SCAN_CAP);
     const { data, error } = await q;
@@ -138,6 +150,7 @@ export async function GET(req: Request) {
 
     /* EVERY ROW THIS OPERATOR MAY SEE, in arrival order, before any tab is applied. */
     const scoped: RecentRow[] = [];
+    const rawById = new Map(raw.map((r) => [r.id as string, r]));
     for (const r of raw) {
       const match = r.matched_api_id != null ? matchById.get(r.matched_api_id as number) ?? null : null;
       const viaMatch = match?.city ?? null;
@@ -169,6 +182,7 @@ export async function GET(req: Request) {
         slug: (r.match_path_slug as string) ?? "",
         city: cityCode ? (CITY_CODE_TO_DISPLAY[cityCode] ?? cityCode) : null,
         match,
+        camera: null, cameraStart: null, cameraDay: null, suggest: null, // filled for the page's rows below
       });
     }
 
@@ -179,6 +193,55 @@ export async function GET(req: Request) {
     // THEN the tab, and only then the page.
     const inTab = scoped.filter((r) => tabOf(r.state) === tab);
     const rows = inTab.slice(0, limit);
+
+    /* THE CAMERA, THE START AND THE SUGGESTED MATCH, for the rows on this page only, AFTER the scope.
+     * A film that arrived since camera decisions were stored carries its own; an older waiting film has
+     * it worked out here, read-only (lib/veoShadow.ts). A CONFINED OPERATOR IS OFFERED ONLY MATCHES IN
+     * THEIR OWN CITY: the suggestion is filtered on the match's city, the same boundary as the rows.
+     * A failure here costs the suggestion, never the list. */
+    try {
+      const cams = await auth.supabase.from("veo_cameras").select("camera_id, serial, cities");
+      const camBy = new Map((cams.data ?? []).map((c) => [String(c.camera_id), c]));
+      const waiting = rows.filter((r) => r.state === "queued");
+      const computed = await cameraDecisionsFor(auth.supabase, waiting.filter((r) => !rawById.get(r.id)?.camera_decision).map((r) => {
+        const x = rawById.get(r.id)!;
+        return { id: r.id, subject: r.subject ?? "", cameraId: (x.veo_camera_id as string | null) ?? null, startIso: (x.veo_start as string | null) ?? null, endIso: (x.veo_end as string | null) ?? null,
+          durationS: (x.veo_duration_s as number | null) ?? null, startEstimated: x.veo_start_estimated === true };
+      }));
+      const decisions = new Map<string, CameraDecision>();
+      for (const r of waiting) {
+        const d = (rawById.get(r.id)?.camera_decision as CameraDecision | null) ?? computed.byFilm.get(r.id)?.decision ?? null;
+        if (d) decisions.set(r.id, d);
+      }
+      const ids = [...new Set([...decisions.values()].flatMap((d) => (d.action === "post" ? d.apiIds : d.candidates)))];
+      const sm = new Map<number, { field_title: string | null; city_identifier: string | null; start_date_utc: string | null }>();
+      if (ids.length) {
+        const ms = await auth.supabase.from("mdapi_matches").select("api_id, field_title, city_identifier, start_date_utc").in("api_id", ids);
+        for (const m of ms.data ?? []) sm.set(Number(m.api_id), m);
+      }
+      for (const r of rows) {
+        const x = rawById.get(r.id)!;
+        const cam = x.veo_camera_id ? camBy.get(String(x.veo_camera_id)) : null;
+        const tz = timezoneFor(((cam?.cities ?? []) as string[])[0]) ?? "America/Chicago";
+        if (x.veo_camera_id) r.camera = cameraLabel((cam?.serial as string | null) ?? null, String(x.veo_camera_id));
+        if (x.veo_start) {
+          const ms = Date.parse(String(x.veo_start));
+          r.cameraStart = `${clockIn(ms, tz, true)}${x.veo_start_estimated === true ? " (estimated)" : ""}`;
+          r.cameraDay = new Date(ms).toLocaleDateString("en-CA", { timeZone: tz });
+        }
+        const d = decisions.get(r.id);
+        if (!d) continue;
+        const matches = (d.action === "post" ? d.apiIds : d.candidates)
+          .map((id) => ({ id, m: sm.get(id) }))
+          .filter((y) => y.m && (!auth.confinedCity || y.m.city_identifier === auth.confinedCity))
+          .map((y) => ({ apiId: y.id, label: `${y.m!.field_title ?? "Match"} · ${clockIn(Date.parse(String(y.m!.start_date_utc)), timezoneFor(y.m!.city_identifier) ?? "America/Chicago", false)}` }));
+        // A post that lost a match to the city filter is no longer a whole answer: offer it as likely, not as one tap.
+        const whole = d.action === "post" && matches.length === d.apiIds.length;
+        r.suggest = { action: whole ? "post" : "review", reason: CAMERA_REASON_LABEL[d.reason], movedTo: d.movedTo ? (CITY_CODE_TO_DISPLAY[d.movedTo] ?? d.movedTo) : null, matches };
+      }
+    } catch (e) {
+      console.error("[veo:recent] camera suggestions failed", e);
+    }
 
     return Response.json({
       rows,

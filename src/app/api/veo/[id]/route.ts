@@ -10,7 +10,7 @@
 // rejected before any mutation.
 
 import { authenticateCrm } from "@/lib/crmAuth";
-import { postVeoLinkToMatch } from "@/lib/veoPost";
+import { postFilmOnce } from "@/lib/veoIngest";
 
 export const runtime = "nodejs";
 export const maxDuration = 20;
@@ -33,7 +33,11 @@ export async function POST(req: Request, ctx: Ctx) {
     return Response.json({ error: "Invalid id" }, { status: 400 });
   }
 
-  const body = (await req.json().catch(() => null)) as { apiId?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { apiId?: unknown; also?: unknown } | null;
+  /* `also: true` ADDS A SECOND CHAT to a film that is already posted: one recording that covers two back
+   * to back matches. It sends to that one extra chat through the once-per-chat guard and changes nothing
+   * else on the row. Without it, a posted film is refused as before. */
+  const also = body?.also === true;
   const apiId = typeof body?.apiId === "number" ? body.apiId : Number(body?.apiId);
   if (!Number.isInteger(apiId) || apiId <= 0) {
     return Response.json({ error: "apiId (positive integer) required" }, { status: 400 });
@@ -53,8 +57,11 @@ export async function POST(req: Request, ctx: Ctx) {
   if (!rowRes.data) {
     return Response.json({ error: "Not found" }, { status: 404 });
   }
-  if (rowRes.data.status === "posted") {
+  if (rowRes.data.status === "posted" && !also) {
     return Response.json({ error: "Already posted" }, { status: 409 });
+  }
+  if (also && rowRes.data.status !== "posted") {
+    return Response.json({ error: "Post it to its first match before adding a second." }, { status: 409 });
   }
 
   // Guard against a typo'd chat id: the target match must exist and be live.
@@ -72,20 +79,25 @@ export async function POST(req: Request, ctx: Ctx) {
     return Response.json({ error: "No such match" }, { status: 400 });
   }
 
+  /* ONCE PER CHAT (lib/veoIngest.ts postFilmOnce). A film already in this chat is not sent again: the
+   * row is marked posted and the answer says it was already there. */
   let posted;
   try {
-    // Idempotent two-message post (copy line + bare URL). Safe to retry: a
-    // re-assign of a post_failed item re-posts only what's missing.
-    posted = await postVeoLinkToMatch({
-      supabase,
+    posted = await postFilmOnce(supabase, {
       recordingId: rowRes.data.recording_id as string,
       apiId,
       videoUrl: rowRes.data.video_url as string,
-      sentByUserId: appUserId,
+      method: "staff",
+      userId: appUserId,
     });
   } catch (err) {
     console.error(`[veo:assign] post failed item=${id} match=${apiId}`, err);
     return Response.json({ error: "Post failed" }, { status: 502 });
+  }
+
+  if (also) {
+    console.log(`[veo:assign] item=${id} ALSO → match=${apiId} by=${appUserId} sent=${posted.posted}`);
+    return Response.json({ ok: true, matched_api_id: apiId, also: true, already_in_chat: !posted.posted }, { status: 200 });
   }
 
   const now = new Date().toISOString();
@@ -99,12 +111,13 @@ export async function POST(req: Request, ctx: Ctx) {
       firestore_message_id: posted.urlMessageId,
       posted_by_user_id: appUserId,
       posted_at: now,
+      decided_by: "staff",
       updated_at: now,
     })
     .eq("id", id);
 
-  console.log(`[veo:assign] item=${id} → match=${apiId} by=${appUserId} msg=${posted.urlMessageId}`);
-  return Response.json({ ok: true, matched_api_id: apiId }, { status: 200 });
+  console.log(`[veo:assign] item=${id} → match=${apiId} by=${appUserId} msg=${posted.urlMessageId} sent=${posted.posted}`);
+  return Response.json({ ok: true, matched_api_id: apiId, already_in_chat: !posted.posted }, { status: 200 });
 }
 
 /* PATCH /api/veo/[id] — UNDO A DISMISS, and nothing else.
@@ -136,9 +149,12 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
   const reason = typeof body.queue_reason === "string" && body.queue_reason.length <= 64 ? body.queue_reason : null;
 
+  /* THE REASON IT WAS WAITING ON IS NOW KEPT ON THE ROW (prior_queue_reason, 0291), so undo works after a
+   * reload and for films marked done in bulk. The caller's value still wins when it sends one. */
+  const prior = await supabase.from("veo_recordings").select("prior_queue_reason").eq("id", id).maybeSingle();
   const upd = await supabase
     .from("veo_recordings")
-    .update({ status: "queued", queue_reason: reason, updated_at: new Date().toISOString() })
+    .update({ status: "queued", queue_reason: reason ?? (prior.data?.prior_queue_reason as string | null) ?? null, done_reason: null, prior_queue_reason: null, updated_at: new Date().toISOString() })
     .eq("id", id)
     .eq("status", "dismissed") // a posted row is unreachable: nothing here can un-post a film
     .select("id")
@@ -165,11 +181,15 @@ export async function DELETE(req: Request, ctx: Ctx) {
     return Response.json({ error: "Invalid id" }, { status: 400 });
   }
 
+  const before = await supabase.from("veo_recordings").select("queue_reason").eq("id", id).maybeSingle();
   const upd = await supabase
     .from("veo_recordings")
     .update({
       status: "dismissed",
       queue_reason: null,
+      // Done WITHOUT being posted, by a person; what it was waiting on is kept so it can be put back.
+      done_reason: "dismissed_by_staff",
+      prior_queue_reason: (before.data?.queue_reason as string | null) ?? null,
       updated_at: new Date().toISOString(),
     })
     .eq("id", id)

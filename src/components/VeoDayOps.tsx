@@ -407,6 +407,10 @@ type RecentRow = {
   candidateApiIds: number[]; parsedCode: string | null; parsedMatchDate: string | null;
   parsedTimeMinutes: number | null; slug: string; city: string | null;
   match: { apiId: number; name: string; venue: string | null; city: string | null; day: string | null } | null;
+  /* FROM VEO'S OWN RECORD (Ryan, 2026-12-30): the camera that filmed it, when it started in that camera's
+   * city, and what camera matching makes of a film still waiting. The title no longer has to carry any of it. */
+  camera?: string | null; cameraStart?: string | null; cameraDay?: string | null;
+  suggest?: { action: "post" | "review"; reason: string; movedTo: string | null; matches: { apiId: number; label: string }[] } | null;
 };
 
 /* ── RE-READING THE TITLE, WHICH IS NOT THE SAME AS RE-DECIDING THE RECORDING ──────────────────
@@ -531,6 +535,20 @@ const QUEUE_REASON_LABEL: Record<string, string> = {
   unknown_code: "no field code in the title",
   field_mismatch: "the field code did not match this day",
   multiple_matches: "more than one match fitted",
+  // Camera matching (lib/veoCamera.ts). Plain words; the row's camera line carries the detail.
+  veo_pending: "waiting for Veo's record",
+  veo_deciding: "being matched now",
+  auto_post_off: "Auto-post is off",
+  new_camera: "new camera, no city set",
+  camera_off: "Auto-post is off for this camera",
+  no_match: "no match at that time",
+  several_matches: "several matches fit",
+  title_other_field: "the title names a different field",
+  camera_moved: "the camera may have moved",
+  title_time_disagrees: "the title's time disagrees with the camera",
+  title_date_disagrees: "the title's date disagrees with the camera",
+  two_cities_needs_title: "the camera covers two cities and the title names no field",
+  post_failed: "the post failed",
 };
 
 export function queueReasonLabel(reason: string | null | undefined): string | null {
@@ -966,9 +984,10 @@ function RecentRowView({ r, open, onToggle, onDone, twins, onOpenChat, media, pl
    * camera-stamp rows: 5 printed a lateness chip (2, 3, 3, 3 and 4 days "(from the title)") measured
    * against the misread date. After this, none do — a stamp has no day, so there is no lag. */
   const titleDate = isCameraStamp(r.subject) ? null : reread?.date ?? null;
-  const rereadRescues = !r.parsedMatchDate && !matchDay && Boolean(titleDate);
-  const source = daySourceOf(matchDay, r.parsedMatchDate ?? titleDate);
-  const day = matchDay ?? r.parsedMatchDate ?? titleDate;
+  const source = daySourceOf(matchDay ?? r.cameraDay ?? null, r.parsedMatchDate ?? titleDate);
+  /* THE CAMERA'S DAY FIRST for a film with no match: it is when the recording actually started, where the
+   * title's date is a reading of what somebody typed. */
+  const day = matchDay ?? r.cameraDay ?? r.parsedMatchDate ?? titleDate;
   const lag = lagDays(r.receivedAt, day);
   const wait = isResolved(r.state) ? null : waitDays(r.receivedAt);
 
@@ -996,6 +1015,23 @@ function RecentRowView({ r, open, onToggle, onDone, twins, onOpenChat, media, pl
       onDone();
     } catch (e) { setDismissErr(e instanceof Error ? e.message : String(e)); }
     finally { setConfirming(false); }
+  };
+  /* ONE TAP ON THE SUGGESTED MATCH (Ryan, 2026-12-30). The button names the match it posts to, so the tap
+   * is the confirmation. One attempt per chat, no retry; a film that covers two back to back matches goes
+   * to the first and then is added to the second (`also`), and the server refuses a repeat into either. */
+  const [posting, setPosting] = useState(false);
+  const postSuggested = async () => {
+    const ms = r.suggest?.action === "post" ? r.suggest.matches : [];
+    if (posting || ms.length === 0) return;
+    setPosting(true); setDismissErr(null);
+    try {
+      await call({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiId: ms[0].apiId }) });
+      for (const m of ms.slice(1)) {
+        await call({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiId: m.apiId, also: true }) });
+      }
+      onDone();
+    } catch (e) { setDismissErr(`${e instanceof Error ? e.message : String(e)}. Refresh to see what posted.`); onDone(); }
+    finally { setPosting(false); }
   };
   const call = async (init: RequestInit, suffix = "") => {
     const res = await authFetch(`/api/veo/${r.id}${suffix}`, init);
@@ -1104,16 +1140,19 @@ function RecentRowView({ r, open, onToggle, onDone, twins, onOpenChat, media, pl
           <small>
             {r.match
               ? <>went into {r.match.name}{r.match.venue ? ` · ${r.match.venue}` : ""}{day ? ` · ${day}` : ""}</>
-              /* WHAT IT READS NOW, AND WHAT IT WAS QUEUED AS — both, never one. The operator needs
-                 to see it is readable today; the struck-through reason is how anyone later knows
-                 what the parser used to do. The stored reason is NOT overwritten to make the row
-                 tidy — nothing on this page writes. */
-              : rereadRescues && reread
-                ? <span data-testid="veo-recent-reread">
-                    reads now as <b>{reread.code}</b> · {longDate(reread.date as string)}{reread.timeLabel ? ` · ${reread.timeLabel}` : ""}
-                    {r.queueReason && <> · queued on arrival as <s data-testid="veo-recent-was">{queueReasonLabel(r.queueReason)}</s>, before the parser learned this shape</>}
-                  </span>
-                : <>went nowhere{r.queueReason ? ` · ${queueReasonLabel(r.queueReason)}` : ""}{day ? ` · for ${day}` : ""}</>}
+              : <>went nowhere{r.queueReason ? ` · ${queueReasonLabel(r.queueReason)}` : ""}{!r.cameraStart && day ? ` · for ${day}` : ""}</>}
+            {/* WHAT THE CAMERA SAYS: which camera, when it started, and the match that fits. */}
+            {(r.camera || r.cameraStart) && (
+              <span data-testid="veo-recent-camera"> · {r.camera ?? "Camera unknown"}{r.cameraStart ? ` · started ${r.cameraStart}` : ""}</span>
+            )}
+            {r.state === "queued" && r.suggest && (
+              <span data-testid="veo-recent-suggest" data-action={r.suggest.action}>
+                {" · "}
+                {r.suggest.action === "post"
+                  ? <>fits <b>{r.suggest.matches.map((m) => m.label).join(" and ")}</b></>
+                  : <>{r.suggest.reason}{r.suggest.movedTo ? ` (title points at ${r.suggest.movedTo})` : ""}{r.suggest.matches.length ? <>: likely <b>{r.suggest.matches.slice(0, 3).map((m) => m.label).join(", ")}</b></> : null}</>}
+              </span>
+            )}
             {twins > 0 && (
               <em className="twin" data-testid="veo-recent-twin"> · {twins} other on this page has the same title</em>
             )}
@@ -1148,6 +1187,14 @@ function RecentRowView({ r, open, onToggle, onDone, twins, onOpenChat, media, pl
               aria-label={`Confirm ${r.subject ?? r.recordingId} went to the right match`}
               onClick={() => void confirmFlag()}>{confirming ? "…" : "Confirm"}</button>
           )}
+          {r.state === "queued" && r.suggest?.action === "post" && r.suggest.matches.length > 0 && (
+            <button type="button" className="btn go" data-testid="veo-recent-post-suggested" disabled={posting}
+              aria-label={`Post ${r.subject ?? r.recordingId} to ${r.suggest.matches.map((m) => m.label).join(" and ")}`}
+              onClick={() => void postSuggested()}>
+              {posting ? "Posting…" : r.suggest.matches.length > 1 ? "Post to both" : "Confirm"}
+            </button>
+          )}
+          {dismissErr && !dismissed && <span className="upwhy" data-testid="veo-recent-err">{dismissErr}</span>}
           {r.state === "queued" && (
             <>
               <button type="button" className="btn" data-testid="veo-recent-assign" onClick={onToggle}>
@@ -1186,23 +1233,9 @@ function RecentAssign({ r, onDone, day: readDay, twins, onOpenChat }: {
   const [picked, setPicked] = useState<string | null>(null);
   // A camera stamp reads as a date and time that are not the match's — see isCameraStamp.
   const stamp = isCameraStamp(r.subject);
-  const target = picked ?? (stamp ? null : readDay);
+  // A camera stamp carries no day of its own, but the camera's own start does.
+  const target = picked ?? (stamp && !r.cameraDay ? null : readDay);
   const reread = useMemo(() => (stamp ? null : rereadTitle(r.subject, r.slug)), [stamp, r.subject, r.slug]);
-  // The same number the collapsed row shows in veo-recent-wait, derived the same way.
-  const wait = waitDays(r.receivedAt);
-  /* A CODE ONLY COUNTS IF SOMETHING SAYS IT NAMES A FIELD. Two sources:
-   *   - the ingest's stored code, UNLESS the ingest itself queued it as unknown_code — that is its
-   *     verdict that the code resolved to no field. Measured: the untitled row stores parsed_code
-   *     "UNTITLED RECORDING" with queue_reason unknown_code, and trusting it printed exactly that.
-   *     A field_mismatch code is a real code on the wrong field, and it did read.
-   *   - a re-read code that is one of the target day's own codes (VeoDayRow.code is the veo_codes
-   *     code whose field_ids contain that match's field). */
-  const codeRead = useMemo(() => {
-    if (stamp) return null;
-    if (r.parsedCode && r.queueReason !== "unknown_code") return r.parsedCode;
-    const codes = new Set((dayData?.rows ?? []).map((x) => x.code));
-    return reread?.code && codes.has(reread.code) ? reread.code : null;
-  }, [stamp, r.parsedCode, r.queueReason, dayData, reread]);
   // The title's own time, re-read. Null when the title has none — the gap is then not invented.
   const titleMinutes = stamp ? null : (reread?.timeMinutes ?? r.parsedTimeMinutes ?? null);
 
@@ -1232,7 +1265,8 @@ function RecentAssign({ r, onDone, day: readDay, twins, onOpenChat }: {
   const rec: VeoDayRecording = {
     id: r.id, recordingId: r.recordingId, subject: r.subject, videoUrl: r.videoUrl,
     receivedAt: r.receivedAt, status: "queued", queueReason: r.queueReason,
-    matchedApiId: null, candidateApiIds: r.candidateApiIds, score: r.score, scoreParts: null,
+    // The camera's likely matches lead the list; the ones stored on arrival follow.
+    matchedApiId: null, candidateApiIds: [...new Set([...(r.suggest?.matches.map((m) => m.apiId) ?? []), ...r.candidateApiIds])], score: r.score, scoreParts: null,
     flagged: false, parsedCode: stamp ? null : (reread?.code ?? r.parsedCode), parsedMatchDate: r.parsedMatchDate,
     // THE RE-READ TIME, so the gap on each candidate is measured against what the title says today.
     parsedTimeLabel: reread?.timeLabel ?? null, parsedTimeMinutes: titleMinutes, postedByUserId: null,
@@ -1250,7 +1284,7 @@ function RecentAssign({ r, onDone, day: readDay, twins, onOpenChat }: {
       {!target && (
         <div data-testid="veo-recent-picker">
           <h4>Which day was this?</h4>
-          <p className="pnote">The title gives no date the parser can read. It arrived {r.receivedAt ? arrivedLabel(r.receivedAt) : "—"}.</p>
+          <p className="pnote">It arrived {r.receivedAt ? arrivedLabel(r.receivedAt) : "at an unknown time"}.</p>
           <div className="pickdays">
             {nearby.map((d) => (
               <button type="button" key={d} className="btn" data-testid={`veo-recent-day-${d}`} onClick={() => setPicked(d)}>
@@ -1269,38 +1303,6 @@ function RecentAssign({ r, onDone, day: readDay, twins, onOpenChat }: {
               <button type="button" className="more" data-testid="veo-recent-repick" onClick={() => { setPicked(null); setDayData(null); }}>Choose another day</button>
             </p>
           )}
-          {/* ── WHAT THE TITLE ACTUALLY READ, AS FACTS ────────────────────────────────────────
-              Ryan: "Anything untitled i have no idea." Every chip here is data the page already
-              held and never showed together. Three of them are the pieces that READ; the fourth is
-              the one that did NOT, and it is marked differently because naming the missing piece is
-              what turns "I have no idea" into a decision — when the date and time read and the
-              field code did not, the candidate list is the whole day and you pick by time.
-
-              A PIECE THAT READ FINE GETS A PLAIN CHIP AND NO APOLOGY, and a title that genuinely
-              carried a code gets NO missing-code chip — three chips is then the right number.
-              The raw queue_reason enum is never printed here.
-
-              AN UNTITLED CAMERA STAMP READS NOTHING. It prints no "read as" date or time — the
-              stamp is not the match's clock, see isCameraStamp — and gets two marked chips, not
-              one: no field code, and no match date or time. */}
-          <div className="parse" data-testid="veo-parse">
-            {reread?.date && <span className="kv" data-testid="veo-parse-date">read as <b>{longDate(reread.date)}</b></span>}
-            {reread?.timeLabel && <span className="kv" data-testid="veo-parse-time">read as <b>{reread.timeLabel}</b></span>}
-            {/* Printing "read as UNTITLED RECORDING" — which the first build did, measured — is the
-                page claiming to have read something it did not. See codeRead for what counts. */}
-            {codeRead
-              ? <span className="kv" data-testid="veo-parse-code">read as <b>{codeRead}</b></span>
-              : <span className="kv miss" data-testid="veo-parse-nocode">no field code in the title</span>}
-            {stamp
-              ? <span className="kv miss" data-testid="veo-parse-notime">no match date or time in the title</span>
-              : !reread && (
-                <span className="kv miss" data-testid="veo-parse-none">
-                  {queueReasonLabel(r.queueReason) ?? "the title could not be read"}
-                </span>
-              )}
-            {wait != null && <span className="kv" data-testid="veo-parse-wait">{waitLabel(wait)}</span>}
-          </div>
-
           {/* THE FILM, BESIDE THE CHOICE. The same player the day view uses — one player, not two. */}
           <div className="assignwrap" data-testid="veo-recent-assignwrap">
             <FilmPlayer rec={rec} fallbackTitle={r.subject ?? r.recordingId} />

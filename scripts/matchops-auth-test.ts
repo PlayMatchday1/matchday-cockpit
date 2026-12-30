@@ -502,6 +502,7 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
     if (/authenticateCrm\b/.test(src)) return "crm";
     if (/authenticateCapability/.test(src)) return "capability";
     if (/VEO_INBOUND_SECRET/.test(src)) return "shared-secret";
+    if (/CRON_SECRET/.test(src)) return "cron-secret"; // ADDED 2026-12-30 with veo/lookup, the first scheduled veo route
     return "NONE";
   };
   // sorted: the walk order is directory order, which is not a fact worth asserting
@@ -509,6 +510,11 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
   is("every /api/veo route is pinned to a named gate (a NONE here is an unauthenticated route)", map, {
     "veo/[id]/flag/route.ts": "crm",         // confirm an inferred placement — one boolean, cannot post
     "veo/[id]/route.ts": "crm",              // resolve a queued review item
+    /* ADDED 2026-12-30. The Veo films tab of Automated posts: switches, cameras, last films. Each also
+     * refuses anyone who is not an admin or an Ops lead, and none is on the city-confined allowlist. */
+    "veo/automation/cameras/[id]/route.ts": "capability",
+    "veo/automation/route.ts": "capability",
+    "veo/automation/shadow/route.ts": "capability",
     "veo/cameras/route.ts": "crm",
     "veo/codes/[id]/route.ts": "capability",  // ITEMISED: was "admin" — now Match Ops
     "veo/codes/route.ts": "capability",       // ITEMISED: was "admin" — now Match Ops
@@ -521,6 +527,8 @@ for (const r of ["list", "detail/[id]", "fields", "matches", "check"]) {
     /* ADDED 2026-10-28. Month view's live counts: re-pulls today onward into the mirror only when
      * it is over 5 minutes old. Same gate as /api/veo/range, the read it refreshes. */
     "veo/live-counts/route.ts": "crm",
+    /* ADDED 2026-12-30. The Veo lookup retry job, every 10 minutes. No session: the cron secret on both verbs. */
+    "veo/lookup/route.ts": "cron-secret",
     /* ADDED 2026-09-01. Re-pulls one week of matches from MatchDay into the mirror for Master
      * Schedule's Refresh. It writes the MIRROR, never MatchDay, so it is gated as a Match Ops
      * action (capability "matchops") rather than as a match write. */

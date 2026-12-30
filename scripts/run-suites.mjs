@@ -419,6 +419,10 @@ const NODE_SUITES = [
   // from the other silently turns "5 days late" into "4" for every film that arrives overnight —
   // which is most of them. Also pins that a hand-assignment is not counted as a post here either.
   "scripts/veo-recent-test.ts",
+  // VEO FILMS MATCHED BY CAMERA AND START TIME (2026-12-30). Which chat a film is posted into, decided
+  // from Veo's own record instead of the title: time zones, late starts, back to back, moved and blank
+  // cameras, the venue tie rules, a film going into a chat once, and Veo being down ending in one alert.
+  "scripts/veo-camera-test.ts",
   // The mirror write-through: only on LANDED, only the read-back value, production only.
   "scripts/mirror-writethrough-test.ts",
   // The Gusto payroll CSV — proves the email alias moved no amount or memo.
