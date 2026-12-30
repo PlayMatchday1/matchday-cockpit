@@ -28,7 +28,7 @@ import { veoCodeRowsToMap } from "@/lib/veoCodes";
 import { recentState, tabOf, type RecentState, type RecentTab } from "@/lib/veoRecent";
 import { timezoneFor } from "@/lib/cityTimezones";
 import { CAMERA_REASON_LABEL, type CameraDecision } from "@/lib/veoCamera";
-import { cameraLabel, clockIn } from "@/lib/veoAutomationText";
+import { cameraLabel, cityName, clockIn } from "@/lib/veoAutomationText";
 import { cameraDecisionsFor } from "@/lib/veoShadow";
 
 export const runtime = "nodejs";
@@ -237,7 +237,7 @@ export async function GET(req: Request) {
           .map((y) => ({ apiId: y.id, label: `${y.m!.field_title ?? "Match"} · ${clockIn(Date.parse(String(y.m!.start_date_utc)), timezoneFor(y.m!.city_identifier) ?? "America/Chicago", false)}` }));
         // A post that lost a match to the city filter is no longer a whole answer: offer it as likely, not as one tap.
         const whole = d.action === "post" && matches.length === d.apiIds.length;
-        r.suggest = { action: whole ? "post" : "review", reason: CAMERA_REASON_LABEL[d.reason], movedTo: d.movedTo ? (CITY_CODE_TO_DISPLAY[d.movedTo] ?? d.movedTo) : null, matches };
+        r.suggest = { action: whole ? "post" : "review", reason: CAMERA_REASON_LABEL[d.reason], movedTo: d.movedTo ? cityName(d.movedTo) : null, matches };
       }
     } catch (e) {
       console.error("[veo:recent] camera suggestions failed", e);

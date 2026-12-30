@@ -1140,7 +1140,9 @@ function RecentRowView({ r, open, onToggle, onDone, twins, onOpenChat, media, pl
           <small>
             {r.match
               ? <>went into {r.match.name}{r.match.venue ? ` · ${r.match.venue}` : ""}{day ? ` · ${day}` : ""}</>
-              : <>went nowhere{r.queueReason ? ` · ${queueReasonLabel(r.queueReason)}` : ""}{!r.cameraStart && day ? ` · for ${day}` : ""}</>}
+              /* With a camera reading on the row, what the TITLE failed at is no longer the news: the
+                 camera line that follows says where it fits or why it needs a person. */
+              : <>went nowhere{!r.suggest && r.queueReason ? ` · ${queueReasonLabel(r.queueReason)}` : ""}{!r.cameraStart && day ? ` · for ${day}` : ""}</>}
             {/* WHAT THE CAMERA SAYS: which camera, when it started, and the match that fits. */}
             {(r.camera || r.cameraStart) && (
               <span data-testid="veo-recent-camera"> · {r.camera ?? "Camera unknown"}{r.cameraStart ? ` · started ${r.cameraStart}` : ""}</span>
