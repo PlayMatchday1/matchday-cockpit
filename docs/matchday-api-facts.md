@@ -10844,3 +10844,63 @@ Branch `feature/1.93-ladders`, local only. Backend read at 4e912dc8.
   dots drawn 2.2 s after the click, panning 17 ms a frame, two frames over 200 ms on a zoom (the longest 583 ms).
 - **Not exercised:** a real save or remove at this size (the made-up pins were never written), and the paged read
   with more than 1,000 rows in the table.
+
+## One number and a switch: what players see on a waiting 1.93 match (staging, 2026-12-29)
+
+Branch `feature/show-now`. Backend: `release/1.93-fixes` in `~/Code/backend-ship` (the feature is 4b075a44, the backend
+calls it "Show now"; on production in 2cddbd75 per Ryan, not read here). Design: Figma 23745:3966. The Show now BUTTON
+of earlier the same day (891e953) was never pushed and is replaced by this.
+
+- `GET admin/matches/:id/players-needed` on staging carries the new keys. Evidence: staging 14175 through
+  `/api/matchday/staging/matches/14175/players-needed`, read `waitingForMinimum: true, minPlayers: 10, realPlayers: 2,
+  fakePlayers: 6, neededNow: 2, showNow: false, showNowInForce: false, showNowRefused: "Show now can't be turned on
+  for this match: its city uses card holds. It only works where players pay when they join."` A made match (14174,
+  14176) read `waitingForMinimum: false` with the same refusal sentence.
+- **`PUT admin/matches/:id/show-now` has still never been sent by the Clubhouse to any API.** Every waiting match on
+  staging is in Austin, which uses card holds, so the route stops on the reading's refusal before writing (409, the
+  card holds sentence; staging 14175). Houston, Los Angeles and New York keep today's payments on staging but had no
+  match in the next 16 days. The answer shape of the PUT, and that the reading says `waitingForMinimum: false,
+  fakeLimit: null, shown: { counted: real + fake, moreToPlay: 0 }` while it is in force, are from the backend's code
+  only (`matches.service.ts` `setShowNow`, `playersNeededOf`; `hold-rules.ts` `fakePlayersMustWait`).
+- Refusals are 403 `{ message, errorCode }`: SHOW_NOW_NEEDS_193, SHOW_NOW_NOT_WITH_CARD_HOLDS, SHOW_NOW_NOT_WAITING
+  (`hold-rules.ts` 116 to 139). Off is never refused. `showNowRefused` on the reading is the `message` of the same
+  three, with no code. The screen says each in its own words (`src/lib/playersNeeded.ts` `seeRefusal`), by code or by
+  the sentence. A real 403 was not seen.
+- **The admin match LIST rows carry `holdState` on staging.** Evidence: `/api/matchday/staging/gameday` for
+  2026-12-29 and 2026-12-30 after `trimMatch` began passing it on: 14173, 14174, 14176, 14177 `ON`; 14175 `WAITING`;
+  14172, 14214 `CANCELLED`; matches on today's rules had none. Whether PRODUCTION's list rows carry it is UNKNOWN
+  (production `GET /admin/matches/21668` sent `holdState: null` on the single match, 2026-12-28). If production's
+  list does not send it, no row there is read as made and the countdown is what it was.
+- **The row's "cancels in" countdown** is `kickoff (startDateUtc) minus autoCanceledMinutes, minus now`, and is shown
+  only when the match is still to come, not cancelled, `autoCanceled` is true and real players (`_count.players`
+  minus `_count.fakePlayers`) are under `minPlayerCount` (`gamedayModel.ts` `showsDeadline`, `atRisk`, `short`,
+  `minsToDeadline`). It now also needs the match NOT to be made (`isMade`: `holdRules` true and `holdState` "ON").
+- **Why a made match gets no countdown.** At its deadline the backend counts a made match against the LOWER of its
+  current minimum and the minimum it was made at; a minimum raised afterwards never cancels it; players leaving
+  below the minimum it was made at still can (backend `hold-clock.service.ts` `checkMadeMatchAtDeadline`;
+  `matches.service.ts` `keepMadeMinimum`). The minimum it was made at is kept in `stripe_handled_events`
+  (`made-minimum:N`) and is in no API answer. So for a made match under its current minimum the Clubhouse CANNOT
+  tell "will cancel" from "will not". NEEDED FROM THE BACKEND: on the list row (or the reading), the minimum a made
+  match is judged against at its deadline, or a plain "cancels at the deadline as it stands" boolean. Until then a
+  made row shows GAME ON and no countdown, and a made match that really will cancel is not flagged by the chip.
+- **A made match cannot go back to waiting.** No endpoint does it. To play is locked on a made match
+  (`canGoBackToWaiting` returns false). NEEDED FROM THE BACKEND: the endpoint; a key on the players-needed reading
+  saying whether THIS match can be taken back and, if not, why (as `showNowRefused` does); what its answer body is;
+  and what it does to charges already taken and to "Game on" already sent.
+- A lower minimum on a waiting match that the real players already meet makes it at once. The row reads the match
+  fresh (one GET) before a LOWER "Cancels below" on a hold-rules match and asks first (`makesMatchNow`). Evidence,
+  staging 14175 (2 real): 10 to 3 saved with no question and stayed WAITING (then put back to 10, LANDED, read back
+  10); 10 to 2 asked "This makes the match now and sends Game on to 2 players..." and sent nothing; "Do not save"
+  sent nothing. The yes was NOT pressed on staging: it would have made a real staging match. A read that failed
+  (one 15 second staging timeout, HTTP 500) saved nothing and said so.
+- That the backend makes the match and sends "Game on" on such a save was not read in its code here; it is Ryan's
+  statement. The staff app's Adjust route, the match panel and the full editor save a minimum without this question.
+- The Clubhouse write: `PUT /api/matchday/{env}/matches/{id}/show-now`, `editMatches` inside `assertMatchInScope`,
+  one write through `recordWrite`, never retried; LANDED is the re-read's `showNow` being what was sent.
+- The switched-on row (state 2 of the design), its line and its LANDED line were drawn in the running page on
+  localhost:3015 with the PUT answered inside the browser (no request left the page): "Players see GAME ON. It
+  still cancels at 5:30 PM if under 10 real players." for a 6:30 PM kickoff with 60 minutes.
+- While the box is "To play now" the spots left number cannot be changed from Adjust; the ladder is still in the
+  match panel. The native staff app has neither the switch nor a To play number (`~/Code/clubhouse-app-193`
+  `src/ui/AdjustSheet.tsx`); the Clubhouse route it calls accepts `moreToPlay` (4de1cb6) and shows what players see
+  (`shown.moreToPlay`), where this box shows the saved setting (`neededNow`) as the website did before.

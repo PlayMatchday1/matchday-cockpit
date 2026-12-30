@@ -326,6 +326,9 @@ const NODE_SUITES = [
   "scripts/framing-saver-test.ts",
   // The staff app's one control on a 1.93 match: more to play while it waits for its minimum, spots left otherwise.
   "scripts/more-to-play-test.ts",
+  // One number and a switch for what players see: the switch's positions, which number the box holds, the question
+  // before a minimum that makes the match, the refusals, and the cancels-in countdown on a made match.
+  "scripts/show-now-test.ts",
   // THE PLAYER CHATS CONTEXT PANE. Every section header states its section's answer while shut, so
   // the summaries must be DERIVED from the rows under them — a header written separately goes stale
   // silently on a pane whose job is answering a billing question. Also rations the colour (a clean

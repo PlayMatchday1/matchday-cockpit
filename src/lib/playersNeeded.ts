@@ -17,6 +17,17 @@ export type PlayersNeeded = {
   fakePlayers: number | null;
   /** "N more to play" as players see it now (the server's shown.moreToPlay). Null once the match is made. */
   moreToPlay: number | null;
+  /* SHOW NOW (Ryan, 2026-12-29; backend docs/1.93-show-now.md, 4b075a44). All read as sent. */
+  /** Staff's setting. NULL: this API does not send it, so there is no Show now here at all. */
+  showNow: boolean | null;
+  /** The setting acts on the match now: players see it as made. waitingForMinimum is then FALSE. */
+  showNowInForce: boolean;
+  /** Why it cannot be turned on, in the backend's words; null when it can (read only with showNow not null). */
+  showNowRefused: string | null;
+  /** Players counted as in, as players see it (the server's shown.counted): real plus fake while shown now. */
+  shownCounted: number | null;
+  /** Real players still needed, whatever players are shown; null when nothing is waited for. */
+  realMoreToPlay: number | null;
 };
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -34,7 +45,105 @@ export function pickPlayersNeeded(raw: unknown): PlayersNeeded | null {
     waitingForMinimum: r.waitingForMinimum,
     minPlayers: num(r.minPlayers), realPlayers: num(r.realPlayers), fakePlayers: num(r.fakePlayers),
     moreToPlay: num(shown?.moreToPlay),
+    showNow: typeof r.showNow === "boolean" ? r.showNow : null,
+    showNowInForce: r.showNowInForce === true,
+    showNowRefused: typeof r.showNowRefused === "string" && r.showNowRefused.trim() ? r.showNowRefused : null,
+    shownCounted: num(shown?.counted),
+    realMoreToPlay: num(r.realMoreToPlay),
   };
+}
+
+/* ── ONE NUMBER, AND A SWITCH FOR WHAT PLAYERS SEE (Ryan, 2026-12-29; Figma 23745:3966) ────────
+ * The Adjust row has ONE number box and a "Players see" switch with two positions, To play and Spots left.
+ *   waiting for players, To play     the box is "To play now" and saves the spots to make number
+ *   waiting, switched to Spots left  PUT admin/matches/:id/show-now { on: true }: players see GAME ON with spots
+ *                                    left, the box is "Spots left now"; To play again sends { on: false }
+ *   really made                      Spots left, and To play is locked: no endpoint takes a made match back
+ * While the switch is on Spots left for a waiting match the backend answers waitingForMinimum FALSE (the Spots
+ * to make ladder is not acting), so every question here is asked of the reading as a whole, never of
+ * waitingForMinimum alone. Nothing is worked out that the server has not said. */
+type SeeBits = Pick<PlayersNeeded, "waitingForMinimum" | "showNow" | "showNowInForce" | "showNowRefused">;
+/** "sel": the position players are on. "tap": can be chosen. "locked": drawn greyed, does nothing, `why` says why. */
+export type SegState = "sel" | "tap" | "locked";
+export type PlayersSee = { toPlay: SegState; spotsLeft: SegState; why: string | null };
+
+export const NO_SHOW_NOW_HERE = "This MatchDay API cannot show spots left before a match is made yet.";
+export const MADE_IS_MADE = "This match is made. Taking a made match back to waiting is not available yet.";
+
+/* TAKING A MADE MATCH BACK TO WAITING (Figma state 4). No backend endpoint does it yet, so this is false for every
+ * match and To play is locked on a made one. When the endpoint is live: return what the reading says about THIS
+ * match (it has to say so itself, see docs/matchday-api-facts.md "One number and a switch"), and playersSee,
+ * the board's switch handler and the route need nothing else changed but the write behind the tap. */
+export const canGoBackToWaiting = (_p: SeeBits): boolean => false;
+
+/** The switch on this match, or null where there is none: no reading (a match on today's rules, or an API
+ *  without 1.93). */
+export function playersSee(p: SeeBits | null | undefined): PlayersSee | null {
+  if (!p) return null;
+  if (p.showNowInForce) return { toPlay: "tap", spotsLeft: "sel", why: null };
+  if (p.waitingForMinimum) {
+    return p.showNow === null ? { toPlay: "sel", spotsLeft: "locked", why: NO_SHOW_NOW_HERE } : { toPlay: "sel", spotsLeft: "tap", why: null };
+  }
+  return canGoBackToWaiting(p) ? { toPlay: "tap", spotsLeft: "sel", why: null } : { toPlay: "locked", spotsLeft: "sel", why: MADE_IS_MADE };
+}
+
+/** Which number the one box holds: "toPlay" only while the match waits and players see "more to play". */
+export const adjustNumber = (p: SeeBits | null | undefined): "toPlay" | "spotsLeft" =>
+  p && p.waitingForMinimum && !p.showNowInForce ? "toPlay" : "spotsLeft";
+
+/** The match is still really waiting for its minimum, whichever number players are shown. */
+export const reallyWaiting = (p: SeeBits | null | undefined): boolean => !!p && (p.waitingForMinimum || p.showNowInForce);
+
+/** The line under the row while a waiting match shows spots left. `at`: the auto-cancel clock ("3:45 PM"). */
+export const gameOnLine = (at: string, min: number): string =>
+  `Players see GAME ON. It still cancels at ${at || "its deadline"} if under ${min} real players.`;
+
+/* A LOWER "CANCELS BELOW" THAT THE REAL PLAYERS ALREADY MEET makes a waiting match at once, and "Game on" goes
+ * to its players. Asked before the save, from a reading taken for the save. Null: nothing to confirm. */
+export function makesMatchNow(p: (SeeBits & Pick<PlayersNeeded, "realPlayers">) | null | undefined, newMin: number): { players: number; question: string } | null {
+  if (!reallyWaiting(p) || p!.realPlayers == null || p!.realPlayers < newMin) return null;
+  const n = p!.realPlayers;
+  return { players: n, question: `This makes the match now and sends Game on to ${n} player${n === 1 ? "" : "s"}. It cannot be undone by raising the minimum again.` };
+}
+
+/* THE BACKEND'S REFUSALS, IN THIS SCREEN'S WORDS. Its own sentences say "Show now", a name no control here has.
+ * By errorCode (a 403), or by the sentence the reading carried (showNowRefused: the message of the same three,
+ * backend hold-rules.ts at 4b075a44). Anything else is shown as the backend worded it. */
+export const SEE_REFUSALS: Record<string, string> = {
+  SHOW_NOW_NOT_WITH_CARD_HOLDS: "This match's city uses card holds, so players cannot be shown spots left before it is made. That only works where players pay when they join.",
+  SHOW_NOW_NOT_WAITING: "This match is not waiting for players any more, so it shows spots left already.",
+  SHOW_NOW_NEEDS_193: "This match is not on the 1.93 rules, so players always see spots left.",
+};
+const SENTENCE_CODE: [RegExp, string][] = [
+  [/uses card holds/i, "SHOW_NOW_NOT_WITH_CARD_HOLDS"],
+  [/while a match waits for its minimum/i, "SHOW_NOW_NOT_WAITING"],
+  [/on the 1\.93 rules/i, "SHOW_NOW_NEEDS_193"],
+];
+export function seeRefusal(code: string | null | undefined, message: string | null | undefined): string | null {
+  const c = code && SEE_REFUSALS[code] ? code : SENTENCE_CODE.find(([re]) => re.test(message ?? ""))?.[1];
+  return c ? SEE_REFUSALS[c] : (message ?? "").trim() || null;
+}
+
+export type ShowNowVerdict = { s: "landed" | "failed"; msg: string };
+const spots = (n: number) => `${n} spot${n === 1 ? "" : "s"} left`;
+
+/** The line after the switch is tapped, from the match read back. `capacity`: the match's total spots, for what
+ *  players see. LANDED only when the read-back says what was asked for; anything else is NOT APPLIED with why. */
+export function showNowVerdict(on: boolean, after: PlayersNeeded | null, capacity: number | null): ShowNowVerdict {
+  if (!after || after.showNow === null) {
+    return { s: "failed", msg: "NOT APPLIED: MatchDay answered, but the match could not be read back with what players see on it. Reload and check." };
+  }
+  const fk = after.fakePlayers == null ? "" : ` \u00b7 ${after.fakePlayers} fake`;
+  const why = seeRefusal(null, after.showNowRefused);
+  if (on) {
+    if (!after.showNow) return { s: "failed", msg: `NOT APPLIED: ${why ?? "MatchDay answered, but players still see more to play."}` };
+    if (!after.showNowInForce) return { s: "failed", msg: `NOT APPLIED: it is saved, but it is not acting on this match. ${why ?? SEE_REFUSALS.SHOW_NOW_NOT_WAITING}` };
+    const left = capacity != null && after.shownCounted != null ? Math.max(0, capacity - after.shownCounted) : null;
+    return { s: "landed", msg: `LANDED: players now see GAME ON, ${left == null ? "spots left" : spots(left)}${fk}` };
+  }
+  if (after.showNow || after.showNowInForce) return { s: "failed", msg: "NOT APPLIED: MatchDay answered, but players still see spots left." };
+  if (!after.waitingForMinimum) return { s: "landed", msg: `LANDED: this match is not waiting for players any more, so players see spots left${fk}` };
+  return { s: "landed", msg: `LANDED: players now see ${after.moreToPlay ?? "\u2013"} more to play${fk}` };
 }
 
 /** The lowest value the "Spots to make now" stepper offers. The backend refuses 0. */

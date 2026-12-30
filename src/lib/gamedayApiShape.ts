@@ -56,6 +56,10 @@ export function trimMatch(m: Raw) {
      * Spots to make reading (players-needed) only when this is true: no other match can be waiting for its
      * minimum, so no other match costs a request. */
     ...(typeof m.holdRules === "boolean" ? { holdRules: m.holdRules } : {}),
+    /* THE BACKEND'S OWN MARK THAT A 1.93 MATCH IS MADE: holdState WAITING, ON or CANCELLED (schema.prisma
+     * MatchHoldState). Passed on only as a string, so a row without it stays without it. The row's "cancels in"
+     * countdown reads it (gamedayModel isMade): a made match is not judged on its current minimum. */
+    ...(typeof m.holdState === "string" ? { holdState: m.holdState } : {}),
     isAutoBump: !!m.isAutoBump, category: (m.category as string) ?? null, type: (m.type as string) ?? null,
     /* FREE FIRST MATCH (backend 1.89). Passed through ONLY as a real boolean: production does not
      * have the field yet, and absent must stay absent — the board marks "Not free" on an explicit

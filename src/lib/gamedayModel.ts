@@ -42,6 +42,8 @@ export type ApiMatch = {
   isAutoBump?: boolean;
   /** On the 1.93 rules (hold rules). ABSENT on an API without them. */
   holdRules?: boolean;
+  /** 1.93: WAITING, ON (made) or CANCELLED, as the API sends it; absent on a row without it. */
+  holdState?: string;
   /** Free first match switch (backend 1.89). ABSENT on a backend without it; only `false` means off. */
   firstMatchFreeEnabled?: boolean;
   category?: string; type?: string;
@@ -584,7 +586,20 @@ export function passesStrip(m: ApiMatch, now: number, key: StripKey | null): boo
  * chip must never appear as a banner, and that is true by construction rather than by review.
  */
 export const showsDeadline = (m: ApiMatch, now: number): boolean =>
-  atRisk(m, now) && autoCancels(m);
+  atRisk(m, now) && autoCancels(m) && !isMade(m);
+
+/**
+ * THE BACKEND HAS MARKED THIS MATCH MADE (1.93: holdRules with holdState ON). Read as sent, never worked out.
+ *
+ * A MADE MATCH IS NOT JUDGED ON ITS CURRENT MINIMUM. At its deadline the backend counts it against the LOWER of
+ * the current minimum and the minimum it was made at (backend hold-clock.service.ts checkMadeMatchAtDeadline;
+ * a minimum raised after it was made never cancels it). The minimum it was made at is not in any answer the
+ * Clubhouse gets, so "real players are under the minimum on screen" does not say a made match will cancel, and
+ * no deadline is shown for one. It CAN still cancel if players left below the minimum it was made at: the row
+ * cannot say so until the API sends that number (docs/matchday-api-facts.md, "One number and a switch").
+ * A row with no holdState (today's rules, or a list that does not send it) is never read as made.
+ */
+export const isMade = (m: ApiMatch): boolean => m.holdRules === true && m.holdState === "ON";
 
 /** Minutes before the auto-cancel deadline at which a short match earns a banner unasked. */
 export const BANNER_LEAD_MINUTES = 90;
