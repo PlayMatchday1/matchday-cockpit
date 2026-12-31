@@ -46,8 +46,10 @@ import { POST as desktopFakesPost } from "@/app/api/matchday/[env]/matches/[id]/
 import { PUT as desktopNeededPut } from "@/app/api/matchday/[env]/matches/[id]/players-needed/route";
 import { PUT as desktopShowNowPut } from "@/app/api/matchday/[env]/matches/[id]/show-now/route";
 import { sheetManagers } from "@/lib/appSheet";
+import { readAppRows } from "@/lib/appPillLive";
+import { appCard } from "@/lib/appPill";
 import { readPlayersNeeded } from "@/lib/playersNeededLive";
-import { appNeeded, appSee, makesMatchNow, moreToPlayRefusal, showNowVerdict, spotsLeftRefusal } from "@/lib/playersNeeded";
+import { appNeeded, appSee, makesMatchNow, moreToPlayRefusal, noStepInForce, showNowVerdict, spotsLeftRefusal } from "@/lib/playersNeeded";
 import { reviewMasked } from "@/lib/reviewAccount";
 import { forwardedAuth } from "@/lib/staffAppForward";
 
@@ -92,13 +94,27 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
     if (!cityAllowed(auth, auth.scopeCityName, typeof city === "string" ? city : null)) {
       return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
     }
-    const reading = await readPlayersNeeded(env, id, m.match);
+    /* ?app=1: THE APP PILL, for a sheet opened from a screen that does not hold it (the Match screen; Ryan,
+     * 2026-12-31). The player list for this match's own day and city, read as Gameday reads it (one list, never the
+     * match by id), beside the reading below and only for a match still to come. Gameday's sheets do not ask: their
+     * rows carry the pill already. */
+    const wantApp = new URL(req.url).searchParams.get("app") === "1";
+    const day = typeof m.match.startDate === "string" ? m.match.startDate.slice(0, 10) : null;
+    const toCome = m.match.isCancelled !== true && Date.parse(String(m.match.startDateUtc)) > Date.now();
+    const cityId = ((m.match.field as Row | undefined)?.city as Row | undefined)?.id;
+    const [reading, app] = await Promise.all([
+      readPlayersNeeded(env, id, m.match),
+      wantApp && toCome && day ? readAppRows(env, day, [{ id: Number(id), cityId: typeof cityId === "number" ? cityId : null }], { sideBySide: 1 }) : null,
+    ]);
+    const appRow = app && !app.error ? app.rows.get(Number(id)) : undefined;
     const needed = appNeeded(reading), see = appSee(reading);
     return Response.json({
       minPlayerCount: m.minPlayerCount, spotsLeft: m.spotsLeft, spotsLeftHighest: Math.max(0, m.capacity - m.real),
       real: m.real, fakes: m.fakes, capacity: m.capacity, readAt: new Date().toISOString(),
       ...(needed ? { playersNeeded: needed } : {}),
       ...(see ? { playersSee: see } : {}),
+      ...(appRow ? { app: appCard(appRow) } : {}),
+      ...(app?.error ? { appError: app.error } : {}),
       // The sheet's manager rows, from the match already read: no further request.
       managers: sheetManagers(m.match),
     }, { headers: { "Cache-Control": "no-store" } });
@@ -144,6 +160,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     if (wrongNumber) {
       const now = appNeeded(needed);
       return Response.json({ error: wrongNumber.error, ...(now ? { playersNeeded: now } : {}) }, { status: wrongNumber.status });
+    }
+    // NO STEP IN FORCE YET: the switch is locked on the sheet, and refused here too. A To play number is not.
+    if (wantSee != null && needed.state === "reading" && noStepInForce(needed.reading)) {
+      const now = appNeeded(needed), seeNow = appSee(needed);
+      return Response.json({ error: "No spots to make step is in force on this match yet. Nothing was changed.", ...(now ? { playersNeeded: now } : {}), ...(seeNow ? { playersSee: seeNow } : {}) }, { status: 409 });
     }
     // ASKED FIRST, only of an app that says it can ask (see the head of this file).
     if (wantMin != null && body && "confirmMakesMatch" in body && body.confirmMakesMatch !== true) {

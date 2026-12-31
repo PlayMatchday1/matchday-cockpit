@@ -18,7 +18,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { envBadge } from "@/lib/matchEnvBadge";
 import { DRAWER_ENV } from "@/lib/matchEnv";
-import { NEEDED_NOW_MIN, neededNowMax, adjustNumber, gameOnLine, makesMatchNow, playersSee, showNowVerdict, type PlayersNeeded } from "@/lib/playersNeeded";
+import { NEEDED_NOW_MIN, neededNowMax, adjustNumber, gameOnLine, makesMatchNow, playersSee, showNowVerdict, storedWords, type NeededStored, type PlayersNeeded } from "@/lib/playersNeeded";
 import { fakesToMake } from "@/lib/match193Fields";
 import { discountOn } from "@/lib/matchDiscount";
 import { appPill, appRowAfterReading, waitlistCountMissing, waitlistTag, type AppRow } from "@/lib/appPill";
@@ -773,7 +773,7 @@ export default function GamedayBoard({
       const fk = typeof j?.fakePlayers === "number" ? ` \u00b7 ${j.fakePlayers} fake` : "";
       setSaveState((p) => ({ ...p, [id]: outcome === "landed"
         ? { s: "landed", msg: `LANDED: ${needed} to play${fk}` }
-        : { s: "failed", msg: `NOT APPLIED: MatchDay answered, but to play now reads ${j?.neededNow ?? "nothing"} rather than ${needed}.` } }));
+        : { s: "failed", msg: `NOT APPLIED: MatchDay answered, but it stored ${storedWords(j?.stored as NeededStored | undefined)} rather than ${needed}.` } }));
       clear();
       await load(date, true);
     } catch (e) {
@@ -2188,6 +2188,8 @@ const CSS = `
 .gdo .gseg.on{background:#1b6b42;color:#fff;cursor:default}
 .gdo .gseg:disabled{opacity:.35;cursor:not-allowed}
 .gdo .gseg.on:disabled{opacity:1;cursor:default}
+/* No step in force yet: the whole switch takes the locked segment's look, the side players are on included. */
+.gdo .gsegs.frz .gseg.on:disabled{opacity:.35;cursor:not-allowed}
 /* The line under the row, and the question before a minimum that makes the match. Both span the row and wrap
    without sizing its columns (the .gdirection rule). */
 .gdo .gacts .gseeline{grid-column:1 / -1;font-size:11px;font-weight:600;color:#733326;overflow-wrap:anywhere;width:0;min-width:100%}
@@ -2779,6 +2781,8 @@ function GdayControls({ m, now, pending, pendingSpots, onStep, onStepSpots,
   const onRules = m.holdRules === true;
   useEffect(() => { if (onRules) onNeedLoad(m.id); }, [onRules, m.id, onNeedLoad]);
   const see = playersSee(needed);
+  // No step in force yet: the switch is greyed and does nothing (playersNeeded.noStepInForce). To play now is not.
+  const frozen = see?.frozen === true;
   const toPlayBox = adjustNumber(needed) === "toPlay";
   const shownNow = !!needed && needed.showNowInForce;
   const savedNeeded = needed?.neededNow ?? null;
@@ -2790,7 +2794,7 @@ function GdayControls({ m, now, pending, pendingSpots, onStep, onStepSpots,
   const busy = saveState?.s === "saving";
   const asking = moved && confirmMin != null && confirmMin.next === shownMin ? confirmMin : null;
   const segTitle = (st: "sel" | "tap" | "locked", sel: string, tap: string) =>
-    !canEdit ? (stepperReason ?? undefined) : st === "locked" ? (see?.why ?? undefined) : st === "sel" ? sel : tap;
+    frozen ? undefined : !canEdit ? (stepperReason ?? undefined) : st === "locked" ? (see?.why ?? undefined) : st === "sel" ? sel : tap;
   return (
     /* ── THE ACTION AREA IS A 2x2 GRID ON DESKTOP, NOT A ROW ────────────────────────────────────
      * Four controls in one row measured 608px - half the banner - and crushed the text: the meta
@@ -2830,15 +2834,15 @@ function GdayControls({ m, now, pending, pendingSpots, onStep, onStepSpots,
         <span className="gstep gsee" data-testid="gday-see" role="group" aria-label="Players see">
           <span className="glab">Players see</span>
           <span className="sp" />
-          <span className="gsegs">
+          <span className={"gsegs" + (frozen ? " frz" : "")}>
             <button type="button" className={"gseg" + (see.toPlay === "sel" ? " on" : "")} data-testid="gday-see-toplay"
               data-state={see.toPlay} aria-pressed={see.toPlay === "sel"}
-              disabled={see.toPlay === "locked" || (see.toPlay === "tap" && (!canEdit || busy))}
+              disabled={frozen || see.toPlay === "locked" || (see.toPlay === "tap" && (!canEdit || busy))}
               title={segTitle(see.toPlay, "Players see how many more players the match needs to be played.", "Go back to showing players how many more the match needs.")}
               onClick={(e) => { stop(e); if (see.toPlay === "tap") onSee(m.id, false); }}>To play</button>
             <button type="button" className={"gseg" + (see.spotsLeft === "sel" ? " on" : "")} data-testid="gday-see-spots"
               data-state={see.spotsLeft} aria-pressed={see.spotsLeft === "sel"}
-              disabled={see.spotsLeft === "locked" || (see.spotsLeft === "tap" && (!canEdit || busy))}
+              disabled={frozen || see.spotsLeft === "locked" || (see.spotsLeft === "tap" && (!canEdit || busy))}
               title={segTitle(see.spotsLeft, "Players see GAME ON and how many spots are left.", "Show players GAME ON and spots left now. The minimum and its deadline do not change.")}
               onClick={(e) => { stop(e); if (see.spotsLeft === "tap") onSee(m.id, true); }}>Spots left</button>
           </span>

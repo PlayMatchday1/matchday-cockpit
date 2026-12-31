@@ -1526,8 +1526,8 @@ export function evidenceText(row: DisputeRow, ev: DisputeEvidence | null, mf: Ma
 /* WHAT A BOOKING'S MONEY SAYS IN THE EVIDENCE (Ryan, 2026-12-31). Only what the booking itself records, never
  * called the match price: that changes after a booking, and codes, offers and rewards lower what was charged.
  *   amount        charged for every spot in the booking, before fees, any part paid with credit included
- *   total_amount  charged to the card, fees and tax included;  credit_amount  paid with MatchDay credit
- * so: amount + fees and tax - credit = the card charge (docs/matchday-api-facts.md).
+ *   total_amount  charged to the card, service fee included;  credit_amount  paid with MatchDay credit
+ * so: amount + service fee - credit = the card charge (docs/matchday-api-facts.md).
  * GUESTS have their own rows, $0 and with no payment intent, so they are found by match and player and belong to
  * the booking made in the same checkout (within a minute; read on our copy: 599 of 627 within 2 seconds, and
  * guests from another attempt were never in the amount). A guest who fits no booking makes the count unknown. */
@@ -1570,7 +1570,7 @@ export function bookingMoneyRows(b: BookingMoney): [string, string][] {
   if (b.promocodeId != null) out.push(["Discount", "A promo code was applied; the amounts here are after it"]);
   const fees = total == null ? null : total + credit - amount;
   if (total != null && fees != null && fees >= 0) out.push(["How it adds up",
-    `${money(amount)} before fees${fees > 0 ? ` + ${money(fees)} fees and tax` : ""}${credit > 0 ? ` - ${money(credit)} MatchDay credit used` : ""} = ${money(total)} charged`]);
+    `${money(amount)} before fees${fees > 0 ? ` + ${money(fees)} service fee` : ""}${credit > 0 ? ` - ${money(credit)} MatchDay credit used` : ""} = ${money(total)} charged`]);
   else {
     out.push(["Before fees", money(amount)]);
     if (credit > 0) out.push(["MatchDay credit used", money(credit)]);

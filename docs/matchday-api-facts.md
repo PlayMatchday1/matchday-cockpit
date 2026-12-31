@@ -11274,7 +11274,7 @@ what it did before while no normal price exists.
   What a cancelled match's roster rows say about amounts after the cancel is UNKNOWN (not read).
 - **Disputes evidence** (`disputesModel.ts bookedSpots`, `pricePerSpotCents`, `bookingMoneyRows`; after the review of
   2026-12-31): never a "match price". It says "Price charged per spot, before fees", the spots, that a promo code was
-  applied, and a sum: amount before fees + fees and tax - credit = charged. Guests are found by match and player (their
+  applied, and a sum: amount before fees + service fee - credit = charged. Guests are found by match and player (their
   rows have no payment intent) in the same checkout, within a minute; abandoned (WAITING) ones are not counted. The price
   per spot of a host with guests is given only when the amount is exactly a price of the match for every spot. Run over our
   copy of the 396 matches of the three weeks to 2026-12-31, 3,643 paid USD bookings: every one of the 3,388 with a card

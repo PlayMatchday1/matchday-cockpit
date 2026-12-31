@@ -9,7 +9,7 @@
  * Also the city directory's two filters, because "Philadelphia appears, El Paso and New York do
  * not" is the whole of what Ryan asked the city lists to do (2026-10-28).
  */
-import { newMatchTemplate, newMatchBody, missingForNewMatch, NEW_MATCH_TEAMS, autoCancelLeadOnSwitch, tournamentPrefill } from "../src/lib/newMatchFromField";
+import { newMatchTemplate, newMatchBody, missingForNewMatch, NEW_MATCH_TEAMS, autoCancelLeadOnSwitch, tournamentPrefill, copiedAutoCancelMinutes } from "../src/lib/newMatchFromField";
 import { minPlayers4Help } from "../src/lib/match193Fields";
 import { buildCityDirectory, citiesWithFields, fieldFormCities } from "../src/lib/cityDirectory";
 import { timezoneFor } from "../src/lib/cityTimezones";
@@ -73,6 +73,19 @@ is("  on, lead 0 -> 60", autoCancelLeadOnSwitch(true, 0), 60);
 is("  on, an existing 75 is kept", autoCancelLeadOnSwitch(true, 75), null);
 is("  on, an existing 90 is kept", autoCancelLeadOnSwitch(true, 90), null);
 is("  off changes no lead", autoCancelLeadOnSwitch(false, ""), null);
+
+console.log("\nA COPY: THE OLD 75 BECOMES 60 IN A US CITY, NOTHING ELSE MOVES (Ryan, 2026-12-31)");
+is("  Austin, 75 -> 60", copiedAutoCancelMinutes(75, "Austin"), 60);
+is("  San Antonio, \"75\" as text -> 60", copiedAutoCancelMinutes("75", "San Antonio"), 60);
+is("  Austin, 60 stays 60", copiedAutoCancelMinutes(60, "Austin"), 60);
+is("  Austin, 90 is kept", copiedAutoCancelMinutes(90, "Austin"), 90);
+is("  Austin, 20 is kept", copiedAutoCancelMinutes(20, "Austin"), 20);
+is("  Austin, 0 is kept", copiedAutoCancelMinutes(0, "Austin"), 0);
+is("  Austin, blank is kept", copiedAutoCancelMinutes(null, "Austin"), null);
+is("  Warsaw, 75 is kept", copiedAutoCancelMinutes(75, "Warsaw"), 75);
+is("  Warsaw by its code, 75 is kept", copiedAutoCancelMinutes(75, "WAW"), 75);
+is("  a city that was not read, 75 is kept", copiedAutoCancelMinutes(75, null), 75);
+is("  an empty city, 75 is kept", copiedAutoCancelMinutes(75, "  "), 75);
 
 console.log("\nTHE CITY DIRECTORY — Philadelphia in, El Paso and New York out, Warsaw unchanged");
 // Shaped as GET /cities and /admin/fields answered on 2026-10-28 (trimmed to what is read).

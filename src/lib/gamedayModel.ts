@@ -175,8 +175,8 @@ export function deadlineClock(m: ApiMatch): string {
 }
 // The standard auto-cancel lead. A row states its lead only when it DIFFERS from this; the
 // mechanism ("auto-cancels this many minutes before kickoff") is stated ONCE in the legend
-// (Phase 21 §7e), not repeated identically on every row.
-export const STD_LEAD = 75;
+// (Phase 21 §7e), not repeated identically on every row. 60 since 1.93 (Ryan, 2026-12-31); it was 75.
+export const STD_LEAD = 60;
 export const tzAbbr = (m: ApiMatch): string => m.field?.city?.timeZone?.abbr?.trim() || "";
 // The date the operator files this match under — its LOCAL wall-clock calendar date
 // (YYYY-MM-DD), which is exactly how the API's fromDate/toDate filter bounds it.

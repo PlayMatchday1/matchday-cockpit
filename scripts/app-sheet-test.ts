@@ -3,7 +3,7 @@
  * (src/lib/playersNeeded.ts); the manager rows carry Manager Pay's own rate; the waitlist is the panel's model.
  * Source checks sit beside them because the routes' guards and what they write cannot be seen from a unit. */
 import { readFileSync } from "node:fs";
-import { appNeeded, appSee, appMakes, pickPlayersNeeded, playersSee, adjustNumber, makesMatchNow, MADE_IS_MADE, type NeededRead } from "../src/lib/playersNeeded";
+import { appNeeded, appSee, appMakes, neededLanded, neededStored, noStepInForce, storedWords, pickPlayersNeeded, playersSee, adjustNumber, makesMatchNow, MADE_IS_MADE, type NeededRead } from "../src/lib/playersNeeded";
 import { sheetManagers, sheetWaitlist } from "../src/lib/appSheet";
 import { payAmount } from "../src/lib/managerPayCompute";
 import { pickWaitlist } from "../src/lib/waitlistModel";
@@ -13,6 +13,7 @@ const is = (m: string, got: unknown, want: unknown) => {
   if (JSON.stringify(got) === JSON.stringify(want)) { pass++; console.log(`  ✓ ${m}`); }
   else { fails.push(m); console.log(`  ✗ ${m} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`); }
 };
+const strip = (f: string) => readFileSync(f, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\/?\*)/.test(l)).join("\n");
 // Production 21934 as read on 2026-12-31: waiting, 3 real, minimum 11, Show now off and allowed.
 const waiting = { matchId: 21934, markInForce: 12, neededNow: 2, waitingForMinimum: true, minPlayers: 11, realPlayers: 3, fakePlayers: 6, fakeLimit: 6,
   shown: { counted: 9, moreToPlay: 2 }, showNow: false, showNowInForce: false, showNowRefused: null, realMoreToPlay: 8 };
@@ -31,6 +32,32 @@ is("a match on today's rules is sent nothing at all: no switch", [appNeeded({ st
 is("a reading that could not be taken says so and sends no switch", [appNeeded({ state: "unreadable", error: "x" })?.waitingForMinimum, appSee({ state: "unreadable", error: "x" })], [null, null]);
 is("the switch rides beside the reading the live app was built on, which keeps its own keys", Object.keys(appNeeded(read(waiting)) ?? {}).sort(), ["fakePlayers", "highest", "lowest", "markInForce", "minPlayers", "moreToPlay", "neededNow", "realPlayers", "waitingForMinimum"]);
 is("what the app read before this is still there, unchanged", [sent(waiting).waitingForMinimum, sent(waiting).moreToPlay, sent(waiting).lowest, sent(waiting).highest, sent(waiting).minPlayers, sent(waiting).realPlayers, sent(waiting).fakePlayers], [true, 2, 1, 8, 11, 3, 6]);
+
+/* NO STEP IN FORCE YET. Production 22359 on 2026-12-31, five days out: markInForce null, steps 2,2,2,2,2, 0 fake and
+ * 10 more to play. Spots left on then off left 8 fake and 2 more to play, and nothing took it back. */
+console.log("\nno step in force yet: the switch is locked, the To play number is not");
+const far = { ...waiting, markInForce: null, neededNow: null, realPlayers: 0, fakePlayers: 0, minPlayers: 10, shown: { counted: 0, moreToPlay: 10 }, ladder: { fakeNeeded36h: 2, fakeNeeded24h: 2, fakeNeeded12h: 2, fakeNeeded6h: 2, fakeNeeded3h: 2 } };
+is("waiting with no step in force: both sides locked, the side players are on still shown, no reason given", sent(far).see, { toPlay: "sel", spotsLeft: "locked", why: null, frozen: true });
+is("  the same match shown spots left: To play is locked too, so it cannot be flipped back into the fill", sent({ ...far, waitingForMinimum: false, showNow: true, showNowInForce: true }).see, { toPlay: "locked", spotsLeft: "sel", why: null, frozen: true });
+is("  the control: the same match with a step in force is not locked", [sent({ ...far, markInForce: 36 }).see, noStepInForce(pickPlayersNeeded({ ...far, markInForce: 36 }))], [{ toPlay: "sel", spotsLeft: "tap", why: null }, false]);
+is("  a made match is not this case: its own lock and reason stay", sent({ ...made, markInForce: null }).see, { toPlay: "locked", spotsLeft: "sel", why: MADE_IS_MADE });
+is("  the number is still to play, and Cancels below has no part in the lock", [sent(far).number, "frozen" in (sent(far).makes as object ?? {})], ["toPlay", false]);
+const board = readFileSync("src/components/GamedayBoard.tsx", "utf8");
+is("the website's row: both segments are off when locked, greyed, with no title", [
+  board.includes('disabled={frozen || see.toPlay === "locked"'), board.includes('disabled={frozen || see.spotsLeft === "locked"'),
+  board.includes("frozen ? undefined : !canEdit ?"), board.includes(".gdo .gsegs.frz .gseg.on:disabled{opacity:.35;cursor:not-allowed}")], [true, true, true, true]);
+is("  To play now stays usable there: its buttons do not read the lock", [board.includes("disabled={!canEdit || shownNeeded == null || shownNeeded <= NEEDED_NOW_MIN}"), board.includes("disabled={!canEdit || (shownNeeded != null && shownNeeded >= neededNowMax(needed!))}"), /gday-make-(down|up)"[^>]*\n\s*disabled=\{[^}]*frozen/.test(board)], [true, true, false]);
+is("  Cancels below stays usable: its buttons do not read the lock", /data-testid="gday-step-(down|up)"[^>]*\n\s*disabled=\{[^}]*frozen/.test(board), false);
+
+console.log("\nthe To play verdict reads what MatchDay stored");
+is("a step in force: landed when it is the number sent", [neededLanded({ ...waiting, neededNow: 3, markInForce: 12 }, 3), neededLanded({ ...waiting, neededNow: 2, markInForce: 12 }, 3)], [true, false]);
+is("no step in force, every step written: landed, though neededNow reads nothing", neededLanded({ ...far, ladder: { fakeNeeded36h: 9, fakeNeeded24h: 9, fakeNeeded12h: 9, fakeNeeded6h: 9, fakeNeeded3h: 9 } }, 9), true);
+is("  the old judgement of the same answer was not applied", pickPlayersNeeded({ ...far })?.neededNow === 9, false);
+is("  the steps as they were: not landed, and the line says what is stored", [neededLanded(far, 9), storedWords(neededStored(far))], [false, "steps 2, 2, 2, 2, 2"]);
+is("  one step differing is not landed", neededLanded({ ...far, ladder: { fakeNeeded36h: 9, fakeNeeded24h: 9, fakeNeeded12h: 9, fakeNeeded6h: 9, fakeNeeded3h: 2 } }, 9), false);
+is("the line's words: the step in force, the steps, or nothing", [storedWords({ neededNow: 3, steps: [3, 3, 3, 3, 3] }), storedWords({ neededNow: null, steps: [9, 9, null, 9, 9] }), storedWords({ neededNow: null, steps: null }), storedWords(undefined)], ["3", "steps 9, 9, none, 9, 9", "nothing", "nothing"]);
+const pn = strip("src/app/api/matchday/[env]/matches/[id]/players-needed/route.ts");
+is("the route judges and answers with what was stored", [pn.includes("applied: (_b, after) => neededLanded(after, needed)"), pn.includes("stored: neededStored(afterRaw)"), board.includes("but it stored ${storedWords(j?.stored as NeededStored | undefined)} rather than ${needed}.")], [true, true, true]);
 
 console.log("\na lower Cancels below that makes the match");
 is("waiting with 3 real: 3 or fewer makes it, with the board's question", sent(waiting).makes, { atOrBelow: 3, question: makesMatchNow(pickPlayersNeeded(waiting), 3)!.question });
@@ -67,7 +94,6 @@ is("  no email and no user id leave the route's shape", Array.isArray(line) ? li
 is("an answer that is not the holds view fails the read, never reads as nobody waiting", (() => { try { pickWaitlist({}); return "no throw"; } catch { return "throws"; } })(), "throws");
 
 console.log("\nthe routes");
-const strip = (f: string) => readFileSync(f, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\/?\*)/.test(l)).join("\n");
 const wl = strip("src/app/api/app/[env]/matches/[id]/waitlist/route.ts");
 is("the waitlist route only reads", [/export const GET/.test(wl), /export (async function|const) (POST|PUT|DELETE|PATCH)/.test(wl), /apiWrite|recordWrite/.test(wl)], [true, false, false]);
 is("  behind the app's read gate, then the city of the LIVE match, before anything is answered", [wl.indexOf("authenticateApp(") < wl.indexOf("readRefusal(") && wl.indexOf("readRefusal(") < wl.indexOf("apiGet<"), wl.indexOf("cityAllowed(") < wl.indexOf("sheetWaitlist("), wl.includes("CONFINED_CITY_ERROR"), wl.includes("status: 403")], [true, true, true, true]);
@@ -81,7 +107,10 @@ is("  judged by the board's verdict on the match read back", adj.includes("showN
 is("the question is asked before any write, and only of an app that says it can ask", [adj.indexOf("makesMatchNow(needed.state") < adj.indexOf("const saveId = randomUUID()"), adj.includes("\"confirmMakesMatch\" in body && body.confirmMakesMatch !== true"), adj.includes("status: 409")], [true, true, true]);
 is("  an app that sends nothing about it (the live one) is not asked", /body && "confirmMakesMatch" in body/.test(adj), true);
 is("the sheet's read carries the managers from the match it already read", adj.includes("managers: sheetManagers(m.match)"), true);
-is("  and the switch under its own key, on the read and after every save", [adj.split("playersSee: see }").length - 1, adj.split("playersSee: seeNow }").length - 1, adj.split("playersSee: seeAfter }").length - 1], [1, 2, 1]);
+is("  and the switch under its own key, on the read and after every save", [adj.split("playersSee: see }").length - 1, adj.split("playersSee: seeNow }").length - 1, adj.split("playersSee: seeAfter }").length - 1], [1, 3, 1]);
+is("the pill for a sheet opened off Gameday: only when asked, only still to come, one list for the match's own day and city, beside the reading", [adj.includes('searchParams.get("app") === "1"'), adj.includes("wantApp && toCome && day ? readAppRows(env, day, [{ id: Number(id), cityId: typeof cityId === \"number\" ? cityId : null }], { sideBySide: 1 })"), adj.indexOf("readPlayersNeeded(env, id, m.match),") < adj.indexOf("wantApp && toCome && day ?") && adj.indexOf("const [reading, app] = await Promise.all([") < adj.indexOf("readPlayersNeeded(env, id, m.match),"), adj.includes("app: appCard(appRow)"), /\/matches\/\$\{id\}`\)[^\n]*holdSummary/.test(adj)], [true, true, true, true, false]);
+is("  after the city check, so another city's pill is never read for a confined account", adj.indexOf("CONFINED_CITY_ERROR }, { status: 403 });") < adj.indexOf("wantApp && toCome && day ?"), true);
+is("the app's route refuses the switch with no step in force, before any write, and not a To play number", [adj.includes("if (wantSee != null && needed.state === \"reading\" && noStepInForce(needed.reading)) {"), adj.indexOf("noStepInForce(needed.reading)") < adj.indexOf("const saveId = randomUUID()"), /wantMore != null\) && needed\.state === "reading" && noStepInForce/.test(adj)], [true, true, false]);
 is("extra pay: nothing here invents a route for it", [/extra-?pay/i.test(adj), /extra-?pay/i.test(today), /extra-?pay/i.test(wl)], [false, false, false]);
 
 console.log(`\napp-sheet: ${pass} passed, ${fails.length} failed`);

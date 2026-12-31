@@ -137,6 +137,11 @@ console.log("copies");
 is("a copy of a discounted match starts at the normal price", buildCopyBody(ON).registrationPrice, 1000);
 is("…and carries no discount key", [DISCOUNTED_PRICE_KEY in buildCopyBody(ON), NORMAL_PRICE_KEY in buildCopyBody(ON)], [false, false]);
 is("a copy to another date too", buildCopyBody(ON, { iso: "2027-01-12", hhmm: "20:00" }).registrationPrice, 1000);
+{
+  const src = { ...ON, cityName: "Austin", autoCanceled: true, autoCanceledMinutes: 75 }, c = buildCopyBody(src, { iso: "2027-01-12" });
+  is("BOTH COPY RULES ON ONE COPY: a discounted US match on 75 minutes copies to 60 minutes, the normal price and no discount",
+    [c.autoCanceledMinutes, c.registrationPrice, DISCOUNTED_PRICE_KEY in c, NORMAL_PRICE_KEY in c], [60, 1000, false, false]);
+}
 is("a copy with no discount keeps its price", [buildCopyBody(OFF).registrationPrice, buildCopyBody(OLD).registrationPrice], [1000, 1000]);
 is("neither discount key can be copied or created", [COPY_FIELDS.includes(DISCOUNTED_PRICE_KEY), COPY_FIELDS.includes(NORMAL_PRICE_KEY),
   (EDITABLE_KEYS as readonly string[]).includes(DISCOUNTED_PRICE_KEY), (EDITABLE_KEYS as readonly string[]).includes(NORMAL_PRICE_KEY)], [false, false, false, false]);
@@ -267,12 +272,12 @@ console.log("disputes: what a booking's money says");
   is("no amount, $0, or spots not known: left out", [pricePerSpotCents(null, 1, [1200]), pricePerSpotCents(0, 1, [1200]), pricePerSpotCents(1200, null, [1200])], [null, null, null]);
 
   const b = (x: object) => bookingMoneyRows({ userType: "PLAYER", paidStatus: "PAID", amountCents: 1200, totalCents: 1299, creditCents: 0, spots: 1, pricePerSpotCents: 1200, promocodeId: null, ...x });
-  is("a plain booking", b({}), [["Payment", "PAID · $12.99 charged · 1 spot"], ["Price charged per spot, before fees", "$12.00"], ["How it adds up", "$12.00 before fees + $0.99 fees and tax = $12.99 charged"]]);
-  is("a host and one guest", b({ amountCents: 2400, totalCents: 2598, spots: 2 }), [["Payment", "PAID · $25.98 charged · 2 spots"], ["Price charged per spot, before fees", "$12.00"], ["How it adds up", "$24.00 before fees + $1.98 fees and tax = $25.98 charged"]]);
-  is("a promo code", b({ amountCents: 600, totalCents: 650, pricePerSpotCents: 600, promocodeId: 7 }), [["Payment", "PAID · $6.50 charged · 1 spot"], ["Price charged per spot, before fees", "$6.00"], ["Discount", "A promo code was applied; the amounts here are after it"], ["How it adds up", "$6.00 before fees + $0.50 fees and tax = $6.50 charged"]]);
-  is("credit used: production's own example adds up", b({ amountCents: 3600, totalCents: 1085, creditCents: 2598, spots: 3 })[2], ["How it adds up", "$36.00 before fees + $0.83 fees and tax - $25.98 MatchDay credit used = $10.85 charged"]);
+  is("a plain booking", b({}), [["Payment", "PAID · $12.99 charged · 1 spot"], ["Price charged per spot, before fees", "$12.00"], ["How it adds up", "$12.00 before fees + $0.99 service fee = $12.99 charged"]]);
+  is("a host and one guest", b({ amountCents: 2400, totalCents: 2598, spots: 2 }), [["Payment", "PAID · $25.98 charged · 2 spots"], ["Price charged per spot, before fees", "$12.00"], ["How it adds up", "$24.00 before fees + $1.98 service fee = $25.98 charged"]]);
+  is("a promo code", b({ amountCents: 600, totalCents: 650, pricePerSpotCents: 600, promocodeId: 7 }), [["Payment", "PAID · $6.50 charged · 1 spot"], ["Price charged per spot, before fees", "$6.00"], ["Discount", "A promo code was applied; the amounts here are after it"], ["How it adds up", "$6.00 before fees + $0.50 service fee = $6.50 charged"]]);
+  is("credit used: production's own example adds up", b({ amountCents: 3600, totalCents: 1085, creditCents: 2598, spots: 3 })[2], ["How it adds up", "$36.00 before fees + $0.83 service fee - $25.98 MatchDay credit used = $10.85 charged"]);
   is("numbers that do not add up are not summed", b({ totalCents: 900 }).map((r) => r[0]), ["Payment", "Price charged per spot, before fees", "Before fees"]);
-  is("spots and price not known: both left out", b({ spots: null, pricePerSpotCents: null }), [["Payment", "PAID · $12.99 charged"], ["How it adds up", "$12.00 before fees + $0.99 fees and tax = $12.99 charged"]]);
+  is("spots and price not known: both left out", b({ spots: null, pricePerSpotCents: null }), [["Payment", "PAID · $12.99 charged"], ["How it adds up", "$12.00 before fees + $0.99 service fee = $12.99 charged"]]);
   is("a guest's own row says whose booking paid", b({ userType: "GUEST", amountCents: 0, totalCents: 0, spots: null, pricePerSpotCents: null }), [["Payment", "A guest spot, paid for in the host's booking"]]);
   is("nothing here is ever called the match price", JSON.stringify([b({}), b({ promocodeId: 7 })]).toLowerCase().includes("match price"), false);
 }
