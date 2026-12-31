@@ -11114,3 +11114,9 @@ staff-holds.service.ts` and `controllers/admin-matches.controller.ts`.
   answered 200 with nobody waiting (localhost:3015, 2026-12-30).
 - After kickoff `holdSummary` is null, so the row tag goes. What the holds view says about a waitlist after kickoff:
   UNKNOWN, not read.
+- **Seen on production after 98bc93c (2026-12-30, about 8:50 PM Central, deployment matchday-clubhouse-5ve37kc87):**
+  Gameday Ops showed 22226 "GAME ON · 1 LEFT" with an amber "3 ON WAITLIST" and 21816 "FULL · JOIN WAITLIST" with
+  "1 ON WAITLIST". Pressing the tag on 22226 opened the panel at the card with ONE request
+  (`GET /api/matchday/production/waitlist/22226`): users 98259, 66686, 83954 at 1, 2, 3, joined 5:37, 5:41 and
+  6:29 PM, the first a Member and the other two Daily, a "+1" on the third. The same people, order and times as
+  the two direct reads above. All 17 team rows had a copy button. Nothing was copied, messaged or saved there.
