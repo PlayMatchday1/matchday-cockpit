@@ -7,7 +7,8 @@ import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, NORMAL_PRICE_SELECT, checkDisco
   discountOn, discountPricesFromLog, discountReadKeys, guestSpotPrice, hasDiscountSupport, paidAKnownPrice, priceView, priceWire, usualPrice, usualPriceCents } from "../src/lib/matchDiscount";
 import { computeWeeklyPayments, fallbackRateCents, type PartnerRegRow } from "../src/lib/partnerStats";
 import { appCancelFigures, cancelCreditCents, planCreditRun } from "../src/lib/creditsModel";
-import { chargedSpotPriceCents } from "../src/lib/disputesModel";
+import { bookedSpots, bookingMoneyRows, pricePerSpotCents } from "../src/lib/disputesModel";
+import { readDiscountPrices } from "../src/lib/matchDiscountServer";
 import { buttonMatchNote, costCeiling, matchInfo, normalPriceOf, setPriceProblem } from "../src/lib/offersModel";
 import { classifyMatchSpots } from "../src/lib/gamedaySpots";
 import { guestsShareCents } from "../src/lib/slateFree";
@@ -230,21 +231,51 @@ console.log("cancel a match, on the staff app people have on their phones (ba236
   is("everyone paid the same: plain numbers, exact", line(appCancelFigures([paid(1, 866), paid(2, 866)])), "Cancelling texts all 2 players on this match and credits each account 8.66 (17.32 in all).");
   is("one player", line(appCancelFigures([paid(1, 866)])), "Cancelling texts all 1 player on this match and credits each account 8.66 (8.66 in all).");
   is("different amounts: the exact total, and the average is called one", line(appCancelFigures([paid(1, 1299), paid(2, 866), { id: 3, userId: 3, paidStatus: "FREE", amount: 0, totalAmount: 0 }])),
-    "Cancelling texts all 3 (they paid different amounts, so “each” is an average) players on this match and credits each account 7.22 (21.65 in all).");
+    "Cancelling texts all 3 (credits vary, average shown) players on this match and credits each account 7.22 (21.65 in all).");
   is("an amount that could not be read: a minimum, said as one, never 0.00", line(appCancelFigures([paid(1, 866), paid(2, undefined)])),
-    "Cancelling texts all 2 (some amounts could not be read, so the total is a minimum and “each” is an average) players on this match and credits each account 8.33 (16.66 in all).");
+    "Cancelling texts all 2 (some amounts unknown, total is a minimum) players on this match and credits each account 8.33 (16.66 in all).");
   is("two spots on one account are not called the same each", typeof appCancelFigures([paid(1, 866), { ...paid(1, 866), id: 9 }]).count, "string");
+  is("Ryan's sentence, 14 players and 141.40", line({ ...appCancelFigures([...Array(13)].map((_, i) => paid(i + 1, 1000)).concat([paid(14, 1140)])) }),
+    "Cancelling texts all 14 (credits vary, average shown) players on this match and credits each account 10.10 (141.40 in all).");
+  is("14 players all credited the same: the plain sentence", line(appCancelFigures([...Array(14)].map((_, i) => paid(i + 1, 1010)))),
+    "Cancelling texts all 14 players on this match and credits each account 10.10 (141.40 in all).");
   is("nobody signed up", line(appCancelFigures([])), "No players are signed up, so nobody is texted or credited.");
   const mixed = [paid(1, 1299), paid(2, 866)];
   is("the app's total is the web's total whenever the web has one", [appCancelFigures(mixed).totalCents, appCancelFigures(mixed).resultCount], [cancelCreditCents(mixed), 2]);
 }
 
-console.log("disputes: the price that player was charged");
-is("one spot: its own amount", chargedSpotPriceCents(1200, "PLAYER", 0), 1200);
-is("a host with two guests at $8.00: $8.00 a spot", chargedSpotPriceCents(2400, "PLAYER", 2), 800);
-is("an amount that does not divide by the spots: left out", chargedSpotPriceCents(2500, "PLAYER", 2), null);
-is("no amount, $0, or a guest's own row: left out", [chargedSpotPriceCents(null, "PLAYER", 0), chargedSpotPriceCents(0, "PLAYER", 0), chargedSpotPriceCents(800, "GUEST", 0)], [null, null, null]);
-is("an additional spot: its own amount", chargedSpotPriceCents(800, "ADDITIONAL_SPOT", 3), 800);
+console.log("disputes: what a booking's money says");
+{
+  const t = (s: number) => new Date(Date.parse("2026-12-20T20:00:00Z") + s * 1000).toISOString();
+  const row = (user_type: string, sec: number, x: object = {}) => ({ user_type, match_api_id: 5, user_id: 9, paid_status: "PAID", created_at: t(sec), ...x });
+  const host = row("PLAYER", 0);
+  is("a host alone: 1 spot", bookedSpots(host, [host]), 1);
+  is("a host and one guest of the same checkout: 2 spots", bookedSpots(host, [host, row("GUEST", 1)]), 2);
+  is("another match's, another player's and an unfinished checkout's guests are not theirs",
+    bookedSpots(host, [host, row("GUEST", 1, { match_api_id: 6 }), row("GUEST", 1, { user_id: 10 }), row("GUEST", 1, { paid_status: "WAITING" })]), 1);
+  const second = row("PLAYER", 4000);
+  is("booked twice: each booking has its own guests", [bookedSpots(host, [host, row("GUEST", 1), second, row("GUEST", 4001), row("GUEST", 4002)]), bookedSpots(second, [host, row("GUEST", 1), second, row("GUEST", 4001), row("GUEST", 4002)])], [2, 3]);
+  is("a guest who fits no booking, or guests not read: not known", [bookedSpots(host, [host, row("GUEST", 900)]), bookedSpots(host, null)], [null, null]);
+  is("an additional spot is one; a guest's own row has no count", [bookedSpots(row("ADDITIONAL_SPOT", 0), null), bookedSpots(row("GUEST", 0), [])], [1, null]);
+
+  is("one spot: its own amount, whatever the match's price", [pricePerSpotCents(1200, 1, [1200, null]), pricePerSpotCents(600, 1, [1200, null])], [1200, 600]);
+  is("a host and one guest on a $12 match: $12.00", pricePerSpotCents(2400, 2, [1200, null]), 1200);
+  is("bought at the normal price, now discounted: still $12.00", pricePerSpotCents(2400, 2, [800, 1200]), 1200);
+  is("a host whose own spot was free and one $12 guest: never $6.00", pricePerSpotCents(1200, 2, [1200, null]), null);
+  is("an amount the match's prices do not explain: left out", pricePerSpotCents(2160, 2, [1200, null]), null);
+  is("two readings: left out", pricePerSpotCents(2400, 3, [800, 1200]), null);
+  is("no amount, $0, or spots not known: left out", [pricePerSpotCents(null, 1, [1200]), pricePerSpotCents(0, 1, [1200]), pricePerSpotCents(1200, null, [1200])], [null, null, null]);
+
+  const b = (x: object) => bookingMoneyRows({ userType: "PLAYER", paidStatus: "PAID", amountCents: 1200, totalCents: 1299, creditCents: 0, spots: 1, pricePerSpotCents: 1200, promocodeId: null, ...x });
+  is("a plain booking", b({}), [["Payment", "PAID · $12.99 charged · 1 spot"], ["Price charged per spot, before fees", "$12.00"], ["How it adds up", "$12.00 before fees + $0.99 fees and tax = $12.99 charged"]]);
+  is("a host and one guest", b({ amountCents: 2400, totalCents: 2598, spots: 2 }), [["Payment", "PAID · $25.98 charged · 2 spots"], ["Price charged per spot, before fees", "$12.00"], ["How it adds up", "$24.00 before fees + $1.98 fees and tax = $25.98 charged"]]);
+  is("a promo code", b({ amountCents: 600, totalCents: 650, pricePerSpotCents: 600, promocodeId: 7 }), [["Payment", "PAID · $6.50 charged · 1 spot"], ["Price charged per spot, before fees", "$6.00"], ["Discount", "A promo code was applied; the amounts here are after it"], ["How it adds up", "$6.00 before fees + $0.50 fees and tax = $6.50 charged"]]);
+  is("credit used: production's own example adds up", b({ amountCents: 3600, totalCents: 1085, creditCents: 2598, spots: 3 })[2], ["How it adds up", "$36.00 before fees + $0.83 fees and tax - $25.98 MatchDay credit used = $10.85 charged"]);
+  is("numbers that do not add up are not summed", b({ totalCents: 900 }).map((r) => r[0]), ["Payment", "Price charged per spot, before fees", "Before fees"]);
+  is("spots and price not known: both left out", b({ spots: null, pricePerSpotCents: null }), [["Payment", "PAID · $12.99 charged"], ["How it adds up", "$12.00 before fees + $0.99 fees and tax = $12.99 charged"]]);
+  is("a guest's own row says whose booking paid", b({ userType: "GUEST", amountCents: 0, totalCents: 0, spots: null, pricePerSpotCents: null }), [["Payment", "A guest spot, paid for in the host's booking"]]);
+  is("nothing here is ever called the match price", JSON.stringify([b({}), b({ promocodeId: 7 })]).toLowerCase().includes("match price"), false);
+}
 
 console.log("offers: normally, and the cost ceiling");
 {
@@ -336,5 +367,28 @@ is("a discounted match counts at its normal price", priceRange([{ registration_p
 is("no discount: the range it always was", priceRange([{ registration_price: 800, normal_price: null }, { registration_price: 1500 }]), { min: 800, max: 1500 });
 is("CONTROL: under $5 is still left out", priceRange([{ registration_price: 400 }, { registration_price: 900 }]), { min: 900, max: 900 });
 
+void (async () => {
+  console.log("old discounts: nothing is read while there are none");
+  {
+    let reads: string[] = [];
+    const sb = (rows: { match_id: number; changes: { key: string; before: unknown; after: unknown }[] }[], fail = false) => ({ from: () => {
+      let ids: number[] | null = null, key = "";
+      const q: Record<string, unknown> = {}; for (const m of ["select", "eq"]) q[m] = () => q;
+      q.in = (_c: string, v: number[]) => { ids = v; return q; };
+      q.contains = (_c: string, v: string) => { key = JSON.parse(v)[0].key; return q; };
+      q.limit = async () => { reads.push(ids ? "matches" : "any"); if (fail) return { data: null, error: { message: "down" } };
+        return { data: rows.filter((r) => (!ids || ids.includes(r.match_id)) && r.changes.some((c) => c.key === key)), error: null }; };
+      return q; } }) as never;
+    const many = [...Array(900)].map((_, i) => i + 1);
+    const none = await readDiscountPrices(sb([]), many);
+    is("900 matches and no discount anywhere: only the one question, no read per match", [reads.filter((r) => r === "matches").length, none.byMatch.size, none.error], [0, 0, null]);
+    reads = []; const some = await readDiscountPrices(sb([{ match_id: 7, changes: [{ key: "discountedPrice", before: null, after: 800 }] }]), [7, 8]);
+    is("a discount exists: read for the page's matches", [reads.includes("matches"), [...some.byMatch]], [true, [[7, [800]]]]);
+    reads = []; const down = await readDiscountPrices(sb([], true), [7]);
+    is("a failed question is an error, never none", [down.error, down.byMatch.size], ["change_log: down", 0]);
+    reads = []; await readDiscountPrices(sb([]), []); is("no matches: no question", reads, []);
+  }
+
 console.log(`\ndiscounted-price: ${pass} passed, ${fails.length} failed`);
 if (fails.length || pass === 0) process.exit(1);
+})();

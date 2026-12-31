@@ -365,7 +365,9 @@ export type MembershipHistory = { memberships: number; firstJoinedAt: string | n
 export type FeeBooking = {
   rowId: number; matchId: number; startUtc: string | null; field: string | null; city: string | null;
   matchCancelled: boolean; bookedAt: string | null; paidStatus: string | null; userType: string | null;
-  amountCents: number | null; totalCents: number | null; creditCents: number | null; matchPriceCents: number | null;
+  amountCents: number | null; totalCents: number | null; creditCents: number | null;
+  /** Spots this booking paid for, its guests included, and the price charged per spot before fees. Null: not known. */
+  spots: number | null; pricePerSpotCents: number | null;
   userStatus: string | null; isAbsent: boolean | null; team: number | null; playerNumber: number | null;
   isCancelled: boolean; canceledAt: string | null; promocodeId: number | null;
 };
@@ -394,6 +396,14 @@ const attendance = (b: FeeBooking) => b.isCancelled ? "left the match" : PLAYED(
   : b.userStatus === "NO_SHOW" || b.isAbsent ? "marked no-show" : b.matchCancelled ? "match cancelled" : "no attendance mark";
 const matchLine = (b: FeeBooking) => `${b.startUtc ? matchTime(b.startUtc, b.city) : "date unknown"}${b.field ? ` · ${b.field}` : ""}${b.city ? `, ${b.city}` : ""}`;
 
+/** " · 3 spots on this charge", guests included; nothing for one spot, or when a booking's count is not known. */
+function spotsOnCharge(bs: readonly FeeBooking[]): string {
+  const paid = bs.filter((b) => b.userType !== "GUEST");
+  if (!paid.length || paid.some((b) => b.spots == null)) return "";
+  const n = paid.reduce((t, b) => t + (b.spots ?? 0), 0);
+  return n > 1 ? ` · ${n} spots on this charge` : "";
+}
+
 export function matchFeeChecklist(mf: MatchFeeEvidence): CheckItem[] {
   const items: CheckItem[] = [];
   const bs = mf.bookings;
@@ -404,7 +414,7 @@ export function matchFeeChecklist(mf: MatchFeeEvidence): CheckItem[] {
   } else {
     const b = bs[0];
     items.push({ key: "booking", found: true, partial: true, title: "Booking",
-      detail: `${matchLine(b)}${b.bookedAt ? ` · booked ${centralDay(b.bookedAt)}` : ""}${b.totalCents != null ? ` · ${money(b.totalCents)}` : ""}${bs.length > 1 ? ` · ${bs.length} spots on this charge` : ""} · the booking screen's charge text is not saved` });
+      detail: `${matchLine(b)}${b.bookedAt ? ` · booked ${centralDay(b.bookedAt)}` : ""}${b.totalCents != null ? ` · ${money(b.totalCents)}` : ""}${spotsOnCharge(bs)} · the booking screen's charge text is not saved` });
     const played = bs.filter((x) => PLAYED(x.userStatus) && !x.isCancelled);
     items.push({ key: "checkin", found: played.length > 0, title: "Check-in or no-show",
       detail: bs.map((x) => attendance(x)).join("; ") + " · set by the city manager; no check-in time is recorded" });
@@ -1513,15 +1523,57 @@ export function evidenceText(row: DisputeRow, ev: DisputeEvidence | null, mf: Ma
   return order.filter((k) => f[k]).map((k) => `== ${k} ==\n${f[k]}`).join("\n\n");
 }
 
-/* THE "MATCH PRICE" ON A BOOKING'S EVIDENCE LINE IS THE PRICE THAT PLAYER WAS CHARGED (Ryan, 2026-12-31). It was
- * the match's price today, so a booking made at $12 on a match since discounted to $8 printed "$12.00 charged ·
- * match price $8.00": a correct charge that reads as an overcharge, in a document sent to a bank. The booking's
- * own `amount` is the price charged for its spots (credit included, before fees); divided by the spots it
- * bought, when that divides exactly, it is the price per spot that player was charged. Anything else (no
- * amount, $0, a guest's own row, an amount that does not divide) cannot be known, and the price is left out. */
-export function chargedSpotPriceCents(amountCents: number | null, userType: string | null, guests: number): number | null {
-  if (amountCents == null || !Number.isFinite(amountCents) || amountCents <= 0) return null;
-  if (userType === "GUEST") return null;
-  const spots = userType === "PLAYER" ? 1 + Math.max(0, guests) : 1;
-  return amountCents % spots === 0 ? amountCents / spots : null;
+/* WHAT A BOOKING'S MONEY SAYS IN THE EVIDENCE (Ryan, 2026-12-31). Only what the booking itself records, never
+ * called the match price: that changes after a booking, and codes, offers and rewards lower what was charged.
+ *   amount        charged for every spot in the booking, before fees, any part paid with credit included
+ *   total_amount  charged to the card, fees and tax included;  credit_amount  paid with MatchDay credit
+ * so: amount + fees and tax - credit = the card charge (docs/matchday-api-facts.md).
+ * GUESTS have their own rows, $0 and with no payment intent, so they are found by match and player and belong to
+ * the booking made in the same checkout (within a minute; read on our copy: 599 of 627 within 2 seconds, and
+ * guests from another attempt were never in the amount). A guest who fits no booking makes the count unknown. */
+type SpotRow = { user_type?: unknown; match_api_id?: unknown; user_id?: unknown; paid_status?: unknown; created_at?: unknown };
+const SAME_CHECKOUT_MS = 60_000;
+export function bookedSpots(r: SpotRow, playerRows: readonly SpotRow[] | null): number | null {
+  if (r.user_type === "ADDITIONAL_SPOT") return 1;
+  if (r.user_type !== "PLAYER" || playerRows === null) return null;
+  const mine = playerRows.filter((x) => Number(x.match_api_id) === Number(r.match_api_id) && Number(x.user_id) === Number(r.user_id));
+  const at = (x: SpotRow) => Date.parse(String(x.created_at));
+  const same = (a: SpotRow, b: SpotRow) => Math.abs(at(a) - at(b)) <= SAME_CHECKOUT_MS;
+  const guests = mine.filter((x) => x.user_type === "GUEST" && (x.paid_status !== "WAITING" || r.paid_status === "WAITING"));
+  const bookings = [r, ...mine.filter((x) => x.user_type === "PLAYER")];
+  if (guests.some((g) => !bookings.some((b) => same(g, b)))) return null;
+  return 1 + guests.filter((g) => same(g, r)).length;
+}
+/** The price charged per spot, before fees, or null when the booking does not settle it. One spot: its amount.
+ *  Several: only when the amount is exactly one of the match's prices for every spot, and not also that price for
+ *  the guests alone (a host whose own spot was free). Otherwise a division would invent a price nobody was charged. */
+export function pricePerSpotCents(amountCents: number | null, spots: number | null, prices: readonly (number | null)[]): number | null {
+  if (amountCents == null || !Number.isFinite(amountCents) || amountCents <= 0 || spots == null || spots < 1) return null;
+  if (spots === 1) return amountCents;
+  const known = [...new Set(prices)].filter((x): x is number => typeof x === "number" && x > 0);
+  const each = known.filter((x) => x * spots === amountCents);
+  return each.length === 1 && !known.some((x) => x * (spots - 1) === amountCents) ? each[0] : null;
+}
+type BookingMoney = Pick<FeeBooking, "userType" | "paidStatus" | "amountCents" | "totalCents" | "creditCents" | "spots" | "pricePerSpotCents" | "promocodeId">;
+/** The money rows of one booking. A part that is not known is left out, and the sum is given only when it adds up. */
+export function bookingMoneyRows(b: BookingMoney): [string, string][] {
+  const status = b.paidStatus ?? "Not recorded";
+  if (b.userType === "GUEST" && !b.totalCents && !b.amountCents) return [["Payment", "A guest spot, paid for in the host's booking"]];
+  const spots = b.spots != null ? ` · ${b.spots} spot${b.spots === 1 ? "" : "s"}` : "";
+  const out: [string, string][] = [["Payment", `${status}${b.totalCents != null ? ` · ${money(b.totalCents)} charged` : ""}${spots}`]];
+  const amount = b.amountCents, total = b.totalCents, credit = b.creditCents ?? 0;
+  if (amount == null || amount <= 0) {
+    if (b.promocodeId != null) out.push(["Discount", "A promo code was applied"]);
+    return out;
+  }
+  if (b.pricePerSpotCents != null) out.push(["Price charged per spot, before fees", money(b.pricePerSpotCents)]);
+  if (b.promocodeId != null) out.push(["Discount", "A promo code was applied; the amounts here are after it"]);
+  const fees = total == null ? null : total + credit - amount;
+  if (total != null && fees != null && fees >= 0) out.push(["How it adds up",
+    `${money(amount)} before fees${fees > 0 ? ` + ${money(fees)} fees and tax` : ""}${credit > 0 ? ` - ${money(credit)} MatchDay credit used` : ""} = ${money(total)} charged`]);
+  else {
+    out.push(["Before fees", money(amount)]);
+    if (credit > 0) out.push(["MatchDay credit used", money(credit)]);
+  }
+  return out;
 }

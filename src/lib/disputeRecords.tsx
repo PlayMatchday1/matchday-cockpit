@@ -21,7 +21,7 @@ import { getStripe } from "@/lib/stripePayments";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { MATCHDAY_LOGO_PNG_DATA_URL } from "@/lib/disputeLogo";
 import {
-  centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel, recordName, monthDays } from "@/lib/disputesModel";
+  bookingMoneyRows, centralDate, centralDateTime, money, ymdLabel, CLAIM_CHANNELS, matchTime, matchDay, periodStartDay, type DisputeRow, type DisputeEvidence, type MatchFeeEvidence, firstFullChargeLabel, recordName, monthDays } from "@/lib/disputesModel";
 import type { FileField } from "@/lib/disputePacketModel";
 
 export type RecordKind = "timeline" | "signup" | "cancel" | "usage" | "history" | "booking" | "payments" | "chats";
@@ -234,13 +234,13 @@ export function buildDocs(row: DisputeRow, ev: DisputeEvidence | null, mf: Match
         ["Field", `${b.field ?? NR}${b.city ? `, ${b.city}` : ""}`],
         ["Match went ahead", b.matchCancelled ? "No, the match was cancelled" : "Yes"],
         ["Booked", b.bookedAt ? centralDateTime(b.bookedAt) : NR],
-        ["Payment", `${b.paidStatus ?? NR}${b.totalCents != null ? ` · ${money(b.totalCents)} charged` : ""}${b.matchPriceCents != null ? ` · match price ${money(b.matchPriceCents)}` : ""}${b.creditCents ? ` · ${money(b.creditCents)} credit used` : ""}`],
+        ...bookingMoneyRows(b),
         ["Attendance", b.isCancelled ? "Left the match" : b.userStatus === "ON_TIME" ? "Checked in, on time" : b.userStatus === "LATE" ? "Checked in, late" : b.userStatus === "NO_SHOW" || b.isAbsent ? "No-show" : "Not marked"],
         ["Roster row", `${b.team != null ? `Team ${b.team}` : "No team"}${b.playerNumber != null ? `, spot ${b.playerNumber}` : ""}${b.userType ? ` · ${b.userType.toLowerCase()}` : ""} · roster row ${b.rowId}`],
         ["Left the match", b.isCancelled ? (b.canceledAt ? centralDateTime(b.canceledAt) : "Yes, time not recorded") : "No"],
       ] });
     }
-    blocks.push({ t: "note", text: "The app does not save the booking screen's charge text; the price above is what the roster row and the match hold. Check-in is the attendance mark the city manager sets at the match; MatchDay records no check-in time." });
+    blocks.push({ t: "note", text: "The app does not save the booking screen's charge text; the amounts above are what the roster row holds. Check-in is the attendance mark the city manager sets at the match; MatchDay records no check-in time." });
     docs.push({ kind: "booking", title: RECORD_TITLE.booking, subtitle: who, blocks });
   }
   const p = x.payments;

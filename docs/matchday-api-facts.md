@@ -11219,12 +11219,21 @@ what it did before while no normal price exists.
   the undecidable Slate Review case below (a host with guests) and make the paid checks independent of `change_log`.
 - **Credit everyone on an already cancelled match** says how many players the cancel credited and no dollar figure.
   What a cancelled match's roster rows say about amounts after the cancel is UNKNOWN (not read).
-- **Disputes evidence** (`disputesModel.ts chargedSpotPriceCents`): "match price" is the booking's own `amount` per
-  spot it bought (PLAYER row plus its GUEST rows), left out when it does not divide or there is no amount.
+- **Disputes evidence** (`disputesModel.ts bookedSpots`, `pricePerSpotCents`, `bookingMoneyRows`; after the review of
+  2026-12-31): never a "match price". It says "Price charged per spot, before fees", the spots, that a promo code was
+  applied, and a sum: amount before fees + fees and tax - credit = charged. Guests are found by match and player (their
+  rows have no payment intent) in the same checkout, within a minute; abandoned (WAITING) ones are not counted. The price
+  per spot of a host with guests is given only when the amount is exactly a price of the match for every spot. Run over our
+  copy of the 396 matches of the three weeks to 2026-12-31, 3,643 paid USD bookings: every one of the 3,388 with a card
+  payment has `total_amount` equal to its Stripe charge, every sum adds up, 118 hosts have the price per spot left out (own
+  spot free, a code, or a price that no longer explains the amount) and 7 the spots. AN OFFER OR REWARD IS NOT RECORDED ON
+  A BOOKING, so the evidence cannot say one was applied.
 - **A match keeps only its price now, and a booking does not record the price it was sold at.** The only record of an
   earlier discounted price is `change_log`: landed PUTs whose `changes` name `discountedPrice` or `normalPrice`
   (`matchDiscountServer.ts readDiscountPrices`, service client). Read 2026-12-31: 0 such rows; the same filter on
   `registrationPrice` found 300, and those are never read. A discount changed outside the Clubhouse is not in it.
+  One kept question comes first: is there any discount record at all (`anyDiscountRecord`, five minutes in Next's
+  shared cache, expired by a landed discount save)? While there is none, nothing is read per match.
   Used by the Gameday paid tile, Slate Review's Free split (guests' share only) and the partner simple page: a booking
   under today's price is still paid when it paid EXACTLY a recorded discounted or normal price per spot.
   NOT DECIDABLE: a host with guests whose amount fits both "everyone at an old price" and "guests only at today's
@@ -11249,3 +11258,8 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   city.", Houston's match unchanged. Not signed in: 401.
 - Staff app `ba2362f`, run from a copy in a 390 px browser: a discounted match shows "$8", and a price change shows our
   refusal in the price sheet.
+- **LATER FIX (Ryan, 2026-12-31): the cancel's player count includes unfinished checkouts.** `creditView` and
+  `appCancelFigures` count WAITING rows, so "texts all 4 players" can include someone who never finished paying. They add
+  $0 to the total.
+- **LEFT FOR RYAN: the "flat percentage with members" rate** (Hattrick) is the period's average drop-in charge, so a
+  discounted spot lowers it for every member spot. Unchanged on purpose.

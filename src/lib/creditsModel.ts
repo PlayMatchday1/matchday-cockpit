@@ -224,11 +224,11 @@ export function appCancelFigures(rows: readonly MoneyRosterRow[]): AppCancelFigu
   const oneEach = users.every((u) => u != null) && new Set(users).size === n;
   const average = Math.round(total / n);
   if (unread) return {
-    count: `${n} (some amounts could not be read, so the total is a minimum and “each” is an average)`,
-    perPlayerCents: average, totalCents: total, resultCount: `${n} (some amounts could not be read, so this is a minimum)`,
+    count: `${n} (some amounts unknown, total is a minimum)`,
+    perPlayerCents: average, totalCents: total, resultCount: `${n} (some amounts unknown, this is a minimum)`,
   };
   if (n > 1 && !(oneEach && owed.every((c) => c === owed[0]))) return {
-    count: `${n} (they paid different amounts, so “each” is an average)`, perPlayerCents: average, totalCents: total, resultCount: n,
+    count: `${n} (credits vary, average shown)`, perPlayerCents: average, totalCents: total, resultCount: n,
   };
   return { count: n, perPlayerCents: average, totalCents: total, resultCount: n };
 }

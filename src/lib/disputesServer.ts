@@ -18,10 +18,11 @@ import { overrideState } from "@/lib/disputeOverride";
 
 import Stripe from "stripe";
 import { getStripe } from "@/lib/stripePayments";
+import { NORMAL_PRICE_SELECT } from "@/lib/matchDiscount";
 import { makeServerClient } from "@/lib/supabaseServer";
 import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
 import {
-  bucketOf, chargedSpotPriceCents, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
+  bucketOf, bookedSpots, pricePerSpotCents, type DisputeRow, type DisputeMember, type DisputeEvidence, type TermsAcceptance,
   type CancelConfirmation, type PeriodMatch, type ChatSummary, type MatchFeeEvidence, type FeeBooking, type CreditWrite, type CancelClaim, type CancelRequest,
   type AccountTrace, type LinkedAccount, type MembershipHistory,
   type RequestLogSummary, type MemberBooking, type CustomerHistory, type PriorCharge, type LaterCharge, type AccountBooking, type JoinRequests, type OtherAccount,
@@ -478,22 +479,25 @@ async function readMatchFee(row: DisputeRow): Promise<MatchFeeEvidence> {
     const ids = [...new Set(use.map((r) => Number(r.match_api_id)))];
     const matches = new Map<number, Record<string, unknown>>();
     if (ids.length) {
-      const { data } = await sb.from("mdapi_matches").select("api_id, start_date_utc, field_title, city_name, is_cancelled").in("api_id", ids);
+      const { data } = await sb.from("mdapi_matches").select(`api_id, start_date_utc, field_title, city_name, is_cancelled, registration_price, ${NORMAL_PRICE_SELECT}`).in("api_id", ids);
       for (const m of data ?? []) matches.set(Number(m.api_id), m);
     }
     const num = (v: unknown) => (v == null ? null : Number(v));
-    /* The price on the evidence line is what this player was charged per spot (disputesModel.ts
-     * chargedSpotPriceCents), from the booking's own amount and the guests bought with it: never the
-     * match's price today, which a discount set or cleared since would make disagree with the charge. */
-    const guestsOf = (r: Record<string, unknown>) => use.filter((g) => g.user_type === "GUEST" && g.is_cancelled !== true
-      && Number(g.match_api_id) === Number(r.match_api_id) && Number(g.user_id) === Number(r.user_id)).length;
+    /* THE GUESTS, by match and player: their rows carry no payment intent, so the rows found above never include
+     * them (disputesModel.ts bookedSpots). A failed read leaves the spot count out of the evidence. */
+    const gr = ids.length ? await sb.from("mdapi_match_players").select("api_id, match_api_id, user_id, user_type, paid_status, created_at")
+      .in("match_api_id", ids).eq("user_id", userId).is("deleted_at", null).limit(200) : null;
+    if (gr?.error) console.warn(`[disputes] guests not read, spot count left out: ${gr.error.message}`);
+    const playerRows = gr && !gr.error ? (gr.data ?? []) : null;
     bookings = use.map((r) => {
       const m = matches.get(Number(r.match_api_id));
+      const spots = bookedSpots(r, playerRows);
       return {
         rowId: Number(r.api_id), matchId: Number(r.match_api_id), startUtc: (m?.start_date_utc as string | null) ?? null,
         field: (m?.field_title as string | null) ?? null, city: (m?.city_name as string | null) ?? null, matchCancelled: m?.is_cancelled === true,
         bookedAt: (r.created_at as string | null) ?? null, paidStatus: (r.paid_status as string | null) ?? null, userType: (r.user_type as string | null) ?? null,
-        amountCents: num(r.amount), totalCents: num(r.total_amount), creditCents: num(r.credit_amount), matchPriceCents: chargedSpotPriceCents(num(r.amount), (r.user_type as string | null) ?? null, guestsOf(r)),
+        amountCents: num(r.amount), totalCents: num(r.total_amount), creditCents: num(r.credit_amount), 
+        spots, pricePerSpotCents: pricePerSpotCents(num(r.amount), spots, [num(m?.registration_price), num(m?.normal_price)]),
         userStatus: (r.user_status as string | null) ?? null, isAbsent: (r.is_absent as boolean | null) ?? null,
         team: num(r.team), playerNumber: num(r.player_number), isCancelled: r.is_cancelled === true,
         canceledAt: (r.canceled_at as string | null) ?? null, promocodeId: num(r.promocode_id),

@@ -15,6 +15,7 @@ import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuard
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
 import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, checkDiscountWrites, discountBefore, discountReadKeys, hasDiscountSupport } from "@/lib/matchDiscount";
+import { discountRecorded } from "@/lib/matchDiscountServer";
 import { trimNameIn } from "@/lib/matchName";
 import { matchdayMessage, matchdayErrorCode } from "@/lib/matchdayMessage";
 import { realOccupancyFromRoster, rosterRowCounts, type RosterRow } from "@/lib/gamedayModel";
@@ -310,6 +311,8 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
       supabaseLogStore(),
     );
     if (error) return errToResponse(error);
+    // The pages that look up past discounted prices must see this one on their next load (matchDiscountServer.ts).
+    if (touchesDiscount && logged) discountRecorded();
 
     // WRITE THROUGH TO THE MIRROR. Extracted to mirrorWriteThrough.ts when manager assignment
     // needed the same thing — one implementation, one set of rules (production only, LANDED only,
