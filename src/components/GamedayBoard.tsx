@@ -640,13 +640,20 @@ export default function GamedayBoard({
     setPendingSpots((p) => { const n = { ...p }; delete n[id]; return n; });
     setSaveState((p) => { const n = { ...p }; delete n[id]; return n; });
   }, []);
-  const openDrawer = (id: number) => {
-    if (onOpenMatch) { onOpenMatch(id); return; }
-    if (drawerId != null && drawerId !== id && !guardLeave()) return;
+  const openDrawer = (id: number): boolean => {
+    if (onOpenMatch) { onOpenMatch(id); return false; }
+    if (drawerId != null && drawerId !== id && !guardLeave()) return false;
     dropDraft(id);
     setPanelTab("details");
     setDrawerId(id);
+    return true;
   };
+  /* THE WAITLIST TAG ON A ROW opens the panel AT ITS WAITLIST CARD. `n` changes on every press so pressing the tag
+   * of the match already open scrolls again; `id` keeps it from following the panel to another match. Only when
+   * the panel really opened: a host that sends a click elsewhere (onOpenMatch), or an unsaved-changes refusal,
+   * gets no scroll. */
+  const [wlFocus, setWlFocus] = useState<{ id: number; n: number } | null>(null);
+  const openWaitlist = (id: number) => { if (openDrawer(id)) setWlFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })); };
   /* THE SAME PANEL, OPENED ON CHAT. It does not navigate — losing your place on the board to read
    * one message is the behaviour this replaces. A read-only caller still routes out, because that
    * tier does not mount the panel at all. */
@@ -1220,7 +1227,7 @@ export default function GamedayBoard({
                       <div className="glist">
                         {rows.map((m) => (
                           <GRow key={m.id} m={m} now={now} selected={drawerId === m.id}
-                            onOpen={openDrawer} money={money} atRiskRow={atRisk(m, now)}
+                            onOpen={openDrawer} onWaitlist={openWaitlist} money={money} atRiskRow={atRisk(m, now)}
                             expanded={adjusting[m.id] === true} onAdjust={toggleAdjust}
                             hasPending={pendingMin[m.id] != null || pendingSpots[m.id] != null || pendingNeeded[m.id] != null}
                             cut={cutMarks[m.id] ?? null} app={appPatch[m.id] ?? m.app ?? null}
@@ -1268,6 +1275,7 @@ export default function GamedayBoard({
           right={coexist ? DOCK_W : 0}
           tab={panelTab}
           onTab={setPanelTab}
+          focusWaitlist={wlFocus && wlFocus.id === drawerId ? wlFocus.n : 0}
           onClose={closeDrawer}
           onDirtyChange={setDrawerDirty}
           steps={{ onPrev: () => step(-1), onNext: () => step(1),
@@ -1855,6 +1863,9 @@ const CSS = `
   border-radius:6px;padding:2px 7px;font-size:11px;font-weight:700;font-style:italic;line-height:1.15;white-space:pre;
   overflow:hidden;text-transform:uppercase}
 .gdo .gwtag.open{background:#FCEBC2;border-color:#C98A14;color:#7A4D00}
+.gdo button.gwtag{cursor:pointer;margin:0}
+.gdo button.gwtag:hover{box-shadow:0 0 0 2px rgba(18,48,40,.12)}
+.gdo button.gwtag:focus-visible{outline:2px solid #1f7a4d;outline-offset:2px}
 /* ON THE DESKTOP GRID THE TAG HANGS UNDER THE ROW'S LINE, as drawn: every cell stays where it is on a 66px row and
    the row is 24px taller (90). In flow it would grow one cell and the grid would re-centre every other cell 12px
    lower. So the tag is out of flow under the pill, and each cell of the row's line (not the Adjust block) carries
@@ -2373,7 +2384,9 @@ function MinLabel({ pct, n }: { pct: number; n: number }) {
  * THE LABEL SITS DIRECTLY BENEATH IT with no connector stub — proximity does that work, and a stub
  * at this size is three more pixels of ink saying what adjacency already says.
  */
-function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, hasPending, ctl, cut, onCutSaved, app }: {
+function GRow({ m, now, selected, onOpen, onWaitlist, money, atRiskRow, expanded, onAdjust, hasPending, ctl, cut, onCutSaved, app }: {
+  /** The waitlist tag was pressed: open this match's panel at its waitlist card. */
+  onWaitlist: (id: number) => void;
   /** This match's row of the player list, or null: what the APP pill is drawn from. */
   app: AppRow | null;
   m: ApiMatch; now: number; selected: boolean; onOpen: (id: number) => void;
@@ -2510,12 +2523,17 @@ function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, 
           {wait && (
             <div className="gwait" data-testid="gday-waitlist" data-count={wait.count} data-open={wait.open ? "1" : "0"}>
               <i className="gappl" aria-hidden="true" style={{ visibility: "hidden" }}>APP</i>
-              <span className={"gwtag " + (wait.open ? "open " : "") + appPillFont.className}
+              {/* A BUTTON: it opens the panel at the waitlist card. The press stops here so the row does not also
+                  take it (the row's own click opens the panel at the top). */}
+              <button type="button" className={"gwtag " + (wait.open ? "open " : "") + appPillFont.className} data-testid="gday-waitlist-tag"
+                aria-label={`${wait.count} on the waitlist. Show who.`}
                 title={wait.open
-                  ? "Players on this match's waitlist while spots are open: the waitlist has not been moved in."
-                  : "Players on this match's waitlist, as MatchDay counts it. Tournament spots are not in this number."}>
+                  ? "Players on this match's waitlist while spots are open: the waitlist has not been moved in. Click to see who."
+                  : "Players on this match's waitlist, as MatchDay counts it. Tournament spots are not in this number. Click to see who."}
+                onClick={(e) => { e.stopPropagation(); onWaitlist(m.id); }}
+                onKeyDown={(e) => e.stopPropagation()}>
                 {wait.words}
-              </span>
+              </button>
             </div>
           )}
         </div>

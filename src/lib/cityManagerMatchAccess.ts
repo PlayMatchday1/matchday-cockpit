@@ -32,6 +32,8 @@ export const CITY_MANAGER_MATCH_ROUTES: readonly RegExp[] = [
   /^\/api\/matchday\/[^/]+\/gameday$/,
   /^\/api\/matchday\/[^/]+\/matches(\/.*)?$/,
   /^\/api\/matchday\/[^/]+\/roster\/[^/]+$/,
+  // Who is on a match's waitlist, for the match panel: a read, scoped to the match's city like the roster.
+  /^\/api\/matchday\/[^/]+\/waitlist\/[^/]+$/,
   /^\/api\/matchday\/[^/]+\/cut-short$/,
   /^\/api\/matchday\/[^/]+\/fixed-ladder(\/[^/]+)?$/,
   // Give a player credit (EDIT CREDITS, bounded to players in their city by playerCityAllowed).

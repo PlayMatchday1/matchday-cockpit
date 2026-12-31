@@ -11075,3 +11075,42 @@ Design: Figma 23774:3969. Backend read at 2cddbd75 (`release/1.93-fixes`).
   three drawn states, the missing count and the failed read were drawn on localhost:3015 with the day's answer
   changed inside the browser (nothing sent, nothing saved): rows 90px with a tag and 66px without, every other
   cell in the same place. Production, the city managers' page, the tablet and phone layouts were not looked at.
+
+## Who is on a match's waitlist, for staff (production, 2026-12-30)
+
+Design: Figma 23776:45. Backend read at heroku-prod/master ba1a8179 (2026-12-29), `apps/api/src/core/matches/holds/
+staff-holds.service.ts` and `controllers/admin-matches.controller.ts`.
+
+- **`GET /admin/matches/:id/holds` lists the people on the waitlist.** Admins, and city managers for their own city
+  (the service checks `cityManager` for the match's city). Read only. One row per hold (`StaffHoldRow`): `userId`,
+  `name`, `email`, `phoneNumber`, `where` (`SPOT`, `WAITLIST`, `TOURNAMENT_SPOT`), `status`, `current`, `spots`
+  (the player and guests), `waitlist: { position, autoConfirm, priority }` on a WAITLIST row, the money, `holdId`,
+  `userMatchId`, `waitlistEntryId`, `times` (of the HOLD: `createdAt`, `updatedAt`, ...), `releaseReason`. Beside
+  the rows: `serverNow`, `match` (with `kickoff` as a true UTC instant) and `totals` (`waitlist`,
+  `tournamentSpots`).
+- Evidence, production 22226 (Austin, kickoff 2026-12-31T03:00Z), read once at 02:25Z and once at 02:33Z: 3 rows
+  `where: "WAITLIST"`, `current: true`, positions 1, 2, 3; `totals.waitlist: 3`; `totals.tournamentSpots: 0`; five
+  more WAITLIST rows `current: false`, `status: "RELEASED"`, `releaseReason: "LEFT_WAITLIST"`, `position: null` (one
+  player left twice and is waiting on a third entry); 19 SPOT rows. Every waiting row had a name, an email and a
+  `phoneNumber` starting with + (two of 11 digits, one of 12). The player list for the same day read
+  `holdSummary.waitlist.count: 3` for 22226 (`state: "MADE"`, `spotsLeft: 1`, `full: false`): the same 3.
+- **`position` is the line's own order**: the service sorts waiting entries by `priority`, `queueAt`, `id` and
+  numbers the FULL-kind, confirmed ones from 1, the same `line` holdSummary counts. A row whose card is still
+  being confirmed has `position: null` and is not in the count. TOURNAMENT entries are `where: "TOURNAMENT_SPOT"`
+  with `waitlist: null`.
+- **NOT SENT, and asked of the backend:**
+  - a spot being held for someone's turn, and when that turn ends. `spot_openings` (`status` OPEN or CLAIMED, the
+    last item of `line` with `turnEndsAt`, `claimUserId`, `claimExpiresAt`) is not read by the view at all. The
+    player routes have it (`WaitlistService.status`, `runningTurn`). So "Spot held · N min left" is NOT BUILT.
+  - when the person joined the line (`match_waitlist_entries.created_at` or `queue_at`). Only the hold's
+    `times.createdAt` is sent. The Clubhouse uses the EARLIEST hold of the same `waitlistEntryId`, history rows
+    included, and calls it joined (`pickWaitlist`). On 22226 each waiting entry had exactly one hold. Whether a
+    saved card's hold is made again as a new row when it is placed: UNKNOWN (which is why the earliest is taken).
+  - member or not. A member's waitlist hold read `amount: 0`, `onCard: 0` on 22226 position 1, but that is an
+    inference and is not used. Member or Daily comes from `mdapi_subscriptions` (an ACTIVE row), the roster's own
+    source, in `src/app/api/matchday/[env]/waitlist/[matchId]/route.ts`.
+- The Clubhouse reads it once when the match panel opens (`/api/matchday/{env}/waitlist/{matchId}`, guarded as the
+  roster's GET is) and never from the Gameday list. Staging `/admin/matches/14236/holds` and `/14176/holds`
+  answered 200 with nobody waiting (localhost:3015, 2026-12-30).
+- After kickoff `holdSummary` is null, so the row tag goes. What the holds view says about a waitlist after kickoff:
+  UNKNOWN, not read.

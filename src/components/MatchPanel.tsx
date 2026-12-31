@@ -60,6 +60,8 @@ import { TEAM_SIZES,
   boardSlots, boardTeamFill, dropHint, gestureFor, usd, usdPlain,
   type Pending, type RosterOrigin, type EditRow, type PlannedWrite, type PlayerKind,
 } from "@/lib/rosterEditModel";
+import { joinedLabel, phoneShown, phoneToCopy, wallOffsetMinutes, type WaitlistView } from "@/lib/waitlistModel";
+import { appPillFont } from "@/fonts/gameday";
 import { TEMPLATE_LABELS, buildTemplateBody, smsSegments, unfilledTokens } from "@/lib/matchNotify";
 import { defaultLadder } from "@/lib/fakeLadder";
 import { bibFixMoves, overflowFakes, SIZE_MAX, SIZE_MIN } from "@/lib/appMatchV2";
@@ -181,7 +183,10 @@ export type PanelSavedPatch = {
   price: number | null; capacity: number | null; minPlayers: number | null; cancelled: boolean;
 };
 
-export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, onSaved, onCancelLanded, onDeleted, slot }: {
+export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, onSaved, onCancelLanded, onDeleted, slot, focusWaitlist }: {
+  /** Changes (to any number over 0) each time the host wants the panel at its waitlist card: the waitlist tag on a
+   *  Gameday row. The panel scrolls there once the list has loaded. */
+  focusWaitlist?: number;
   /* env: the drawer's environment by default (production, or the local backend in local mode; src/lib/matchEnv.ts). */
   matchId: string; env?: DrawerEnv;
   /** The recurring slot, from the schedule row. Absent on hosts with no schedule row, and the
@@ -366,6 +371,49 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
     } catch (e) { setRosterErr(e instanceof Error ? e.message : String(e)); return null; }
   }, [rosterPath]);
   useEffect(() => { void loadRoster(); }, [loadRoster]);
+
+  /* WHO IS ON THE WAITLIST (src/lib/waitlistModel.ts). Read ONCE WHEN THE PANEL OPENS, and again only when someone
+   * presses Retry: one request for this match, never from the Gameday list. View only: nothing here is staged, so
+   * it never marks the match as changed. `error` is its own state and is never drawn as an empty list. */
+  const [wl, setWl] = useState<{ status: "loading" } | { status: "error"; error: string } | { status: "ok"; view: WaitlistView }>({ status: "loading" });
+  const waitlistPath = `/api/matchday/${env}/waitlist/${matchId}`;
+  const loadWaitlist = useCallback(async () => {
+    // A list already on screen stays there while it is read again: the card is not pulled out from under a scroll.
+    setWl((w) => (w.status === "ok" ? w : { status: "loading" }));
+    const headers = await authHeaders();
+    if (!headers) { setWl({ status: "error", error: "No active session: sign in again." }); return; }
+    try {
+      const res = await fetch(waitlistPath, { headers, cache: "no-store" });
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j || !Array.isArray(j.rows)) { setWl({ status: "error", error: (j && j.error) || `HTTP ${res.status}` }); return; }
+      setWl({ status: "ok", view: j as WaitlistView });
+    } catch (e) { setWl({ status: "error", error: e instanceof Error ? e.message : String(e) }); }
+  }, [waitlistPath]);
+  useEffect(() => { void loadWaitlist(); }, [loadWaitlist]);
+  const wlRows = wl.status === "ok" ? wl.view.rows : [];
+  /* THE CARD'S OWN ELEMENT, AS STATE: the list can load before the match does, and the card is only drawn once both
+   * have. A request to go to the card waits for the element itself, not for the list. */
+  const [wlCard, setWlCard] = useState<HTMLElement | null>(null);
+  /* TO THE CARD: open its section if it is shut (the section keeps its own open state, so its header is pressed),
+   * then scroll. The card takes focus so the keyboard lands where the eye does. */
+  const goToWaitlist = useCallback(() => {
+    const card = wlCard;
+    if (!card) return;
+    const head = card.closest(".mp-sec")?.querySelector<HTMLButtonElement>(".mp-sechd");
+    if (head && head.getAttribute("aria-expanded") === "false") head.click();
+    requestAnimationFrame(() => { card.scrollIntoView({ behavior: "smooth", block: "start" }); card.focus({ preventScroll: true }); });
+  }, [wlCard]);
+  const wlFocused = useRef(0);
+  useEffect(() => {
+    if (!focusWaitlist || focusWaitlist === wlFocused.current || !wlCard) return;
+    wlFocused.current = focusWaitlist;
+    goToWaitlist();
+  }, [focusWaitlist, wlCard, goToWaitlist]);
+  const [wlCopied, setWlCopied] = useState<number | null>(null);
+  const copyWaitlistEmail = async (userId: number, email: string) => {
+    try { await navigator.clipboard.writeText(email); setWlCopied(userId); setTimeout(() => setWlCopied((c) => (c === userId ? null : c)), 1400); }
+    catch { setSmsMsg({ text: `Could not reach the clipboard. The address is ${email}`, bad: true }); }
+  };
 
   // add-a-player search (id or email), debounced — id + name only, no PII beyond the dropdown name.
   useEffect(() => {
@@ -1412,17 +1460,83 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
    * in the diff and in the confirmation. A confirmation that names an id is not naming a person. */
   const mgrName = (id: unknown) => managerNameIn([...managers, ...managersAll], id);
 
+  /* ── THE WAITLIST (Figma 23776:45), above the teams, in the order a spot is offered. VIEW ONLY: no
+      moving, removing or adding. Nobody waiting: no card. A read that failed says so, with a retry,
+      and is never shown as an empty list. Tournament spots are not in it. */
+  const wlBlock = (
+    <>
+            {wl.status === "error" && (
+              <div className="mp-wlerr" data-testid="mp-waitlist-error" role="alert">
+                <b>Waitlist did not load</b>
+                <span className="mp-wlwhy">{wl.error}</span>
+                <button type="button" className="mp-mini" data-testid="mp-waitlist-retry" onClick={() => void loadWaitlist()}>Retry</button>
+              </div>
+            )}
+            {wl.status === "ok" && wl.view.rows.length > 0 && (() => {
+              const offset = wallOffsetMinutes(orig?.startDate ? parseWall(String(orig.startDate)) : null, wl.view.kickoff);
+              return (
+                <section className="mp-wl" data-testid="mp-waitlist" data-count={wl.view.rows.length} tabIndex={-1} aria-label="Waitlist"
+                  ref={setWlCard}>
+                  <div className="mp-wltop">
+                    <span className="mp-teamname">Waitlist</span>
+                    <span className="mp-teamcap" data-testid="mp-waitlist-count">{wl.view.rows.length}</span>
+                  </div>
+                  <ul className="mp-players">
+                    {wl.view.rows.map((w) => {
+                      const joined = joinedLabel(w.joinedAt, wl.view.serverNow, offset);
+                      return (
+                        <li className="mp-wrow" data-testid="mp-waitlist-row" data-user={w.userId} data-position={w.position} key={w.userId}>
+                          <span className="mp-pnum">{w.position}</span>
+                          <span className="mp-pident">
+                            <span className="mp-pname" data-testid="mp-waitlist-name">{w.name}{w.spots > 1 && (
+                              <span className="mp-wguests" data-testid="mp-waitlist-guests"
+                                title={`Waiting for ${w.spots} spots: ${w.name} and ${w.spots - 1} guest${w.spots === 2 ? "" : "s"}`}>+{w.spots - 1}</span>
+                            )}</span>
+                            <CopyPhone phone={w.phone} name={w.name} none="no phone on file" />
+                          </span>
+                          <span className="mp-pkind" data-testid="mp-waitlist-kind" data-kind={wl.view.membershipError ? "unknown" : w.member ? "member" : "daily"}>
+                            {wl.view.membershipError ? <span className="mp-kunknown" title={`Membership could not be read: ${wl.view.membershipError}`}>unknown</span>
+                              : w.member ? <span className="mp-kmember">Member</span>
+                              : <span className="mp-kdaily">Daily</span>}
+                          </span>
+                          <span className="mp-wjoined" data-testid="mp-waitlist-joined">{joined ?? ""}</span>
+                          <span className="mp-pacts">
+                            {/* The roster rows' own message button: it copies the address, and sends nothing. */}
+                            {w.email
+                              ? <button type="button" className="mp-icon" data-testid={`mp-waitlist-copy-${w.userId}`}
+                                  title={w.email} aria-label={`Copy email for ${w.name}`}
+                                  onClick={() => void copyWaitlistEmail(w.userId, w.email as string)}>{wlCopied === w.userId ? "\u2713" : "\u2709"}</button>
+                              : <span className="mp-iconhole" aria-hidden="true" />}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              );
+            })()}
+    </>
+  );
+
   return (
     <div className="mp">
       <style>{CSS}</style>
       <div className="mp-panel" data-testid="mp-panel">
-        <div className="mp-head">
-          <div className="mp-name" data-testid="mp-title">{String(cur.name ?? orig.name ?? "")}</div>
-          <div className="mp-meta">
-            <span className="mp-tag">ID {String(orig.id)}</span>
-            <span>{orig.cityName ?? ""}</span>
-            {when.date && <span>· {prettyDate(when.date)} {clock12(when.time)}</span>}
+        <div className={"mp-head" + (wlRows.length > 0 ? " mp-headwl" : "")}>
+          <div className="mp-headmain">
+            <div className="mp-name" data-testid="mp-title">{String(cur.name ?? orig.name ?? "")}</div>
+            <div className="mp-meta">
+              <span className="mp-tag">ID {String(orig.id)}</span>
+              <span>{orig.cityName ?? ""}</span>
+              {when.date && <span>· {prettyDate(when.date)} {clock12(when.time)}</span>}
+            </div>
           </div>
+          {/* THE WAITLIST TAG, the Gameday row's tag (Figma 23776:45). Only when somebody is waiting. It is a
+              button: it goes to the card below and opens that section if it is shut. */}
+          {wlRows.length > 0 && (
+            <button type="button" className={"mp-wtag " + appPillFont.className} data-testid="mp-waitlist-tag" data-count={wlRows.length}
+              title="Go to the waitlist" onClick={goToWaitlist}>{wlRows.length} ON WAITLIST</button>
+          )}
         </div>
 
         {!mayWrite && (
@@ -2079,6 +2193,8 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                 )}
               </div>
             )}
+            {/* The waitlist card sits above the team cards (below). Until the roster has loaded it is shown here. */}
+            {(rosterErr || !roster) && wlBlock}
             <div className="mp-teams" data-testid="mp-teams">
             {rosterErr ? <div className="mp-err" data-testid="mp-teams-error">Couldn’t load teams: {rosterErr}</div>
              : !roster ? <div className="mp-loading" data-testid="mp-teams-loading">Loading teams…</div>
@@ -2155,6 +2271,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                   The columns are minmax(0,1fr) so they can actually SHRINK — with a bare 1fr the
                   old per-destination move buttons set a min-content floor and pushed teams 3 and 4
                   clean off the side of the panel. */}
+              {wlBlock}
               <div className="mp-teamgrid" data-testid="mp-teamgrid" data-teams={roster.teams.length}>
                 {roster.teams.map((t) => {
                   const rows = sortedTeam(origin, pending, t.teamNumber);
@@ -2208,7 +2325,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                                 <span className="mp-sharedot" data-testid={`mp-shared-${p.umId}`}
                                   title={`Additional spot \u00b7 same booking as ${p.name}, one phone and one email`} aria-hidden="true" />
                               )}</span>
-                              <span className="mp-pphone" data-testid="mp-pphone">{p.phone ?? (p.fake ? "fake \u00b7 no phone" : "no phone on file")}</span>
+                              <CopyPhone phone={p.fake ? null : p.phone} name={p.name} none={p.fake ? "fake \u00b7 no phone" : "no phone on file"} />
                             </span>
                             {/* COLUMN 4 — THE KIND, in a fixed column so the chips line up into a
                                 stripe you can read down without reading a word. Three weights for
@@ -2967,6 +3084,58 @@ function RungOption({ total, teams }: { total: number; teams: 2 | 4 }) {
   );
 }
 
+/* A PHONE NUMBER YOU CAN COPY (Ryan, 2026-12-30), on the waitlist rows and the team rows.
+ *
+ * The number and the small icon beside it are ONE BUTTON, so it works by mouse, by touch and by keyboard (Tab to it,
+ * Enter or Space). What is copied is the full number with its + and country code and no spaces (phoneToCopy), not
+ * the spaced text on screen. Then a check and "Copied" for 2 seconds.
+ *
+ * IT DOES NOTHING ELSE. The click stops at the button: it selects nobody, opens nothing, and touches no staged
+ * state, so the match is never marked as changed.
+ *
+ * WHEN THE CLIPBOARD REFUSES (a browser without it, or permission denied) it says so and the number becomes plain
+ * selectable text beside the icon, which stays a button to try again. NO PHONE ON FILE: the words, and no icon. */
+function legacyCopy(text: string): boolean {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch { return false; }
+}
+function CopyPhone({ phone, name, none }: { phone: string | null; name: string; none: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const full = phoneToCopy(phone), shown = phoneShown(phone);
+  if (!full || !shown) return <span className="mp-pphone" data-testid="mp-pphone">{none}</span>;
+  const copy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    let ok = false;
+    try { await navigator.clipboard.writeText(full); ok = true; } catch { ok = legacyCopy(full); }
+    if (timer.current) clearTimeout(timer.current);
+    setState(ok ? "copied" : "failed");
+    if (ok) timer.current = setTimeout(() => setState("idle"), 2000);
+  };
+  return (
+    <span className="mp-pphone mp-cp" data-testid="mp-pphone" data-copy={state}>
+      {state === "failed" && <span className="mp-cpsel" data-testid="mp-phone-text">{shown}</span>}
+      <button type="button" className="mp-cpbtn" data-testid="mp-phone-copy" data-full={full}
+        aria-label={`Copy phone number for ${name}`} title="Copy phone number" onClick={(e) => void copy(e)}>
+        {state !== "failed" && <span className="mp-cpnum">{shown}</span>}
+        {state === "copied"
+          ? <svg className="mp-cpic ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.2 6.4 4.8 9l5-5.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          : <svg className="mp-cpic" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.1" /><path d="M2.6 8H2.2A.9.9 0 0 1 1.5 7.1V2.4a.9.9 0 0 1 .9-.9h4.7a.9.9 0 0 1 .9.9v.3" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" /></svg>}
+      </button>
+      <span className={"mp-cpsay" + (state === "failed" ? " bad" : "")} role="status" aria-live="polite" data-testid="mp-phone-said">
+        {state === "copied" ? "Copied" : state === "failed" ? "Could not copy. Select the number." : ""}
+      </span>
+    </span>
+  );
+}
+
 function Section({ title, dirty, children }: { title: string; dirty?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(true);
   return (
@@ -3022,6 +3191,39 @@ const CSS = `
 .mp-head{padding:13px 16px;border-bottom:1px solid var(--line);background:#fafcfb}
 .mp-name{font-size:18px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mp-meta{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:6px;font-size:11.5px;color:var(--ink3)}
+/* THE WAITLIST TAG in the head (Figma 23776:45): the Gameday row's tag, at the right of the title block. */
+.mp-headwl{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mp-headmain{min-width:0}
+.mp-wtag{flex:0 0 auto;display:inline-flex;align-items:center;background:#fff;color:#04271C;border:1px solid #04271C;border-radius:6px;
+  padding:2px 8px;font-size:11px;font-weight:700;font-style:italic;line-height:1.3;white-space:nowrap;text-transform:uppercase;cursor:pointer}
+.mp-wtag:hover{background:#f1f6f3}
+.mp-wtag:focus-visible,.mp-cpbtn:focus-visible{outline:2px solid #1f7a4d;outline-offset:2px}
+/* THE WAITLIST CARD: a team card with a dark edge, above the teams. Its rows are the team rows without the pick,
+   the money and the move and remove controls: number, name over phone, Member or Daily, when they joined, and the
+   one button. */
+.mp-wl{border:1px solid #04271C;border-radius:10px;background:#f8faf9;padding:10px;margin-bottom:12px;min-width:0;scroll-margin-top:12px}
+.mp-wl:focus{outline:none}
+.mp-wltop{display:flex;align-items:baseline;gap:8px;margin-bottom:6px}
+.mp-wrow{display:grid;grid-template-columns:20px minmax(60px,1fr) 62px auto 32px;align-items:center;gap:10px;border:1px solid var(--line);
+  border-radius:8px;padding:5px 6px 5px 8px;background:#fff;min-height:44px}
+.mp-wjoined{font-size:11px;color:var(--ink3);white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.mp-wguests{margin-left:6px;font-size:10px;font-weight:700;color:var(--ink2);background:#eef3f0;border-radius:4px;padding:1px 5px}
+.mp-wlerr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid #e6b7b0;background:#fdf3f2;color:#8a2a1c;border-radius:10px;
+  padding:9px 10px;margin-bottom:12px;font-size:12px}
+.mp-wlwhy{color:#8a5d57;min-width:0;overflow-wrap:anywhere;flex:1 1 120px}
+/* THE COPYABLE PHONE. The button is the number and its icon, with no chrome of its own: it reads as the phone line
+   it replaced. After a failed copy the number is plain text that can be selected. */
+.mp-cp{display:flex;align-items:center;gap:5px;overflow:visible}
+.mp-cpbtn{display:inline-flex;align-items:center;gap:5px;min-width:0;border:0;background:none;padding:0;margin:0;font:inherit;color:inherit;
+  cursor:pointer;border-radius:3px;font-variant-numeric:tabular-nums}
+.mp-cpbtn:hover .mp-cpnum{text-decoration:underline}
+.mp-cpnum{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp-cpic{flex:0 0 12px;color:#7a8278}
+.mp-cpic.ok{color:#1c7a4d}
+.mp-cpsel{user-select:text;-webkit-user-select:text;cursor:text;white-space:nowrap}
+.mp-cpsay{font-weight:600;color:#1c7a4d;white-space:nowrap}
+.mp-cpsay.bad{color:#8a2a1c}
+.mp-cpsay:empty{display:none}
 .mp-tag{display:inline-flex;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:800;border:1px solid var(--line2);background:#eef4f1;color:var(--ink2)}
 /* NO TRAILING PAD. The content scrolls right up under the bar; an 8px gap under the last section
    read as dead space because the bar is pinned directly below it. */

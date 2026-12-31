@@ -332,6 +332,10 @@ const NODE_SUITES = [
   // The APP pill on a Gameday Ops row: the app's own words from the row the app is sent, and that the player list is
   // read a list at a time by the list routes, never per match.
   "scripts/app-pill-test.ts",
+  // The waitlist card in the match panel: who is waiting in MatchDay's own line order from the staff holds view, the
+  // tournament list kept apart, join times on the match's clock, the phone number that is copied, and that only the
+  // panel asks for the names, behind the roster's own guard.
+  "scripts/waitlist-card-test.ts",
   // THE PLAYER CHATS CONTEXT PANE. Every section header states its section's answer while shut, so
   // the summaries must be DERIVED from the rows under them — a header written separately goes stale
   // silently on a pane whose job is answering a billing question. Also rations the colour (a clean

@@ -26,8 +26,10 @@ export type PanelTab = "details" | "chat";
 
 export default function MatchSidePanel({
   matchId, tab, onTab, onClose, width, right = 0, className = "", notice, steps, onDirtyChange,
-  onSaved, onCancelLanded, onDeleted, slot,
+  onSaved, onCancelLanded, onDeleted, slot, focusWaitlist,
 }: {
+  /** Passed through to the panel: a number that changes when the host wants the panel at its waitlist card. */
+  focusWaitlist?: number;
   /** The match api id. It is ALSO the chat id — proven, and no second lookup. */
   matchId: number;
   /** The recurring slot this match sits in, computed server-side by veoSchedule.slotKeyOf and
@@ -86,7 +88,8 @@ export default function MatchSidePanel({
         data-testid="gday-panel-details" aria-hidden={tab !== "details"}>
         {/* LOCAL MODE: no slot, so no CAMERA section (its rules are production Veo data keyed by field title). */}
         <MatchPanel key={matchId} matchId={String(matchId)} onDirtyChange={onDirtyChange}
-          onSaved={onSaved} onCancelLanded={onCancelLanded} onDeleted={onDeleted} slot={LOCAL_PAGES ? null : slot} />
+          onSaved={onSaved} onCancelLanded={onCancelLanded} onDeleted={onDeleted} slot={LOCAL_PAGES ? null : slot}
+          focusWaitlist={focusWaitlist} />
       </div>
       {/* CHAT RESOLVES THE THREAD THE WAY IT WAS PROVEN TO RESOLVE: chatId is the match api_id. */}
       <div className={"gpanel-body gpanel-chat" + (tab === "chat" ? "" : " gpanel-hide")}

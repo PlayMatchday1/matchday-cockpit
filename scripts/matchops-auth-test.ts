@@ -223,6 +223,9 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 24 intended routes", imp
   // round 2 — dual-gate: GET on the read gate, the write still authenticateAdmin + EDIT MATCHES
   "matchday/[env]/matches/[id]/route.ts", "matchday/[env]/roster/[matchId]/route.ts",
   "matchday/[env]/matches/[id]/cancel/route.ts",
+  // WHO IS ON A MATCH'S WAITLIST (2026-12-30), for the match panel. GET only: the roster's read gate, then
+  // assertMatchInScope on the id, so a confined account gets its own city's matches only.
+  "matchday/[env]/waitlist/[matchId]/route.ts",
   // MATCHES CUT SHORT (2026-11-02). Clubhouse-only data (match_cut_short), no MatchDay call. Read on
   // the gate; the writes need admin or EDIT MATCHES, and assertMatchInScope bounds a confined account.
   // It also takes the city-manager tier (the census below), scoped to the manager's city.
