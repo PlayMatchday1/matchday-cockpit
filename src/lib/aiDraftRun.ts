@@ -23,7 +23,7 @@ import {
   monthStartUtcIso, parseDraftOutput, finalStaffNotes, MONTHLY_CAP_USD, SKIP_REASON_TEXT, AI_DRAFT_MODEL,
   accountConfirmed, unconfirmedReason, extractPhoneNumbers, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
   pastExchanges, selectPastAnswers, type PastMsg,
-  type DraftContext, type DraftContextIn, type DraftImage, type DraftMsg, type DraftOutput, type DraftRequest, type SkipReason, type LinkSuggestion,
+  type PaymentRule, type DraftContext, type DraftContextIn, type DraftImage, type DraftMsg, type DraftOutput, type DraftRequest, type SkipReason, type LinkSuggestion,
 } from "@/lib/aiDraftModel";
 import {
   buildClock, matchKey, scheduleWindow, selectSchedule, staleDraftReason, tzForCity, FALLBACK_TZ, type ScheduleRow,
@@ -154,6 +154,8 @@ export type DraftDeps = {
   repairNote?: string | null;
   /** Called ONLY for a confirmed thread: an unconfirmed one sends no account data at all. */
   loadContext: (thread: { player_id: number | null; match_ambiguous: boolean }) => Promise<{ ctx: DraftContextIn; keys: string[] } | { forbidden: true }>;
+  /** When players in a city are charged, from its upcoming matches in our copy. Optional: without it the rule is unknown. */
+  loadPaymentRule?: (cityCode: string) => Promise<PaymentRule>;
   /** Every non-deleted match whose WALL CLOCK start_date is in [fromWall, toWall), all cities. */
   loadScheduleRows: (window: { fromWall: string; toWall: string }) => Promise<ScheduleRow[]>;
   /** The category of this thread's latest categorized draft, if it has one. */
@@ -352,6 +354,10 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     ctxIn.cityUnknown = !thread.city_code && !accountCity && !schedule.fieldCity;
     ctxIn.knownCities = CITY_SCOPES.map((c) => ({ code: c.identifier, name: c.name }));
   }
+  // WHEN THEY ARE CHARGED, for the city this chat is about: the account's, else the thread's, else a field they
+  // named. A failed read is unknown, and unknown never says "pay only if the match makes".
+  const payCity = accountCity ?? thread.city_code ?? schedule.fieldCity ?? null;
+  ctxIn.paymentRule = payCity && deps.loadPaymentRule ? await deps.loadPaymentRule(payCity).catch(() => "unknown" as const) : "unknown";
 
   const context = buildDraftContext(ctxIn);
   const playbook = deps.playbook();

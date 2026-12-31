@@ -51,6 +51,7 @@ import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
 import { isAckText, ackOnly, staffOnlyLine, overdueBanner, markDoneWarning } from "../src/lib/crmAttention";
 import { overdueAtMs } from "../src/lib/awaitingReply";
 import { creditableCents, NOT_AUTO_CREDIT } from "../src/lib/aiDraftModel";
+import { saysPayOnlyIfMakes, paymentRuleOf, type PaymentRule } from "../src/lib/aiDraftModel";
 import { resolveRequest, sendOption, askedByText, applySameAs, canExpire, REMEMBER_LABEL, SEND_LABEL } from "../src/lib/botQuestions";
 import { questionBanner, SAVE_TICK_LABEL, escalateAtMs, escalatesText, answeredLabel, answerToSave, savedAnswersForModel, SAVED_LIMIT, weekStrip, escalationTrend } from "../src/lib/botQuestions";
 import { withRyan, overdueStep, overduePath, overduePushText, waitedText, overdueRecipients } from "../src/lib/appPushHumanRules";
@@ -829,7 +830,89 @@ console.log("\nLENGTH, EXAMPLES AND CAMERAS:");
   ok("  the old 1 to 3 sentences is gone", !/1 to 3 short sentences/.test(DRAFT_INSTRUCTIONS));
   const pb = playbookForModel(readFileSync("docs/support/PLAYBOOK.md", "utf8"));
   ok("the playbook has the new rule, and no first-time wording", /One courtesy credit per account, lifetime/.test(pb) && !/first_time_player|first-time player/.test(pb));
-  ok("  the minimum players and camera facts", /typically 12/.test(pb) && /75 minutes/.test(pb) && /recorded_fields/.test(pb));
+  // CHANGED 2026-12-31 (Ryan): the 75 minute call and "typically 12" were the pre-1.93 facts. The call is 60 now.
+  ok("  the minimum players and camera facts", /MORE TO PLAY/.test(pb) && /60 minutes before kickoff/.test(pb) && /recorded_fields/.test(pb));
+
+  // ── THE PLAYBOOK AGAINST 1.93 AND INVIERNO '27 (Ryan, 2026-12-31) ──────────────────────────────────────
+  // CARD HOLDS ARE OFF IN EVERY CITY. The playbook may say "pay only if the match makes" in two places only:
+  // a line that forbids it, and a suggested answer under a heading that names when_match_makes.
+  {
+    const lines = pb.split("\n");
+    let heading = "";
+    const bad: string[] = [];
+    let quote = "", quoteHeading = "", prose = "";
+    const flushQuote = () => { if (quote && saysPayOnlyIfMakes(quote) && !/when_match_makes/.test(quoteHeading)) bad.push(`answer under "${quoteHeading}": ${quote.slice(0, 80)}`); quote = ""; };
+    // Prose is judged a sentence at a time (the rule wraps over two lines): a sentence may carry the words only to forbid them.
+    const flushProse = () => { for (const sentence of prose.split(/(?<=[.!?])\s+/)) if (saysPayOnlyIfMakes(sentence) && !/\bnever\b/i.test(sentence)) bad.push(`sentence: ${sentence.trim().slice(0, 80)}`); prose = ""; };
+    for (const l of lines) {
+      if (/^\*\*.+\*\*\s*$/.test(l.trim()) || /^#{2,4} /.test(l)) { flushQuote(); flushProse(); heading = l.trim(); continue; }
+      if (l.startsWith(">")) { flushProse(); if (!quote) quoteHeading = heading; quote += ` ${l.slice(1).trim()}`; continue; }
+      flushQuote();
+      if (!l.trim()) { flushProse(); continue; }
+      prose += ` ${l.trim()}`;
+    }
+    flushQuote(); flushProse();
+    eq("the playbook never tells a player they pay only if the match makes while holds are off", bad, []);
+    ok("  POSITIVE CONTROL: the check finds that sentence in its usual shapes", ["You only pay if the match makes.", "You won't be charged unless the match fills.", "Pay only if the match makes.", "You're only charged once the game has enough players.", "Nothing is charged until the match reaches its minimum."].every(saysPayOnlyIfMakes));
+    ok("  and leaves the waitlist's true sentence alone", !saysPayOnlyIfMakes("Pay only if you get a spot.") && !saysPayOnlyIfMakes("Your card is saved and you're only charged if you get a spot.") && !saysPayOnlyIfMakes("The match didn't reach its minimum, so it was canceled."));
+    ok("  the playbook does forbid it, in words", /Never say "you\s+only pay if the match makes"/.test(pb));
+    ok("  and states the rule: charged when they join", /charged when they join\*\*, whether or not the match has reached its minimum/.test(pb));
+    ok("  the card holds answer exists and sits under when_match_makes", /\*\*Card holds \(only when `payment_rule` is `when_match_makes`\)\*\*\n> You weren't charged\./.test(pb));
+
+    // THE REPLY ITSELF IS STOPPED, whatever the model read.
+    const say = (reply: string, rule?: string) => guardDraft({ reply, staff_notes: [], category: "booking", flags: [], offers_courtesy_credit: false, match_ids: [] },
+      { courtesy_credit_eligible: false, context: rule === undefined ? undefined : { ...buildDraftContext({ ...lateCancel(0), paymentRule: rule as PaymentRule }) } });
+    ok("a reply saying so is not shown when the city charges at the join", !say("No worries, you only pay if the match makes.", "at_join").ok);
+    ok("  nor when the rule is unknown", !say("No worries, you only pay if the match makes.", "unknown").ok);
+    ok("  nor with no context at all", !say("No worries, you only pay if the match makes.").ok);
+    ok("  POSITIVE CONTROL: it is shown where card holds are on", say("No worries, you only pay if the match makes.", "when_match_makes").ok);
+    ok("  POSITIVE CONTROL: the true answer is shown", say("You're charged when you join. Cancel more than 24 hours out and it comes back as MatchDay credit.", "at_join").ok);
+
+    // THE CITY'S SETTING, read from its upcoming matches.
+    const m = (holdRules: boolean, useHolds: boolean) => ({ holdRules, useHolds });
+    eq("every upcoming match pays at the join (production today): at_join", paymentRuleOf([m(true, false), m(true, false)]), "at_join");
+    eq("every one on card holds: when_match_makes", paymentRuleOf([m(true, true), m(true, true)]), "when_match_makes");
+    eq("a city part way through a switch: unknown, so the bot states neither", paymentRuleOf([m(true, true), m(true, false)]), "unknown");
+    eq("old-rules matches carry useHolds true and mean nothing (Warsaw today): at_join", paymentRuleOf([m(false, true)]), "at_join");
+    eq("no upcoming matches: unknown", paymentRuleOf([]), "unknown");
+    eq("the context carries it, for a linked account and for an unlinked chat", [buildDraftContext({ ...lateCancel(0), paymentRule: "at_join" }).payment_rule, buildDraftContext({ ...lateCancel(0), linked: false, paymentRule: "at_join" }).payment_rule, buildDraftContext(lateCancel(0)).payment_rule], ["at_join", "at_join", "unknown"]);
+
+    // THE CANCEL REASON: only one staff recorded, only on a match we cancelled.
+    const withReason = (state: string, cancelReason: string | null) => buildDraftContext({ ...lateCancel(0), matches: [{ ...lateCancel(0).matches[0], state, cancelReason }] }).recent_matches[0].cancel_reason;
+    eq("a recorded 'players' reason on a match we cancelled reaches the bot in plain words", withReason("club_cancelled", "players"), "not enough players");
+    eq("no recorded reason: null, so the reply gives none", withReason("club_cancelled", null), null);
+    eq("a reason on a match the PLAYER cancelled is not passed on", withReason("player_cancelled", "players"), null);
+    ok("rule 26 lets the bot say the minimum only on that recorded reason", /only\*\*\s+when the recorded reason is "not enough players"/.test(pb) && /With no recorded reason, say the match was\s+canceled and give no reason/.test(pb));
+    ok("  and the plain cancel answer gives no reason", /The match was canceled, so \{match price\} went back/.test(pb) && !/Since we cancelled the match/.test(pb));
+
+    // FACTS MOST LIKELY TO DRIFT. Each number is the backend's constant at ba1a8179 or production's setting.
+    const fact = (label: string, rx: RegExp) => ok(`fact: ${label}`, rx.test(pb));
+    fact("the cancel call is 60 minutes", /called \*\*60 minutes before kickoff\*\*/);
+    fact("a waitlist turn is 5 minutes", /\*\*5 minutes\*\* to tap CLAIM SPOT/);
+    fact("first to claim from 70 minutes", /70 minutes before kickoff/);
+    fact("the tournament cutoff is 90 minutes", /"Cutoff \{time\}" \(90 minutes before kickoff\)/);
+    fact("credit until 24 hours, members 6 hours", /more than 24 hours before kickoff/.test(pb) ? /\*\*6 hours\*\* before kickoff/ : /$^/);
+    fact("the season's dates", /starts Monday January 4, 2027 and runs 12 weeks, to Sunday March 28/);
+    fact("the Cup needs 8 matches, climbing to 8 in week 9", /\*\*8 matches\*\*[^\n]*\n[^\n]*starts at 1 and climbs by one each week until it reaches 8 in week 9/);
+    fact("the Climb's badges", /Green at 6 weeks, Ivory at 9, Gold\s+for all 12/);
+    fact("tournament records", /1st is 2 wins, 2nd and 3rd are 1 win and 1 loss, 4th is 1 loss/);
+    fact("a draw does not hurt", /A draw does not hurt Win %/);
+    fact("the cancel notices", /in the app, by push, by email and by text/);
+    fact("free first match needs no code", /only at matches marked Free in the app\*\*/.test(pb) ? /No code is needed/ : /$^/);
+    fact("promo and referral codes still exist", /Promo codes and referral codes still exist/);
+    ok("gone: the 75 minute call", !/\b75\b/.test(pb));
+    ok("gone: 'There is no waitlist yet'", !/no waitlist/i.test(pb));
+    ok("gone: the MATCHDAY first match code", !/"matchday" in lowercase|First-match codes|first match code is for brand new accounts/i.test(pb));
+    ok("the bot is never told codes don't exist", !/codes (?:no longer|don't|do not) (?:exist|work)\b(?![^.]*Never say)/i.test(pb.replace(/Never say codes don't exist or no longer work\./, "")));
+    // WORDING. Each word may appear only in the sentence that bans it.
+    const uses = (rx: RegExp) => pb.split("\n").filter((l) => rx.test(l));
+    eq("'tax' appears only in the rule that says service fee", uses(/\btax\b/i).filter((l) => !/never "tax"/.test(l)), []);
+    eq("'patch' appears only in the rule that says badge", uses(/\bpatch\b/i).filter((l) => !/never "patch"/.test(l)), []);
+    eq("'plate' appears only in the rule against it", uses(/\bplate\b/i).filter((l) => !/Never call it a\s*$|^\s*plate\.\*\*/.test(l)), []);
+    ok("  POSITIVE CONTROL: those three rules are there", /never "tax"/.test(pb) && /never "patch"/.test(pb) && /Never call it a\s+plate/.test(pb));
+    ok("no em dash or en dash in what the bot reads", !/[—–]/.test(pb));
+    ok("the membership pause notes keep their exact words", /Hold requested: tell Ryan/.test(pb));
+  }
   ok("  the Retool blind spot for staff", /check Retool/.test(pb));
 
   const m = (body: string, extra: Partial<DraftMsg> = {}) => msg("outbound", body, 1 * H, extra);

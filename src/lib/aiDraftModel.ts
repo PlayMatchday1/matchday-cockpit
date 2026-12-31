@@ -172,7 +172,23 @@ export type DraftMatchIn = {
   matchId?: number | null;
   /** Marked cut short on Gameday Ops (match_cut_short). */
   cutShort?: CutShort | null;
+  /** The reason staff RECORDED when they cancelled it (match_cancel_reasons). Never an inferred one. */
+  cancelReason?: string | null;
 };
+
+// WHEN A PLAYER IS CHARGED (Ryan, 2026-12-31). Card holds ("pay only if the match makes") are off in every
+// city. A match carries its own setting, stamped from its city when it was made (raw.holdRules, raw.useHolds
+// in our copy), so this is read from the city's upcoming matches and changes by itself the day holds are
+// turned on somewhere. at_join: charged when they join. when_match_makes: card holds. unknown: no city, no
+// upcoming matches, a failed read, or a city part way through a switch: the bot then states neither.
+export type PaymentRule = "at_join" | "when_match_makes" | "unknown";
+export function paymentRuleOf(rows: readonly { holdRules: unknown; useHolds: unknown }[]): PaymentRule {
+  if (!rows.length) return "unknown";
+  const held = rows.filter((r) => r.holdRules === true && r.useHolds === true).length;
+  if (held === 0) return "at_join";
+  return held === rows.length ? "when_match_makes" : "unknown";
+}
+const CANCEL_REASON_WORDS: Record<string, string> = { players: "not enough players", weather: "weather", manager: "the match manager", facility: "the facility", slate_change: "a schedule change", other: "other" };
 export type DraftContextIn = {
   linked: boolean;
   ambiguous: boolean;
@@ -204,6 +220,8 @@ export type DraftContextIn = {
   knownCities?: readonly { code: string; name: string }[];
   /** What a guest pass ask gets (src/lib/guestPass.ts). Omitted = not worked out (no guest words in what they sent). */
   guestPass?: GuestPassAnswer | null;
+  /** When players in this chat's city are charged (paymentRuleOf). Omitted = unknown. Not an account fact. */
+  paymentRule?: PaymentRule;
 };
 
 // One field in the player's city with a camera on at least one match. Read from the camera marker
@@ -256,6 +274,7 @@ export function buildDraftContext(c: DraftContextIn) {
       recorded_fields: [] as RecordedField[],
       city_unknown: c.cityUnknown === true,
       known_cities: c.knownCities ?? [],
+      payment_rule: c.paymentRule ?? "unknown",
       guest_pass: c.guestPass ? guestPassForModel({ kind: "ask_phone" }) : null,
       // THE RULE IS NOT AN ACCOUNT FACT (Ryan, 2026-11-29): the membership cancel rule worked out from
       // today, the same for everyone, so a policy question gets real dates without an account.
@@ -296,11 +315,14 @@ export function buildDraftContext(c: DraftContextIn) {
       credit_amount: usd(creditableCents(m)),
       cancelled_hours_before_kickoff: m.state === "player_cancelled" || m.state === "both_cancelled" ? hoursBefore(m.startDateUtc, m.playerCancelledAt) : null,
       cut_short: m.cutShort ? { reason: m.cutShort.reason, minutes_played: m.cutShort.minutes_played } : null,
+      // Only a reason staff recorded, and only on a match we cancelled. Null: say it was canceled, give no reason.
+      cancel_reason: m.cancelReason && (m.state === "club_cancelled" || m.state === "both_cancelled") ? CANCEL_REASON_WORDS[m.cancelReason] ?? null : null,
     })),
     recorded_fields: c.recordedFields ?? [],
     membership_rule_today: cancelPolicyFor(null, c.nowMs ?? Date.now()),
     city_unknown: c.cityUnknown === true,
     known_cities: c.knownCities ?? [],
+    payment_rule: c.paymentRule ?? "unknown",
     guest_pass: guestPassForModel(c.guestPass),
   };
 }
@@ -331,7 +353,7 @@ How to write the reply:
 - A player can swap their own spot or team inside a match: open the match, tap View Teams, tap their spot and pick another one (update the app if they don't see it). Moving to a different match is a cancel and a rebook under the normal cancel policy. Never say staff will move or switch them.
 - You can propose one action, which a staff member applies by pressing a button (see "action" below). Without a proposed action, never say a credit, refund, code, strike removal, move, hold or cancellation is done. Say "I'll" or "let me" only for an action staff will take, and name that action in staff_notes.
 - Only offer a courtesy credit when PLAYER CONTEXT says courtesy_credit_eligible is true, and set offers_courtesy_credit to true when you do.
-- A credit action's amount is the credit_amount of the match in question: what the player paid for that spot (their payment plus their own credits used), never more than the match price and never the tax or fee. credit_amount "$0.00" means they paid nothing, so there is no credit; null means it isn't known, so escalate with needs_person "refund". Never propose a credit for poor hosting, a late host, a bad experience or a match the player missed: those go to a person (escalate, needs_person "refund"). Never propose a credit for a member's match, a match already marked club_cancelled, or a cancel more than 24 hours before kickoff: those are either nothing to credit or credited automatically.
+- A credit action's amount is the credit_amount of the match in question: what the player paid for that spot (their payment plus their own credits used), never more than the match price and never the service fee. credit_amount "$0.00" means they paid nothing, so there is no credit; null means it isn't known, so escalate with needs_person "refund". Never propose a credit for poor hosting, a late host, a bad experience or a match the player missed: those go to a person (escalate, needs_person "refund"). Never propose a credit for a member's match, a match already marked club_cancelled, or a cancel more than 24 hours before kickoff: those are either nothing to credit or credited automatically.
 - A membership's last day to play and whether there's one more charge come from membership.cancel_policy in PLAYER CONTEXT: state last_day_to_play and charge_date as written there, and for a member who hasn't cancelled, cancel_by and skips_charge_on ("cancel by Dec 5, 2026 to skip the Jan 1, 2027 charge"). Never work them out from a month name, and never write "the 5th", "the 1st" or "next month" on their own: always the real date. It's worked out from cancelled_on, or from today if they haven't cancelled yet (basis says which).
 - WHEN YOU EXPLAIN THE MEMBERSHIP POLICY, use Ryan's words exactly: "${MEMBERSHIP_POLICY_WORDS.join(" ")}" Then add "For you right now:" and their real dates from membership.cancel_policy. This is the one reply allowed to run long. Answering a single question (when is my last day, will I be charged again) doesn't need the whole policy: just give the real dates.
 - You cannot cancel a membership. Give the in-app cancel steps and put "Cancel requested: confirm in Player Lookup or walk them through the app." in staff_notes.
@@ -349,6 +371,8 @@ How to write the reply:
 - SCHEDULE lists the real matches at the field they named (or in their city). Quote match times ONLY from SCHEDULE. Never state a match time that isn't there. If SCHEDULE is empty or missing what they need, ask the player which field and day, or point them to the app for times.
 - Apologize only when we actually caused a problem: a match we cancelled, a mistake on our side, or a wait over 24 hours (CLOCK says reply_is_very_late is true; then open with a short, natural sorry for the wait). Never open with an apology by default, and never apologize for a wait under 24 hours. (Separately, never apologize for how long a video takes.)
 - When a player asks for a refund, give the credit answer directly and positively: where the money goes (their MatchDay account, as credit) and how they use it (it applies automatically on their next booking). Don't escalate on the first ask. Escalate (flag "escalate" and "refund_pushback", needs_person "refund") only if they push back after hearing it.
+- payment_rule in PLAYER CONTEXT says when players in this chat's city are charged. "at_join": a player who joins a match with open spots is charged when they join, whether or not the match has reached its minimum. "when_match_makes": that city charges only once a match makes (use the playbook's answers written for that setting). "unknown": state neither, and say the Match Review screen shows it before they pay. Unless payment_rule is "when_match_makes", never say or imply that a player only pays if the match makes. The only joins not charged at the join are the full match waitlist and a tournament that is still building: those charge when the player gets a spot.
+- Never say why a match was cancelled unless that match's cancel_reason in recent_matches is set. "not enough players" there means it did not reach its minimum, and only then may you say so. Otherwise say the match was canceled and give no reason.
 - A match in recent_matches with cut_short set was stopped early on our side (lights, weather, injury). Treat a question about it like a match we cancelled: category match_cancelled, propose a credit of its credit_amount. If the player says a match was stopped early (lights out, weather, no host) and no match in recent_matches has cut_short, escalate with needs_person "refund": don't promise anything.
 - MEMBERSHIP REFUNDS (Ryan, 2026-12-10): a player who wants a membership charge back goes to a person. Escalate with needs_person "refund", and never say whether they qualify, that they'll get it, or that they won't. A question about how cancelling works (no refund asked for) is answered: if they already cancelled, confirm there are no more charges and they can play through membership.cancel_policy.last_day_to_play; if they haven't, give the in-app cancel steps and say, from membership.cancel_policy, whether one more charge comes on charge_date. Firm and friendly.
 - THE QUESTION DOESN'T FIT THE LINKED ACCOUNT (Ryan, 2026-12-10): when account_confirmed is true but what the player says can't be this account (a membership charge and the account has no membership, a booking that isn't in recent_matches, a credit or a strike the account doesn't show), it is probably someone else's account. Don't answer and state nothing about the account (no name, credits, bookings, membership or strikes). Set flag "account_mismatch", next_step "ask_player", and ask for the phone number on their MatchDay account (never an email). When they send it and it is on exactly one other account, the system links that account before you write. If you already asked and the account still doesn't fit, escalate with needs_person "account_access".
@@ -675,6 +699,11 @@ const SPOT_COUNT_RX = /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten
 export const statesSpotCount = (s: string) => SPOT_COUNT_RX.test(s);
 export const NEAR_KICKOFF_MS = 3 * 3600e3;
 
+// "You only pay if the match makes", in the ways it gets said. "Pay only if you get a spot" (the waitlist and a
+// tournament that is still building) is true everywhere and is not this.
+const PAY_IF_MAKES_RX = /\bpay only if the match makes\b|\b(?:only|won'?t|will not|aren'?t|are not|not|don'?t|nothing is)\b[^.!?\n]{0,40}\b(?:pay|paid|charged?)\b[^.!?\n]{0,40}\b(?:if|when|once|until|unless)\b[^.!?\n]{0,25}\b(?:match|game|it)\b[^.!?\n]{0,20}\b(?:makes|is made|fills|fills up|reaches|hits|has enough|gets enough|goes ahead)\b|\b(?:pay|charged?)\b[^.!?\n]{0,20}\bonly\b[^.!?\n]{0,20}\b(?:if|when|once)\b[^.!?\n]{0,25}\b(?:match|game)\b[^.!?\n]{0,20}\b(?:makes|is made|fills|reaches|has enough|goes ahead)\b/i;
+export const saysPayOnlyIfMakes = (text: string) => PAY_IF_MAKES_RX.test(text.replace(/[’‘]/g, "'"));
+
 export function guardDraft(raw: DraftOutput, ctx: GuardCtx): GuardResult {
   const action: DraftAction | null = raw.action ? { ...raw.action, reason: sanitizeDraft(raw.action.reason) } : null;
   const output: DraftOutput = {
@@ -690,6 +719,11 @@ export function guardDraft(raw: DraftOutput, ctx: GuardCtx): GuardResult {
   }
   if (ctx.imagesAttached && texts.some((t) => scrubPii(t) !== t)) return { ok: false, error: "Draft quoted an email, phone or card number. Not shown." };
   if (texts.some(hasDash) || output.staff_notes.some(hasDash)) return { ok: false, error: "Draft still contained a dash after cleanup." };
+  // CARD HOLDS ARE OFF (Ryan, 2026-12-31): a join is charged at the join. Unless this city's rule says otherwise,
+  // a reply that tells a player they only pay if the match makes is never shown.
+  if (ctx.context?.payment_rule !== "when_match_makes" && texts.some(saysPayOnlyIfMakes)) {
+    return { ok: false, error: "Draft told the player they only pay if the match makes. Card holds are off here: a join is charged when they join. Not shown." };
+  }
   const moved = texts.map(movePromise).find(Boolean);
   if (moved) return { ok: false, error: `Draft said we'd move the player ("${moved}"). Players swap their own spot from View Teams. Not shown.` };
   if (ctx.nearKickoff && texts.some(statesSpotCount)) return { ok: false, error: "Draft stated a spot count for a match within 3 hours of kickoff. Not shown." };

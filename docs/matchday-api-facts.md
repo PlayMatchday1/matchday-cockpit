@@ -11157,3 +11157,34 @@ staff-holds.service.ts` and `controllers/admin-matches.controller.ts`.
   only a late cancel's courtesy credit and a match marked cut short are automatic.
 - **The mirror on 2026-12-31:** `use_holds` false on every upcoming match, and `auto_canceled_minutes` 75 on every
   upcoming US match. The 1.93 "pay when the match makes" and "60 minute call" rules are on no upcoming match.
+
+## The bot's playbook against 1.93 and Invierno '27 (2026-12-31)
+
+Read only. Backend at `ba1a8179` (Heroku `playmatchday` v460, read with `git show` in `~/Code/backend-ship`), the app at
+`bcd7d3a2` (`~/Code/frontend-194`), production settings by `heroku config:get` and `BEGIN READ ONLY` SQL.
+
+- **Card holds are off in every US city**: `cities.use_holds` false on all 11 US rows; Warsaw's row is true and its
+  matches have `hold_rules` false, so it has no effect. `APP_WAITLISTS_193` true, `SEASONS_LIVE` true.
+- **Every upcoming US match (586) has `hold_rules` true, `use_holds` false, `auto_canceled_minutes` 60.** A join is
+  charged at the join (`holds/hold-join.ts` CHARGE_NOW). The waitlist and a tournament list save the card and charge on
+  a spot.
+- **A pays-at-join match cancelled for too few players**: the match price back as MatchDay credit, never the card, the
+  service fee not returned (`cancellation-credit.ts`), and the usual notices: in-app, push, EMAIL and TEXT. The "no email
+  or text on a short cancel" decision is coded as `shortOfPlayers && usesCardHolds(match)` (`matches.service.ts`
+  cancelPaidMatchV2), so it applies only on card holds.
+- **Constants**: waitlist turn 5 minutes, first to claim from 70 minutes (`waitlist-rules.ts`), tournament cutoff 90
+  (`hold-times.ts`), default cancel call 60 (`match-minimum.ts`, applied only to a new match with no time sent), credit
+  until 24 hours, member's free spot 6 hours (`leave-window.ts`).
+- **Season**: `leaderboards` id 34 "Invierno '27", 2027-01-04 to 2027-03-28, 12 weeks; `season_city_settings` has 11
+  cities, Warsaw included, all `in_season`, all `min_results` 8. The board minimum climbs `min(8, max(1, finished
+  weeks))`; ties: more wins, then more matches with a result.
+- **Free first match**: automatic, no code (`first-match-free.service.ts`, internal promo FIRST-MATCH-AUTO, live,
+  ALL_MATCHES), per match `first_match_free_enabled` (356 upcoming on, 230 off). Own spot only; any earlier booking
+  uses it up; a player's own cancel uses it up; a MatchDay cancel gives it back. Typed new-player codes are still
+  honoured by code: MATCHDAY and matchday rows end 2027-01-01 and 2027-01-02, 75 other live NEW_USERS codes and 2,111
+  `NNNNNref` codes.
+- **Codes in the app**: one box, on the Match Review sheet ("Have a promo code?", PROMO CODE, APPLY). No separate
+  referral screen.
+- **The bot's context** now carries `payment_rule` (`paymentRuleOf` over the city's upcoming `raw.holdRules` /
+  `raw.useHolds` in `mdapi_matches`) and `cancel_reason` (a row in `match_cancel_reasons` only; MatchDay's own
+  auto-cancel stores no reason, so the bot gives none for it).
