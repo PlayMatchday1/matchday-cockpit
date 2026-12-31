@@ -3,7 +3,9 @@
 // the one PATCH that texts and credits every player, change_log, the re-read verdict and the reason
 // (written only once the cancel landed) all come along unchanged.
 //
-//   GET   the live preview: { name, count, perPlayerCents, totalCents, alreadyCancelled }
+//   GET   the live preview: { name, count, perPlayerCents, totalCents, alreadyCancelled }, with the count and the
+//         amounts as appCancelFigures gives them (creditsModel.ts): the app on phones prints its own sentence
+//         from them, so they are never empty and never a wrong amount. `count` can be text.
 //   POST  { confirmName, reason, note? }   source "Staff app · cancel"
 //
 // Writes never retry.
@@ -15,6 +17,7 @@ import { isEnv } from "@/lib/appLive";
 import { callDesktop, passThrough } from "@/lib/appCall";
 import { GET as cancelGet, POST as cancelPost } from "@/app/api/matchday/[env]/matches/[id]/cancel/route";
 import { reviewMasked } from "@/lib/reviewAccount";
+import type { AppCancelFigures } from "@/lib/creditsModel";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,10 +36,15 @@ async function gate(req: Request, ctx: Ctx) {
   return { env, id };
 }
 
+const figuresOf = (j: Record<string, unknown> | null) => (j?.app ?? null) as AppCancelFigures | null;
+
 async function getRoute(req: Request, ctx: Ctx) {
   const g = await gate(req, ctx);
   if ("res" in g) return g.res;
-  return passThrough(await callDesktop(req, cancelGet, `/api/matchday/${g.env}/matches/${g.id}/cancel`, {}, { env: g.env, id: g.id }));
+  const c = await callDesktop(req, cancelGet, `/api/matchday/${g.env}/matches/${g.id}/cancel`, {}, { env: g.env, id: g.id });
+  const app = figuresOf(c.json);
+  if (!c.ok || !app) return passThrough(c);
+  return Response.json({ ...c.json, app: undefined, count: app.count, perPlayerCents: app.perPlayerCents, totalCents: app.totalCents });
 }
 
 export async function POST(req: Request, ctx: Ctx) {
@@ -50,7 +58,9 @@ export async function POST(req: Request, ctx: Ctx) {
   // MATCHDAY REFUSED: the sheet shows MatchDay's own words, not the request line around them.
   const md = !c.ok && typeof c.json?.matchdayMessage === "string" ? c.json.matchdayMessage : null;
   if (md) return Response.json({ ...c.json, error: `MatchDay refused the cancel: “${md}”` }, { status: c.status });
-  return passThrough(c);
+  const app = figuresOf(c.json);
+  if (!c.ok || !app) return passThrough(c);
+  return Response.json({ ...c.json, app: undefined, count: app.resultCount, totalCents: app.totalCents });
 }
 
 export const GET = reviewMasked(getRoute);

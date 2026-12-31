@@ -11209,7 +11209,14 @@ what it did before while no normal price exists.
 - **Cancel preview and its change_log line** (`creditsModel.ts cancelCreditCents`): the sum of `totalAmount +
   creditAmount` over real bookings with `paidStatus` FREE or PAID, the sum the backend's cancel credits (the "Match we
   cancelled" entry above). Null, and no dollar figure, when a PAID row carries no `totalAmount`. The count is
-  unchanged (it still counts a WAITING row). `perPlayerCents` is still sent for the staff app.
+  unchanged (it still counts a WAITING row).
+- **The staff app on phones prints its own cancel sentence** (production update `ba2362f`, published 2026-12-30/31,
+  read with `eas update:list`; `src/ui/CancelMatch.tsx`): "Cancelling texts all {count} players on this match and
+  credits each account {perPlayerCents} ({totalCents} in all)". A null total printed "0.00 in all"; it does not crash or
+  block. `/api/app/{env}/matches/{id}/cancel` therefore sends `appCancelFigures`: never null, and `count` becomes text
+  when the players paid different amounts or an amount could not be read.
+- **LATER BACKEND IMPROVEMENT (Ryan, 2026-12-31): each booking should carry the price it was quoted.** That would settle
+  the undecidable Slate Review case below (a host with guests) and make the paid checks independent of `change_log`.
 - **Credit everyone on an already cancelled match** says how many players the cancel credited and no dollar figure.
   What a cancelled match's roster rows say about amounts after the cancel is UNKNOWN (not read).
 - **Disputes evidence** (`disputesModel.ts chargedSpotPriceCents`): "match price" is the booking's own `amount` per
@@ -11225,3 +11232,20 @@ what it did before while no normal price exists.
 - **Contract re-read at the end:** its Changes now say a guest price equal to the normal price follows the discount
   (agrees with `guestSpotPrice`), and that the offers match picker's rows carry `normalPrice` (passed on by
   `offerMatchOpt`). It still says the Clubhouse "sends `registrationPrice` with every save"; the code sends the diff.
+
+### Discounted price PROVEN ON STAGING (2026-12-31, 1:33 to 1:37 PM Central, real saves through localhost:3015)
+
+As the Austin test manager, on ZZ match 14256, the backend read straight after each save (`GET /admin/matches/:id`):
+
+- `{discountedPrice: 800}` on a $12 match: `registrationPrice` 800, `normalPrice` 1200. `{discountedPrice: 900}`: 900 and
+  1200. `{normalPrice: 1300}`: 900 and 1300. `{guestCount: 7}`: prices untouched. `{discountedPrice: null}`: 1300, null.
+  `{discountedPrice: null, normalPrice: 1200}` and `{discountedPrice: 800, normalPrice: 1200}` landed too.
+- **The guest price stays STORED at the normal price**: `additionalSpotPrice` 1200 stayed 1200 when the discount was set and
+  moved to 1300 with the normal price. What a guest is charged was not tested here.
+- Copies made in the full editor (14260 while discounted, 14261 after clearing): 1300, `normalPrice` null.
+- `change_log` rows in order: discountedPrice null to 800, 800 to 900, normalPrice 1200 to 1300, guestCount 10 to 7 (and 7
+  to 8 from the staff app route), discountedPrice 900 to null; all `landed`.
+- The same account on Houston 1 (set, clear, normal price) and Los Angeles 2 (set): 403 "That resource is not in your
+  city.", Houston's match unchanged. Not signed in: 401.
+- Staff app `ba2362f`, run from a copy in a 390 px browser: a discounted match shows "$8", and a price change shows our
+  refusal in the price sheet.

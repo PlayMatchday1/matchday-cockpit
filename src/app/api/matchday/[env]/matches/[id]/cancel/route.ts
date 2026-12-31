@@ -23,7 +23,7 @@ import { authenticateCapability } from "@/lib/capabilityAuth";
 import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth"; // GET preview is a Match Ops READ (Part D round 2); POST stays admin + EDIT MATCHES
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, StageHostGuardError, StageConfigError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { rosterRowIsFake, rosterRowCancelled, type RosterRow } from "@/lib/gamedayModel";
-import { cancelCreditCents, type MoneyRosterRow } from "@/lib/creditsModel";
+import { appCancelFigures, cancelCreditCents, type MoneyRosterRow } from "@/lib/creditsModel";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { refreshMatchMirror } from "@/lib/mirrorWriteThrough";
 import { REASON_LABEL, reasonProblem, surfaceOf, type StaffReason } from "@/lib/cancelReasons";
@@ -42,10 +42,10 @@ function creditView(match: Record<string, unknown>, playersRaw: unknown[]) {
   const count = players.filter((p) => !rosterRowIsFake(p) && !rosterRowCancelled(p)).length;
   /* THE DOLLARS ARE WHAT THOSE PLAYERS REALLY PAID (creditsModel.ts cancelCreditCents), the sum MatchDay's
    * cancel credits, not players x the match's price. Null when the roster does not carry the amounts; the
-   * screens then show the number of players alone. perPlayerCents is kept for the staff app, which was built
-   * on it: the price players are charged now. */
+   * screens then show the number of players alone. `app` is the same facts in the shape the staff app on
+   * phones can print truthfully (creditsModel.ts appCancelFigures); only its own route reads it. */
   const perPlayer = Number(match.registrationPrice) || 0;
-  return { name: (match.name as string) ?? "", count, perPlayerCents: perPlayer, totalCents: cancelCreditCents(players as MoneyRosterRow[]), alreadyCancelled: match.isCancelled === true };
+  return { name: (match.name as string) ?? "", count, perPlayerCents: perPlayer, totalCents: cancelCreditCents(players as MoneyRosterRow[]), alreadyCancelled: match.isCancelled === true, app: appCancelFigures(players as MoneyRosterRow[]) };
 }
 
 async function readLive(env: MatchdayEnv, id: string) {
@@ -168,7 +168,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     return Response.json({
       ok: true, outcome, logRecorded: logged, landed, reason, reasonSaved, reasonError,
       status: landed ? "LANDED" : "NOT APPLIED",
-      count: view.count, totalCents: view.totalCents, name: view.name,
+      count: view.count, totalCents: view.totalCents, name: view.name, app: view.app,
     });
   } catch (e) { return errToResponse(e); }
 }

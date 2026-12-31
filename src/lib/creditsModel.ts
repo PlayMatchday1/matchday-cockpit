@@ -197,6 +197,42 @@ export function cancelCreditCents(rows: readonly MoneyRosterRow[]): number | nul
   return total;
 }
 
+/* THE CANCEL FIGURES FOR THE STAFF APP ON PEOPLE'S PHONES (Ryan, 2026-12-31; app ba2362f, src/ui/CancelMatch.tsx).
+ * The app writes the sentence itself, from three values, and cannot leave the amounts out:
+ *   "Cancelling texts all {count} players on this match and credits each account {per} ({total} in all)."
+ * An empty total printed "0.00 in all", and the match's price as {per} is wrong as soon as two players paid
+ * different amounts. So the app is sent values that make its own sentence true:
+ *   everyone is owed the same     the number of players, that amount, the exact total
+ *   they are owed different       the exact total, and an average, with {count} saying it is an average
+ *   an amount could not be read   the least they can be owed (`amount`, the price before fees), with {count}
+ *                                 saying the total is a minimum. Never 0.00 for an unknown, never a refusal:
+ *                                 the cancel must still be possible.
+ * {count} is then text. The app only prints it and compares it with 0 and 1, so text is safe there. */
+export type AppCancelFigures = { count: number | string; perPlayerCents: number; totalCents: number; resultCount: number | string };
+export function appCancelFigures(rows: readonly MoneyRosterRow[]): AppCancelFigures {
+  const booked = (rows ?? []).filter((r) => !(r.isFakePlayer === true || r.user?.isFakePlayer === true || r.isCancelled === true || r.canceledAt != null));
+  const n = booked.length;
+  if (n === 0) return { count: 0, perPlayerCents: 0, totalCents: 0, resultCount: 0 };
+  let unread = false;
+  const owed = booked.map((r) => {
+    if (r.paidStatus !== "PAID" && r.paidStatus !== "FREE") return 0;      // never settled: the cancel credits nothing
+    if (cancelCreditCents([r]) === null) { unread = true; return Math.max(cents(r.amount), creditOwedCents(r), 0); }
+    return creditOwedCents(r);
+  });
+  const total = owed.reduce((a, b) => a + b, 0);
+  const users = booked.map(rosterUserId);
+  const oneEach = users.every((u) => u != null) && new Set(users).size === n;
+  const average = Math.round(total / n);
+  if (unread) return {
+    count: `${n} (some amounts could not be read, so the total is a minimum and “each” is an average)`,
+    perPlayerCents: average, totalCents: total, resultCount: `${n} (some amounts could not be read, so this is a minimum)`,
+  };
+  if (n > 1 && !(oneEach && owed.every((c) => c === owed[0]))) return {
+    count: `${n} (they paid different amounts, so “each” is an average)`, perPlayerCents: average, totalCents: total, resultCount: n,
+  };
+  return { count: n, perPlayerCents: average, totalCents: total, resultCount: n };
+}
+
 export const rosterUserId = (r: MoneyRosterRow): number | null => {
   const id = r.userId ?? r.user?.id ?? null;
   const n = Number(id);

@@ -124,7 +124,7 @@ export function checkDiscountWrites(body: Record<string, unknown>, apiMatch: Dat
   if (!hasD && !hasN) {
     if (on && hasP && Number(body.registrationPrice) !== Number(apiMatch!.registrationPrice)) {
       return { status: 400, field: "registrationPrice",
-        error: `This match has a discounted price (${usd(apiMatch!.registrationPrice)}, normally ${usd(apiMatch![NORMAL_PRICE_KEY])}). Change the price or the discounted price in the match editor, or clear the discount first. Nothing was sent.` };
+        error: `This match has a discounted price (${usd(apiMatch!.registrationPrice)}, normally ${usd(apiMatch![NORMAL_PRICE_KEY])}). Change either price in the match editor on the Clubhouse website, or clear the discount there first. Nothing was changed.` };
     }
     return null;
   }

@@ -6,7 +6,7 @@
 import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, NORMAL_PRICE_SELECT, checkDiscountWrites, copyPrice, discountBefore, discountError, discountNotLanded,
   discountOn, discountPricesFromLog, discountReadKeys, guestSpotPrice, hasDiscountSupport, paidAKnownPrice, priceView, priceWire, usualPrice, usualPriceCents } from "../src/lib/matchDiscount";
 import { computeWeeklyPayments, fallbackRateCents, type PartnerRegRow } from "../src/lib/partnerStats";
-import { cancelCreditCents, planCreditRun } from "../src/lib/creditsModel";
+import { appCancelFigures, cancelCreditCents, planCreditRun } from "../src/lib/creditsModel";
 import { chargedSpotPriceCents } from "../src/lib/disputesModel";
 import { buttonMatchNote, costCeiling, matchInfo, normalPriceOf, setPriceProblem } from "../src/lib/offersModel";
 import { classifyMatchSpots } from "../src/lib/gamedaySpots";
@@ -217,6 +217,26 @@ console.log("cancel a match: what those players really paid");
   is("nobody booked: $0", cancelCreditCents([]), 0);
   is("only members: $0", cancelCreditCents([rows[3]]), 0);
   is("a PAID row with no amount: not known, so no dollar figure", cancelCreditCents([rows[0], { id: 9, userId: 19, paidStatus: "PAID" }]), null);
+}
+
+console.log("cancel a match, on the staff app people have on their phones (ba2362f)");
+{
+  // The live app's own sentence, copied from src/ui/CancelMatch.tsx at ba2362f. It cannot leave an amount out.
+  const usdApp = (c: number) => `${(c / 100).toFixed(2)}`;
+  const line = (p: { count: number | string; perPlayerCents: number; totalCents: number }) => p.count === 0 ? "No players are signed up, so nobody is texted or credited."
+    : `Cancelling texts all ${p.count} player${p.count === 1 ? "" : "s"} on this match and credits each account ${usdApp(p.perPlayerCents)} (${usdApp(p.totalCents)} in all).`;
+  const paid = (userId: number, totalAmount: number | undefined, x: object = {}) => ({ id: userId, userId, paidStatus: "PAID", amount: 800, totalAmount, creditAmount: 0, ...x });
+  is("CONTROL: an empty total made the app print 0.00", line({ count: 2, perPlayerCents: 800, totalCents: null as never }), "Cancelling texts all 2 players on this match and credits each account 8.00 (0.00 in all).");
+  is("everyone paid the same: plain numbers, exact", line(appCancelFigures([paid(1, 866), paid(2, 866)])), "Cancelling texts all 2 players on this match and credits each account 8.66 (17.32 in all).");
+  is("one player", line(appCancelFigures([paid(1, 866)])), "Cancelling texts all 1 player on this match and credits each account 8.66 (8.66 in all).");
+  is("different amounts: the exact total, and the average is called one", line(appCancelFigures([paid(1, 1299), paid(2, 866), { id: 3, userId: 3, paidStatus: "FREE", amount: 0, totalAmount: 0 }])),
+    "Cancelling texts all 3 (they paid different amounts, so “each” is an average) players on this match and credits each account 7.22 (21.65 in all).");
+  is("an amount that could not be read: a minimum, said as one, never 0.00", line(appCancelFigures([paid(1, 866), paid(2, undefined)])),
+    "Cancelling texts all 2 (some amounts could not be read, so the total is a minimum and “each” is an average) players on this match and credits each account 8.33 (16.66 in all).");
+  is("two spots on one account are not called the same each", typeof appCancelFigures([paid(1, 866), { ...paid(1, 866), id: 9 }]).count, "string");
+  is("nobody signed up", line(appCancelFigures([])), "No players are signed up, so nobody is texted or credited.");
+  const mixed = [paid(1, 1299), paid(2, 866)];
+  is("the app's total is the web's total whenever the web has one", [appCancelFigures(mixed).totalCents, appCancelFigures(mixed).resultCount], [cancelCreditCents(mixed), 2]);
 }
 
 console.log("disputes: the price that player was charged");
