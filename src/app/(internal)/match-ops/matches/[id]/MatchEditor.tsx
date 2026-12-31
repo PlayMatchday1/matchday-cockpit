@@ -62,7 +62,7 @@ import { useAuth, canEditMatches } from "@/lib/useAuth";
 import { can } from "@/lib/capabilities";
 import { wallDate, wallTime, buildStartDate, shiftedEndDate, isInvertedPair } from "@/lib/matchWallClock";
 import { tzShift, tzLabelOfCity } from "@/lib/matchTimezone";
-import { missingForNewMatch, newMatchBody, autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES, tournamentPrefill } from "@/lib/newMatchFromField";
+import { missingForNewMatch, newMatchBody, autoCancelLeadOnSwitch, AUTO_CANCEL_DEFAULT_MINUTES, tournamentPrefill, copiedAutoCancelMinutes } from "@/lib/newMatchFromField";
 import { useMatchCategories } from "@/lib/useMatchCategories";
 import { tournamentLine, holdRows, holdTimeFormatter, type TournamentCheck, type AdminHold } from "@/lib/release193";
 
@@ -488,7 +488,9 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                * overlaying the source's rungs here would stage the old ladder as a change and put it
                * back on Save. */
               if (RUNG_KEYS.includes(k)) continue;
-              const v = src[k];
+              /* The old 75 minute auto-cancel does not travel in a US city (copiedAutoCancelMinutes): step one
+               * created the copy at 60, so the source's 75 must not be staged here and put back on Save. */
+              const v = k === "autoCanceledMinutes" ? copiedAutoCancelMinutes(src[k], src.cityName) : src[k];
               next[k] = v ?? (TOGGLE.has(k) ? false : null);
             }
             for (const k of copied193(src)) if (k in next) next[k] = src[k];
@@ -521,6 +523,9 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       // fake ladder, which starts on the default (fixed values, capped at capacity) and stays editable.
       const ladder = defaultLadder(json.match?.maxPlayerCount);
       if (ladder) setState((cur) => (cur ? { ...cur, ...ladder } : cur));
+      /* ...and except the old 75 minute auto-cancel in a US city, which shows and sends as 60. A new match on
+       * a field has no source and is already on the default, so this changes nothing there. */
+      setState((cur) => (cur ? { ...cur, autoCanceledMinutes: copiedAutoCancelMinutes(cur.autoCanceledMinutes, json.match?.cityName) } : cur));
       setStartAt(""); setEndAt("");
       setMeta((m) => ({ ...(m ?? {}), id: null, startDate: null, endDate: null }));
     }

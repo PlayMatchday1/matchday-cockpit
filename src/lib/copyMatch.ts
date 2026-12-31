@@ -35,6 +35,7 @@
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "./matchEditModel";
 import { MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, hasNotTournament, hasFieldNumber, cleanFieldNumber, copiedOwnNotes , FAKE_NEEDED_KEYS, copiedFakeNeeded } from "./match193Fields";
 import { defaultLadder } from "./fakeLadder";
+import { copiedAutoCancelMinutes } from "./newMatchFromField";
 
 /** The 9 the API itself demands — measured on staging by omitting them. */
 export const COPY_REQUIRED = [
@@ -158,6 +159,9 @@ export function buildCopyBody(src: SourceMatch, target?: CopyTarget): Record<str
   }
   const ladder = defaultLadder(src.maxPlayerCount);
   if (ladder) Object.assign(out, ladder);
+  /* THE OLD 75 MINUTE AUTO-CANCEL DOES NOT TRAVEL in a US city: the copy gets 60. Any other value is kept,
+   * and Warsaw is untouched (newMatchFromField.ts copiedAutoCancelMinutes). cityName is the detail route's. */
+  if ("autoCanceledMinutes" in out) out.autoCanceledMinutes = copiedAutoCancelMinutes(out.autoCanceledMinutes, src.cityName);
   /* RETARGETED, OR BYTE FOR BYTE. With no target this is the copy it has always built — the same
    * day, the same time, the same strings. With one, the start moves to the picked date and time
    * and the end moves BY THE SAME DELTA. See retargetPair. */

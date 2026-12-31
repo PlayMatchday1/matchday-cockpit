@@ -96,6 +96,19 @@ console.log("\nTHE BODY: retargeted, or byte for byte");
   is("  control — COPY_FIELDS is still the 27 the route accepts", COPY_FIELDS.length, 27);
 }
 
+console.log("\nA COPY'S AUTO-CANCEL: 75 BECOMES 60 IN A US CITY ONLY (Ryan, 2026-12-31)");
+{
+  const base = { id: 1, name: "x", startDate: "2027-01-05T19:00:00.000Z", endDate: "2027-01-05T20:00:00.000Z", fieldId: 3, maxPlayerCount: 18, teams: [{}, {}], autoCanceled: true };
+  is("  Austin source at 75 -> the copy sends 60", buildCopyBody({ ...base, autoCanceledMinutes: 75, cityName: "Austin" }).autoCanceledMinutes, 60);
+  is("  ...retargeted to another date too", buildCopyBody({ ...base, autoCanceledMinutes: 75, cityName: "Austin" }, { iso: "2027-01-12" }).autoCanceledMinutes, 60);
+  is("  Austin source at 90 keeps 90", buildCopyBody({ ...base, autoCanceledMinutes: 90, cityName: "Austin" }).autoCanceledMinutes, 90);
+  is("  Austin source at 60 keeps 60", buildCopyBody({ ...base, autoCanceledMinutes: 60, cityName: "Austin" }).autoCanceledMinutes, 60);
+  is("  Warsaw source at 75 keeps 75", buildCopyBody({ ...base, autoCanceledMinutes: 75, cityName: "Warsaw" }).autoCanceledMinutes, 75);
+  is("  a source with no city keeps 75", buildCopyBody({ ...base, autoCanceledMinutes: 75 }).autoCanceledMinutes, 75);
+  is("  a source without the key sends no key", "autoCanceledMinutes" in buildCopyBody({ ...base, cityName: "Austin" }), false);
+  is("  the city name itself is never sent", "cityName" in buildCopyBody({ ...base, autoCanceledMinutes: 75, cityName: "Austin" }), false);
+}
+
 /* THE RUNNER READS THIS LINE. Its shape is the contract — a suite with no summary is reported as
  * ZERO ASSERTIONS and fails, which is the guard against a rotted mock passing silently. */
 console.log(`\ncopy-retarget: ${pass} passed, ${fails.length} failed`);

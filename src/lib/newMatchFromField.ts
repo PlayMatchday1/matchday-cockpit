@@ -46,9 +46,20 @@ import { FEATURED_KEY, FIELD_NUMBER_KEY, NEW_MATCH_KEY, NOT_TOURNAMENT_KEY, clea
 /* THE AUTO-CANCEL DEFAULT IS 60 MINUTES BEFORE KICKOFF (1.93, Ryan 2026-12-13). The player sees the
  * minimum as "by 6:00 PM" for a 7:00 PM match (backend-193 docs/1.93-plan.md §19.1; the backend's own
  * fallback DEFAULT_CUTOFF_MINUTES_BEFORE_KICKOFF went 75 -> 60 with it). The per-match number is
- * whatever the Clubhouse sends at create, so the default lives here. A DEFAULT ONLY: a copy keeps
- * its source's value, and no existing match is changed. */
+ * whatever the Clubhouse sends at create, so the default lives here. No existing match is changed. */
 export const AUTO_CANCEL_DEFAULT_MINUTES = 60;
+
+/* A COPY OF A US MATCH STILL AT THE OLD 75 GETS 60 (Ryan, 2026-12-31). A copy carried its source's
+ * lead, so the old 75 kept arriving on new matches. Only 75 moves: any other value (20, 90, blank)
+ * is someone's decision and is kept. WARSAW IS UNTOUCHED, and so is a source whose city is not
+ * known: the city must be read and must not be Warsaw before anything changes. */
+export const OLD_AUTO_CANCEL_MINUTES = 75;
+export function copiedAutoCancelMinutes(sourceMinutes: unknown, cityName: unknown): unknown {
+  if (sourceMinutes === "" || sourceMinutes == null || Number(sourceMinutes) !== OLD_AUTO_CANCEL_MINUTES) return sourceMinutes;
+  const city = typeof cityName === "string" ? cityName.trim() : "";
+  if (!city || /^(warsaw|warszawa|waw)$/i.test(city)) return sourceMinutes;
+  return AUTO_CANCEL_DEFAULT_MINUTES;
+}
 
 /** Turning auto-cancel ON with no lead set (blank or 0) fills in the default, so the switch never
  *  arms a cancel at kickoff itself. An existing lead is left exactly as it is. */
