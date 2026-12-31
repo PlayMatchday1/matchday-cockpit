@@ -20,7 +20,7 @@ import { envBadge } from "@/lib/matchEnvBadge";
 import { DRAWER_ENV } from "@/lib/matchEnv";
 import { NEEDED_NOW_MIN, neededNowMax, adjustNumber, gameOnLine, makesMatchNow, playersSee, showNowVerdict, type PlayersNeeded } from "@/lib/playersNeeded";
 import { fakesToMake } from "@/lib/match193Fields";
-import { appPill, appRowAfterReading, type AppRow } from "@/lib/appPill";
+import { appPill, appRowAfterReading, waitlistCountMissing, waitlistTag, type AppRow } from "@/lib/appPill";
 import { appPillFont } from "@/fonts/gameday";
 import { centsToDollars } from "@/lib/matchMoney";
 import MatchSidePanel, { MATCH_SIDE_PANEL_CSS } from "@/components/MatchSidePanel";
@@ -223,6 +223,8 @@ export default function GamedayBoard({
    * a save on a row, the one number the answer that came back is newer about; dropped when the day next loads. */
   const [appErr, setAppErr] = useState<string | null>(null);
   const [appPatch, setAppPatch] = useState<Record<number, AppRow>>({});
+  // Rows the player list sent with a holdSummary but no waitlist count: the header says so (waitlistCountMissing).
+  const waitMissing = useMemo(() => waitlistCountMissing(matches.map((x) => x.app)), [matches]);
   const patchApp = (id: number, reading: PlayersNeeded | null) => {
     const next = appRowAfterReading(matches.find((x) => x.id === id)?.app, reading);
     if (next) setAppPatch((p) => ({ ...p, [id]: next }));
@@ -1069,6 +1071,10 @@ export default function GamedayBoard({
               </span>
               {/* The player list did not load: rows have no APP pill, and this says so rather than leaving a blank. */}
               {appErr && <span className="stamp failed" data-testid="gday-app-error" title={appErr}>App pills did not load</span>}
+              {/* The waitlist count rides on the same read. When that read failed, or a row came back without a
+                  count, no row shows a tag for it and this says so: a missing count is never drawn as a zero. */}
+              {(appErr || waitMissing > 0) && <span className="stamp failed" data-testid="gday-waitlist-error"
+                title={appErr ?? `MatchDay sent no waitlist count for ${waitMissing} ${waitMissing === 1 ? "match" : "matches"} still to come.`}>Waitlist counts did not load</span>}
             </span>
           </div>
           <div className="chips">
@@ -1842,6 +1848,24 @@ const CSS = `
   text-transform:uppercase}
 .gdo .gapill b{color:#2CDB87;font-weight:700}
 .gdo .gapill img{display:block;flex:none;margin:0 1px}
+/* THE WAITLIST TAG (Figma 23774:3969): the pill's shape and face, outlined. White with a dark green edge and words;
+   amber when spots are open while people wait. The 1px edge comes off the padding, so it is the pill's size. */
+.gdo .gwait{display:flex;align-items:center;gap:6px;height:20px;min-width:0}
+.gdo .gwtag{display:inline-flex;align-items:center;min-width:0;background:#fff;color:#123028;border:1px solid #123028;
+  border-radius:6px;padding:2px 7px;font-size:11px;font-weight:700;font-style:italic;line-height:1.15;white-space:pre;
+  overflow:hidden;text-transform:uppercase}
+.gdo .gwtag.open{background:#FCEBC2;border-color:#C98A14;color:#7A4D00}
+/* ON THE DESKTOP GRID THE TAG HANGS UNDER THE ROW'S LINE, as drawn: every cell stays where it is on a 66px row and
+   the row is 24px taller (90). In flow it would grow one cell and the grid would re-centre every other cell 12px
+   lower. So the tag is out of flow under the pill, and each cell of the row's line (not the Adjust block) carries
+   the 24px beneath it: a margin, except on the spots cell, which clips its overflow and so takes it as padding
+   (the tag sits in that padding). Narrower layouts stack the cells, and there the tag is simply in flow. */
+@media (min-width: 1024px){
+  .gdo .gnumcol{position:relative}
+  .gdo .gwait{position:absolute;left:0;top:100%;margin-top:4px}
+  .gdo .grow.wl > :not(.gexp):not(.gs){margin-bottom:24px}
+  .gdo .grow.wl > .gs{padding-bottom:24px}
+}
 .gdo .gdelta{margin-left:auto;flex:0 0 auto;font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;
   font-variant-numeric:tabular-nums;background:#DCF6E8;color:#046B45}
 .gdo .gdelta.bad{background:#FBD9D6;color:#A83120}
@@ -2390,12 +2414,14 @@ function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, 
   const rv = reviewCell({ avg: rvAvg, count: rvCount, minsSinceEnd });
   // Only a match still to come has a pill: a cancelled or started match shows none.
   const pill = stillToCome(m, now) ? appPill(app) : null;
+  // The waitlist tag under it, on the same rule: only where a pill is drawn, only when somebody is waiting.
+  const wait = pill ? waitlistTag(app) : null;
   const clock = localClock(m);
   const [hh, ap] = [clock.replace(/\s*(AM|PM)$/i, ""), (clock.match(/(AM|PM)$/i) ?? [""])[0]];
 
   return (
     <div className={"grow" + (atRiskRow ? " risk" : "") + (b === "done" ? " done" : "") + (selected ? " sel" : "")
-        + (expanded ? " adj" : "")}
+        + (expanded ? " adj" : "") + (wait ? " wl" : "")}
       data-testid="gday-row" data-id={m.id} data-city={m.field?.city?.name ?? ""} data-bucket={b}
       data-risk={atRiskRow ? "1" : "0"} data-open={expanded ? "1" : "0"} role="button" tabIndex={0}
       onClick={() => onOpen(m.id)}
@@ -2479,6 +2505,19 @@ function GRow({ m, now, selected, onOpen, money, atRiskRow, expanded, onAdjust, 
               </>
             )}
           </div>
+          {/* THE WAITLIST TAG (Figma 23774:3969). Not rendered at all when nobody is waiting, so the row keeps its
+              height. The hidden APP label is the spacer that puts the tag's left edge under the pill's. */}
+          {wait && (
+            <div className="gwait" data-testid="gday-waitlist" data-count={wait.count} data-open={wait.open ? "1" : "0"}>
+              <i className="gappl" aria-hidden="true" style={{ visibility: "hidden" }}>APP</i>
+              <span className={"gwtag " + (wait.open ? "open " : "") + appPillFont.className}
+                title={wait.open
+                  ? "Players on this match's waitlist while spots are open: the waitlist has not been moved in."
+                  : "Players on this match's waitlist, as MatchDay counts it. Tournament spots are not in this number."}>
+                {wait.words}
+              </span>
+            </div>
+          )}
         </div>
         <div className={"gdelta" + (d < 0 ? " bad" : b === "done" ? " mut" : "")} data-testid="gday-delta" data-d={d}>
           {d >= 0 ? "+" : "−"}{Math.abs(d)}

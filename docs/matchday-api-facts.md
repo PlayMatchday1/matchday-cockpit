@@ -11047,3 +11047,31 @@ films, so "post to all of them" is tested only on fixtures. The push alert has n
   chat itself is read before any Veo post (`chatAlreadyHasFilm`, `src/lib/veoPost.ts`): a message that is not
   ours and carries the recording id means nothing is sent. A read that fails sends nothing.
 - That check has not run in production as of this entry.
+
+## The waitlist count on a Gameday Ops row (staging, 2026-12-30)
+
+Design: Figma 23774:3969. Backend read at 2cddbd75 (`release/1.93-fixes`).
+
+- **The player list already sends the count: `holdSummary.waitlist.count`.** Backend `hold-summary.ts`
+  (`waitlist: { open, count, myPosition }`, "How many are in the line") and `hold-summary.service.ts` `forMatches`:
+  `count` is the length of `line`, the match's `match_waitlist_entries` with status WAITING, kind FULL, confirmed
+  (`entryConfirmed`). Entries of kind TOURNAMENT are counted apart, into `tournament.taken`, and are never in it.
+  It is worked out for the whole list in one query, not per match.
+- Evidence, staging through `/api/matchday/staging/gameday?date=2026-12-30` (localhost:3015): 11 matches, 2 still
+  to come, `appRequests: 1`; 14176 and 14177 both `holdSummary` MADE, `spotsLeft: 6`, `full: false`,
+  `waitlist.open: false`, `waitlist.count: 0` (a number). So the count rides on the read the APP pill already
+  makes and adds no request.
+- **The admin match list still carries neither `holdSummary` nor a waitlist count** (see the APP pill entry above).
+  The ask of the backend is unchanged: `holdSummary` on each row of `GET /admin/matches`.
+- The tag (`waitlistTag`, `src/lib/appPill.ts`): "N ON WAITLIST" when `count` is over 0, nothing otherwise. Amber
+  when `full` is false and `spotsLeft` is over 0: a plain join can take a spot while people wait. A free spot kept
+  for a waitlist turn leaves `full` true on the backend (`spotsLeft - spotsHeldForWaitlist <= 0`), so a line that
+  is being moved in stays the plain tag. That reading of "open spots" is the Clubhouse's choice, not a field.
+- A match on today's rules has no `holdSummary`, so no count and no tag. Whether such a match can have people
+  waiting in some older way: UNKNOWN, not looked for.
+- A row with a `holdSummary` and no numeric `waitlist.count` shows no tag and the header says "Waitlist counts did
+  not load" (`waitlistCountMissing`), as it does beside "App pills did not load" when the read fails.
+- NOT seen on any API: a `waitlist.count` over 0, a FULL row, an amber row. Staging has nobody on a waitlist. The
+  three drawn states, the missing count and the failed read were drawn on localhost:3015 with the day's answer
+  changed inside the browser (nothing sent, nothing saved): rows 90px with a tag and 66px without, every other
+  cell in the same place. Production, the city managers' page, the tablet and phone layouts were not looked at.

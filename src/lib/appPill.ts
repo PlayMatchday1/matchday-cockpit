@@ -19,6 +19,9 @@ export type AppHold = {
   /** tournament.left: tournament spots still to take; null on a match that cannot become one. */
   tournamentLeft: number | null;
   waitlistOpen: boolean;
+  /** waitlist.count: players in the line of the FULL match waitlist (backend hold-summary.service.ts: entries of
+   *  kind FULL, status WAITING, confirmed). Tournament spots are never in it. Null: the row did not send one. */
+  waitlistCount: number | null;
 };
 /** One row of the player list, cut to what the pill reads. `hold` null: no holdSummary on the row. */
 export type AppRow = { hold: AppHold | null; maxPlayerCount: number | null; players: number | null };
@@ -34,6 +37,7 @@ export function pickAppHold(raw: unknown): AppHold | null {
   return {
     state: h.state as AppHold["state"], moreToPlay: num(h.moreToPlay), spotsLeft: num(h.spotsLeft), full: h.full === true,
     tournamentLeft: num(obj(h.tournament)?.left), waitlistOpen: obj(h.waitlist)?.open === true,
+    waitlistCount: num(obj(h.waitlist)?.count),
   };
 }
 /** A row of GET /matches: its id and what the pill reads. Null when it has no numeric id. */
@@ -72,4 +76,27 @@ export function appPill(row: AppRow | null | undefined): AppPill | null {
 export function appRowAfterReading(row: AppRow | null | undefined, r: { waitingForMinimum: boolean; moreToPlay: number | null } | null | undefined): AppRow | null {
   if (!row?.hold || !r || !r.waitingForMinimum || r.moreToPlay == null || row.hold.state !== "WAITING") return null;
   return { ...row, hold: { ...row.hold, moreToPlay: r.moreToPlay } };
+}
+
+/* THE WAITLIST TAG under the pill (Ryan, 2026-12-30; Figma 23774:3969): "3 ON WAITLIST".
+ *
+ * THE NUMBER IS THE BACKEND'S OWN: holdSummary.waitlist.count on the same row of the player list the pill is drawn
+ * from, so it costs no request. It is the regular waitlist only; the tournament list is a different kind of entry
+ * and is what the pill's "N MORE" already says. Nothing is counted here.
+ *
+ * `open` (amber): people are in the line AND a plain join can take a spot (`full` false with spots left). That is a
+ * waitlist that has not been moved in. A free spot kept for a waitlist turn leaves `full` true on the backend, so
+ * a line that IS being moved in stays the plain tag.
+ *
+ * Null: nobody waiting, a match on today's rules (no holdSummary, so no count), or a count that was not sent. A
+ * count that was not sent is never drawn as a zero: `waitlistCountMissing` is how the header says so. */
+export type WaitlistTag = { count: number; words: string; open: boolean };
+export function waitlistTag(row: AppRow | null | undefined): WaitlistTag | null {
+  const h = row?.hold;
+  if (!h || h.waitlistCount == null || h.waitlistCount <= 0) return null;
+  return { count: h.waitlistCount, words: `${h.waitlistCount} ON WAITLIST`, open: !h.full && (h.spotsLeft ?? 0) > 0 };
+}
+/** How many of these rows carry a holdSummary with no waitlist count in it (a backend that does not send one). */
+export function waitlistCountMissing(rows: (AppRow | null | undefined)[]): number {
+  return rows.filter((r) => r?.hold != null && r.hold.waitlistCount == null).length;
 }
