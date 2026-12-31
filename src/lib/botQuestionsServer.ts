@@ -31,3 +31,32 @@ export async function loggedWrite(sb: SupabaseClient, a: {
 export const must = <T extends { error: { message: string } | null }>(r: T): T => { if (r.error) throw new Error(r.error.message); return r; };
 export const sbRow = async (sb: SupabaseClient, table: string, id: string): Promise<Record<string, unknown>> =>
   ((await sb.from(table).select("*").eq("id", id).maybeSingle()).data ?? {}) as Record<string, unknown>;
+
+// THE CONFLICT CHECK (Ryan, 2026-12-30): a new or edited saved answer against the other saved answers and
+// the playbook. conflicts carries both sides: what the new answer is up against, word for word. failed is
+// set when the check could not run (no key, the model call failed): the caller shows that and asks, it
+// never treats "couldn't check" as "no conflict".
+import { loadPlaybook } from "@/lib/aiDraftPlaybook";
+import { findConflicts } from "@/lib/botTeach";
+
+export type ShownConflict = { source: "saved" | "playbook"; saved_answer_id: string | null; saved_question: string | null; says: string; why: string };
+export async function savedConflicts(sb: SupabaseClient, a: { question: string; answer: string; exceptId: string | null }): Promise<{ conflicts: ShownConflict[]; failed: string | null }> {
+  const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
+  if (!apiKey) return { conflicts: [], failed: "The conflict check couldn't run: no model key is set." };
+  try {
+    const saved = await sb.from("crm_bot_answers").select("id, question, answer").is("deleted_at", null).order("updated_at", { ascending: false }).limit(200);
+    if (saved.error) throw new Error(saved.error.message);
+    const others = ((saved.data ?? []) as { id: string; question: string; answer: string }[]).filter((s) => s.id !== a.exceptId);
+    const found = await findConflicts(apiKey, { question: a.question, answer: a.answer, saved: others, playbook: loadPlaybook().text });
+    return {
+      failed: null,
+      conflicts: found.map((c) => {
+        const s = c.saved_answer_id ? others.find((o) => o.id === c.saved_answer_id) : null;
+        // A saved answer is shown whole, as it is stored, not as the model quoted it.
+        return { source: c.source, saved_answer_id: c.saved_answer_id, saved_question: s?.question ?? null, says: s?.answer ?? c.says, why: c.why };
+      }),
+    };
+  } catch (e) {
+    return { conflicts: [], failed: `The conflict check couldn't run: ${e instanceof Error ? e.message.slice(0, 160) : "unknown error"}` };
+  }
+}

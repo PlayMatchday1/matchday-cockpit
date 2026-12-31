@@ -50,6 +50,8 @@ import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/m
 import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
 import { isAckText, ackOnly, staffOnlyLine, overdueBanner, markDoneWarning } from "../src/lib/crmAttention";
 import { overdueAtMs } from "../src/lib/awaitingReply";
+import { creditableCents, NOT_AUTO_CREDIT } from "../src/lib/aiDraftModel";
+import { resolveRequest, sendOption, askedByText, applySameAs, canExpire, REMEMBER_LABEL, SEND_LABEL } from "../src/lib/botQuestions";
 import { questionBanner, SAVE_TICK_LABEL, escalateAtMs, escalatesText, answeredLabel, answerToSave, savedAnswersForModel, SAVED_LIMIT, weekStrip, escalationTrend } from "../src/lib/botQuestions";
 import { withRyan, overdueStep, overduePath, overduePushText, waitedText, overdueRecipients } from "../src/lib/appPushHumanRules";
 import { DRAFT_AFTER_MS } from "../src/lib/aiDraftAutoRun";
@@ -979,11 +981,39 @@ console.log("\nAUTO-SEND DECISION:");
   ok("HUMAN: can send in this category but can't act in it", /Actions aren't/.test(d({ ...credit(1200), category: "veo" }, ctx(), on).reason));
 
   // The cap, exactly.
-  const m = (price: number) => buildDraftContext({ ...lateCancel(0), matches: [{ ...lateCancel(0).matches[0], price }] });
+  // FIXTURE (2026-12-30): the player paid the price this sets. A credit is never more than what was paid for the spot.
+  const m = (price: number) => buildDraftContext({ ...lateCancel(0), matches: [{ ...lateCancel(0).matches[0], price, charged: price }] });
   eq("cap: $15.00 exactly at a $15.00 cap → with action", d(credit(1500), ctx({}, m(1500)), on).decision, "auto_send_with_action");
   const over = d(credit(1501), ctx({}, m(1501)), on);
   ok("cap: $15.01 at a $15.00 cap → human, for that reason", over.decision === "human" && /over the \$15\.00 cap/.test(over.reason));
   ok("the amount must be a match price in context", /isn't a match price/.test(d(credit(800), ctx(), on).reason));
+
+  // NEVER MORE THAN THE PLAYER PAID FOR THAT SPOT (Ryan, 2026-12-30).
+  {
+    const base = lateCancel(0).matches[0];
+    const paid = (over: Partial<typeof base> & { creditUsed?: number | null }) => buildDraftContext({ ...lateCancel(0), matches: [{ ...base, ...over }] });
+    eq("creditable: paid the price and the fee → the match price", creditableCents({ price: 1200, charged: 1299, creditUsed: 0 }), 1200);
+    eq("creditable: paid half with a promo → what was paid", creditableCents({ price: 1200, charged: 650, creditUsed: 0 }), 650);
+    eq("creditable: paid all of it with credits → the match price (credits used count as paid)", creditableCents({ price: 800, charged: 0, creditUsed: 800 }), 800);
+    eq("creditable: part credits, part payment → the two added, capped at the price", creditableCents({ price: 1200, charged: 1192, creditUsed: 99 }), 1200);
+    eq("creditable: paid $0 and used no credits → 0", creditableCents({ price: 900, charged: 0, creditUsed: 0 }), 0);
+    eq("creditable: nothing known about what was paid → null", creditableCents({ price: 1200, charged: null }), null);
+    eq("PAID WITH CREDITS: the courtesy credit still goes", d(credit(1200), ctx({}, paid({ charged: 0, creditUsed: 1200 })), on).decision, "auto_send_with_action");
+    const zero = d(credit(1200), ctx({}, paid({ charged: 0, creditUsed: 0 })), on);
+    ok("PAID $0: no credit, a person, for that reason", zero.decision === "human" && /paid \$0\.00/.test(zero.reason));
+    const half = d(credit(1200), ctx({}, paid({ charged: 650, creditUsed: 0 })), on);
+    ok("PAID LESS THAN THE PRICE: the full price is refused", half.decision === "human" && /never more than what was paid/.test(half.reason));
+    eq("  POSITIVE CONTROL: the amount actually paid goes", d(credit(650), ctx({}, paid({ charged: 650, creditUsed: 0 })), on).decision, "auto_send_with_action");
+    const unknown = d(credit(1200), ctx({}, paid({ charged: null })), on);
+    ok("NOT KNOWN what was paid: a person", unknown.decision === "human" && /isn't known/.test(unknown.reason));
+    // NO AUTOMATIC CREDIT FOR POOR HOSTING: a played match, not cut short, filed under needs_credit.
+    const hostOn = { ...on, auto_categories: [...on.auto_categories, "needs_credit"], action_categories: [...on.action_categories, "needs_credit"] };
+    const played = buildDraftContext({ ...lateCancel(0), matches: [{ ...base, state: "played", playerCancelledAt: null }] });
+    const hosting = d({ ...credit(1200), category: "needs_credit" }, ctx({}, played), hostOn);
+    eq("POOR HOSTING on a played match: a person, never automatic", [hosting.decision, hosting.reason], ["human", NOT_AUTO_CREDIT]);
+    eq("  POSITIVE CONTROL: the same switches still send a late cancel's courtesy credit", d(credit(1200), ctx(), hostOn).decision, "auto_send_with_action");
+    ok("the context shows the model credit_amount beside paid", buildDraftContext(lateCancel(0)).recent_matches[0].credit_amount === "$12.00");
+  }
   ok("prior courtesy → human", d(credit(1200), ctx({}, buildDraftContext(lateCancel(0, false, true))), on).decision === "human");
   ok("courtesy history unreadable → human", d(credit(1200), ctx({}, buildDraftContext(lateCancel(0, false, null))), on).decision === "human");
   const club = buildDraftContext({ ...lateCancel(0), matches: [{ ...lateCancel(0).matches[0], state: "club_cancelled" }] });
@@ -1801,6 +1831,55 @@ console.log("\nBOT QUESTIONS:");
   eq("escalatesText", [escalatesText(open, at("2026-11-30T16:12:00Z")), escalatesText(open, at("2026-11-30T16:31:00Z")), escalatesText({ ...open, status: "escalated" }, 0)],
     ["", "", "Escalated"]);
   eq("answeredLabel", [answeredLabel({ status: "answered", saved_answer_id: "a" }), answeredLabel({ status: "answered", saved_answer_id: null }), answeredLabel({ status: "escalated", saved_answer_id: null })], ["Saved", "Sent, not saved", "Escalated, not answered"]);
+
+  // THE ANSWER BOX ON THE BOT QUESTIONS PAGE (Ryan, 2026-12-30; Figma 23785:45).
+  {
+    // ANSWERING NEVER MESSAGES A PLAYER UNLESS THE BOX IS TICKED: send is true only for the literal true.
+    const plan = (b: unknown) => resolveRequest(b);
+    const sends = (b: Record<string, unknown>) => { const r = plan({ action: "answer", text: "We email receipts on request.", ...b }); return "error" in r || r.action !== "answer" ? "refused" : r.send; };
+    eq("no send key: no player is messaged", sends({}), false);
+    for (const v of ["true", 1, "yes", {}, [], null, false]) eq(`  send_to_player ${JSON.stringify(v)}: no player is messaged`, sends({ send_to_player: v }), false);
+    eq("  POSITIVE CONTROL: send_to_player true does send", sends({ send_to_player: true }), true);
+    eq("Remember for next time is on by default", (plan({ action: "answer", text: "x" }) as { remember?: boolean }).remember, true);
+    eq("  and off only when it is unticked", (plan({ action: "answer", text: "x", remember: false }) as { remember?: boolean }).remember, false);
+    eq("the answer is trimmed", (plan({ action: "answer", text: "  hello  " }) as { text?: string }).text, "hello");
+    ok("an empty answer is refused", "error" in plan({ action: "answer", text: "   " }));
+    ok("an answer over 2,000 characters is refused", "error" in plan({ action: "answer", text: "a".repeat(2001) }));
+    eq("Not needed carries no text, no save and no send", plan({ action: "not_needed", text: "ignored", send_to_player: true, remember: true }), { action: "not_needed" });
+    ok("an unknown action is refused", "error" in plan({ action: "delete" }) && "error" in plan(null) && "error" in plan("answer"));
+    eq("a conflict is saved over only with confirm true", [(plan({ action: "answer", text: "x" }) as { confirm?: boolean }).confirm, (plan({ action: "answer", text: "x", confirm: "true" }) as { confirm?: boolean }).confirm, (plan({ action: "answer", text: "x", confirm: true }) as { confirm?: boolean }).confirm], [false, false, true]);
+
+    // "Also send to the player" and WhatsApp's 24 hour window.
+    eq("the window is open: the box can be ticked, no note", sendOption([{ can_send: true }]), { enabled: true, note: null });
+    eq("the window is closed: the box is disabled and says why", sendOption([{ can_send: false }]), { enabled: false, note: "WhatsApp's 24 hour window is closed, so this can't be sent." });
+    eq("a group with every window closed: disabled", sendOption([{ can_send: false }, { can_send: false }]).enabled, false);
+    eq("a group with one closed: it says how many it can reach", sendOption([{ can_send: true }, { can_send: true }, { can_send: false }]), { enabled: true, note: "It can go to 2 of 3 players. WhatsApp's 24 hour window is closed for the other." });
+    eq("the labels", [REMEMBER_LABEL, SEND_LABEL], ["Remember for next time", "Also send to the player"]);
+    eq("a group's row says how many asked; one player's says nothing (their name shows)", [askedByText(3), askedByText(1)], ["Asked by 3 players", ""]);
+
+    // GROUPS: only what the model said is the same is joined. Unsure is null, and null is never merged.
+    const rows = [
+      { id: "a", group_id: null, created_at: "2026-12-11T00:00:00Z" }, { id: "b", group_id: null, created_at: "2026-12-29T00:00:00Z" },
+      { id: "c", group_id: null, created_at: "2026-12-30T00:00:00Z" }, { id: "d", group_id: null, created_at: "2026-12-30T01:00:00Z" },
+    ];
+    eq("unsure about every one: nothing is merged", [...applySameAs(rows, [{ id: "b", same_as_id: null }, { id: "c", same_as_id: null }])], []);
+    eq("POSITIVE CONTROL: two said to be the same share the older one's id", [...applySameAs(rows, [{ id: "b", same_as_id: "a" }])].sort(), [["a", "a"], ["b", "a"]]);
+    eq("a chain of three is one group", [...applySameAs(rows, [{ id: "b", same_as_id: "a" }, { id: "c", same_as_id: "b" }])].map(([id]) => id).sort(), ["a", "b", "c"]);
+    eq("  and the fourth is left alone", applySameAs(rows, [{ id: "b", same_as_id: "a" }, { id: "c", same_as_id: "b" }]).has("d"), false);
+    eq("a question pointed at itself, or at one that isn't there, joins nothing", [...applySameAs(rows, [{ id: "b", same_as_id: "b" }, { id: "c", same_as_id: "zzz" }])], []);
+    const grouped = [{ id: "a", group_id: "a", created_at: "2026-12-11T00:00:00Z" }, { id: "b", group_id: "a", created_at: "2026-12-29T00:00:00Z" }, { id: "c", group_id: null, created_at: "2026-12-30T00:00:00Z" }];
+    eq("a new question joining an existing group takes that group's id, and the group keeps its own", [...applySameAs(grouped, [{ id: "c", same_as_id: "b" }])], [["c", "a"]]);
+
+    // Closed without a reply in the chat, and the expired list.
+    eq("the new closed labels", [answeredLabel({ status: "not_needed", saved_answer_id: null }), answeredLabel({ status: "expired", saved_answer_id: null }), answeredLabel({ status: "answered", saved_answer_id: null, sent_message_id: null }), answeredLabel({ status: "answered", saved_answer_id: null, sent_message_id: "m" })], ["Not needed", "Expired", "Answered, not saved", "Sent, not saved"]);
+    eq("a question from before this shipped never expires (the 23 stay open)", [canExpire("2026-12-30T00:48:15.548Z"), canExpire("2026-11-30T23:19:13Z")], [false, false]);
+    eq("  POSITIVE CONTROL: one asked after it can", canExpire("2027-01-02T00:00:00.000Z"), true);
+    const resolve = readFileSync("src/app/api/crm/bot-questions/[id]/resolve/route.ts", "utf8");
+    // A source check, because the send sits behind an HTTP boundary: the ONLY call to the send route in the
+    // resolve route is inside the block that plan.send opens, and nothing sends before the conflict check returns.
+    ok("the resolve route sends only inside if (plan.send)", resolve.split("sendPOST(").length === 2 && resolve.indexOf("if (plan.send) {") > 0 && resolve.indexOf("if (plan.send) {") < resolve.indexOf("sendPOST(") && resolve.indexOf("savedConflicts(") < resolve.indexOf("sendPOST("));
+    ok("  and Not needed returns before any save or send", resolve.indexOf('plan.action === "not_needed"') < resolve.indexOf("crm_bot_answers") && resolve.indexOf('return Response.json({ ok: true, closed });') < resolve.indexOf("sendPOST("));
+  }
   eq("what's saved: the greeting name is cut, no dashes, no phone", answerToSave("Hey Dana, guests don't get the free first match — call 512-555-0100 if stuck."), "Guests don't get the free first match, call [phone] if stuck.");
   ok("POSITIVE CONTROL: an answer with no greeting is kept as written", answerToSave("Guests don't get the free first match.") === "Guests don't get the free first match.");
   const many = Array.from({ length: 120 }, (_, i) => ({ question: `q${i}`, answer: "a".repeat(100) }));

@@ -39,13 +39,18 @@ import { notifyAppNeedsHuman } from "@/lib/appPushHuman";
 import { syncAppBadges } from "@/lib/appPush";
 import { humanRecipients } from "@/lib/appPushHumanRules";
 import { loadAttention, strikeHoldingThreadIds } from "@/lib/crmAttentionLoad";
-import { escalateAtMs, questionToSave } from "@/lib/botQuestions";
+import { escalateAtMs, questionToSave, applySameAs, canExpire, type GroupRow } from "@/lib/botQuestions";
+import { sortQuestions } from "@/lib/botTeach";
+import { playerLiveMatches } from "@/lib/liveMatchAlertServer";
 import { isWithinBusinessHours } from "@/lib/businessHours";
 import { botHandbackPath } from "@/lib/botHandback";
 import { writeThreadStatusLog } from "@/lib/crmThreadStatus";
 import { finalRecipients, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "@/lib/appPush";
-import { withRyan } from "@/lib/appPushHumanRules";
+import { withRyan, arrivedAfterLaunch } from "@/lib/appPushHumanRules";
 import { POST as sendPOST } from "@/app/api/crm/send/route";
+import { LIVE_PLAYER_LINE, chatOwnerName, withOwner } from "@/lib/liveMatchAlert";
+import { findLiveReports, runLiveAlerts, isLiveReported } from "@/lib/liveMatchAlertServer";
+import { pendingSinceOurs } from "@/lib/crmAutoCloseModel";
 
 const ENV = FULL_EDITOR_ENV;
 // WAIT FOR THE PLAYER TO FINISH (Ryan, 2026-12-10): 90 seconds of quiet after their LATEST message, so every new
@@ -316,6 +321,7 @@ async function notifyNeedsHuman(sb: SupabaseClient, now: number): Promise<number
   for (const t of rows) {
     const a = attention.get(t.id);
     if (a?.section !== "human" || !a.inbound_id || !humanPushDue(Date.parse(a.entered_at), now)) continue;
+    if (!arrivedAfterLaunch(a.entered_at)) continue; // nothing old pushes (appPushHumanRules)
     const path = humanPushPath(a.inbound_id);
     const seen = await sb.from("change_log").select("id").eq("endpoint", path).limit(1);
     if (seen.error) throw new Error(seen.error.message);
@@ -340,7 +346,7 @@ async function notifyNeedsHuman(sb: SupabaseClient, now: number): Promise<number
     const subs = recipients.length ? await sb.from("push_subscriptions").select("user_id, endpoint, p256dh, auth").in("user_id", recipients) : null;
     if (subs?.data?.length) {
       await sendPushNotificationToMany(subs.data as StoredSubscription[], {
-        title: "Needs a human", body: a.reason ?? "A player is waiting.", tag: `human-${t.id}`,
+        title: withOwner(chatOwnerName((staff.data ?? []) as Parameters<typeof chatOwnerName>[0], t.assigned_to_user_id, t.city_code), "Needs a human"), body: a.reason ?? "A player is waiting.", tag: `human-${t.id}`,
         data: { thread_id: t.id, route: `/match-ops/player-chats?threadId=${encodeURIComponent(t.id)}` },
       }).catch((e: unknown) => console.error("[auto-send] push failed", e instanceof Error ? e.message : e));
       sent++;
@@ -377,6 +383,10 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
   const live = isAutoSendLive(config);
   const effective = decisionConfig(config);
   const night = !isWithinBusinessHours(now);
+  // A LIVE MATCH PROBLEM (Ryan, 2026-12-30): one of the player's unanswered messages was filed as a live
+  // report (liveMatchAlertServer). The team is alerted by push; the player is told only that, once, and
+  // nothing becomes a bot question.
+  const liveReported = await isLiveReported(sb, pendingSinceOurs(msgs).map((m) => m.id).filter((x): x is string => typeof x === "string"));
   const store = async (id: string, d: DecisionResult) => {
     const r = await sb.from("crm_ai_drafts").update({ decision: d.decision, decision_reason: d.reason, decision_shadow: !live }).eq("id", id);
     if (r.error) throw new Error(r.error.message);
@@ -402,6 +412,16 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
         const d = decideAutoSend(output, { context, guestPass, msgs: all, linkMiss, windowClosed, staffOwns }, effective);
         await store(draftId, d);
         if (!live) return;
+        if (liveReported) {
+          const why = "Live match problem: the team was alerted by push.";
+          // Said once: a second message about the same problem gets no second line.
+          const said = all.some((m) => m.direction === "outbound" && (m.body ?? "").trim() === LIVE_PLAYER_LINE && Date.parse(m.sent_at) > now - 6 * 3600e3);
+          if (said || windowClosed || staffOwns) { await routeToHuman(sb, draftId, why); return; }
+          const set = await escalateDraft(sb, draftId, why, LIVE_PLAYER_LINE);
+          if (!set) { await routeToHuman(sb, draftId, `${why} (the line to the player couldn't be set up, nothing was sent)`); return; }
+          await hold(draftId);
+          return;
+        }
         // A BOT QUESTION STILL ANSWERS: the question goes to Bot Questions for review whatever happens to the reply.
         const recordQuestion = (why: string) => lastInbound ? openBotQuestion(sb, {
           threadId, draftId, basedOnMessageId: lastInbound.id, now,
@@ -485,6 +505,13 @@ export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string
     }
   }
 
+  // LIVE MATCH ALERTS: file new reports, then take the one step each open alert is due. Isolated: before 0296
+  // the tables aren't there, and neither that nor a failed push may stop the tick.
+  out.live = await findLiveReports(sb, { now }).then(async (found) => ({ found, alerts: await runLiveAlerts(sb, { now }) })).catch((e: unknown) => {
+    console.error("[auto-send] live match alerts failed", e instanceof Error ? e.message.slice(0, 200) : e);
+    return "error";
+  });
+
   out.pushed = await notifyNeedsHuman(sb, now).catch((e: unknown) => {
     console.error("[auto-send] needs-human push failed", e instanceof Error ? e.message.slice(0, 200) : e);
     return "error";
@@ -528,8 +555,12 @@ export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string
 // ── bot questions (Ryan, 2026-11-29) ─────────────────────────────────────────────────────────────
 
 type OpenArgs = { threadId: string; draftId: string; basedOnMessageId: string; now: number; question: string; bestGuess: string | null; checked: string | null };
-// One open question per chat (a partial unique index): a second one on the same chat waits for the first.
+// EVERY QUESTION IS RECORDED (Ryan, 2026-12-30): a chat can hold several open questions, one per player
+// message (0296). Before 0296 the old one-per-chat index still refuses the second: that is logged as an
+// error with the chat, never swallowed.
 async function openBotQuestion(sb: SupabaseClient, a: OpenArgs): Promise<void> {
+  const dup = await sb.from("crm_bot_questions").select("id").eq("based_on_message_id", a.basedOnMessageId).eq("status", "open").limit(1);
+  if (!dup.error && (dup.data ?? []).length) return; // this player message already has its question
   const ins = await sb.from("crm_bot_questions").insert({
     thread_id: a.threadId, draft_id: a.draftId, based_on_message_id: a.basedOnMessageId,
     question: questionToSave(a.question) || "The bot didn't know how to answer this.",
@@ -538,7 +569,10 @@ async function openBotQuestion(sb: SupabaseClient, a: OpenArgs): Promise<void> {
     escalate_at: new Date(escalateAtMs(a.now)).toISOString(),
   }).select("id, question").maybeSingle();
   if (ins.error) {
-    if (ins.error.code === "23505") return; // this chat already has an open question
+    if (ins.error.code === "23505") {
+      console.error(`[auto-send] a second bot question on chat ${a.threadId} was refused by the old one-per-chat index: apply migration 0296`);
+      return;
+    }
     throw new Error(ins.error.message);
   }
   await pushBotQuestion(sb, a.threadId, (ins.data?.question as string) ?? a.question);
@@ -564,7 +598,7 @@ async function pushBotQuestion(sb: SupabaseClient, threadId: string, question: s
   const q = question.trim();
   await sendAppPush(sb, {
     event: "player_chat", subject: `${threadId}:bot-question`, recipientIds: ids,
-    title: `Bot question · ${name}${city ? `, ${city}` : ""}`, body: `${q}${/[?.!]$/.test(q) ? "" : "."} Tap to answer.`,
+    title: `Ryan: bot question · ${name}${city ? `, ${city}` : ""}`, body: `${q}${/[?.!]$/.test(q) ? "" : "."} Tap to answer.`,
     reason: `Bot question: ${q.slice(0, 120)}`, data: { kind: "player_chat", threadId },
   });
 }
@@ -585,6 +619,45 @@ async function processBotQuestions(sb: SupabaseClient): Promise<Record<string, n
       .eq("id", q.id).is("answered_at", null);
     if (u.error) throw new Error(u.error.message);
     tally.answered_in_chat = (tally.answered_in_chat ?? 0) + 1;
+  }
+  // 0296 from here on. Before it is applied these reads fail on a missing column and the pass stops quietly.
+  const now = Date.now();
+  // EXPIRED: a question about one match, once that match is over. Kept, listed apart, never deleted.
+  const exp = await sb.from("crm_bot_questions").update({ status: "expired", closed_at: new Date(now).toISOString() }).eq("status", "open").not("match_ends_at", "is", null).lt("match_ends_at", new Date(now).toISOString()).select("id");
+  if (exp.error) return tally;
+  if ((exp.data ?? []).length) tally.expired = (exp.data ?? []).length;
+
+  // SORT THE NEW ONES: which asks the same thing as one already open, and which is about one match only.
+  const all = await sb.from("crm_bot_questions").select("id, thread_id, question, group_id, group_checked_at, created_at").eq("status", "open").order("created_at", { ascending: true }).limit(120);
+  if (all.error) return tally;
+  const rows = (all.data ?? []) as (GroupRow & { thread_id: string; question: string; group_checked_at: string | null })[];
+  const fresh = rows.filter((r) => !r.group_checked_at).slice(0, 40);
+  const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
+  if (!fresh.length || !apiKey) return tally;
+  const freshIds = new Set(fresh.map((r) => r.id));
+  // Stamped FIRST, so a model call that fails is not made again every minute. Unsorted is ungrouped: never merged.
+  const stamp = await sb.from("crm_bot_questions").update({ group_checked_at: new Date(now).toISOString() }).in("id", [...freshIds]);
+  if (stamp.error) throw new Error(stamp.error.message);
+  const sorted = await sortQuestions(apiKey, rows.map((r) => ({ id: r.id, question: r.question, is_new: freshIds.has(r.id) })));
+  for (const [id, groupId] of applySameAs(rows, sorted.sameAs)) {
+    const u = await sb.from("crm_bot_questions").update({ group_id: groupId }).eq("id", id).eq("status", "open");
+    if (u.error) throw new Error(u.error.message);
+    tally.grouped = (tally.grouped ?? 0) + 1;
+  }
+  for (const id of sorted.oneMatchIds) {
+    const q = rows.find((r) => r.id === id);
+    if (!q || !canExpire(q.created_at)) continue;
+    // The match it is about: the one the player holds a spot in around the time they asked. None found: a day.
+    const asked = Date.parse(q.created_at);
+    let endsAt = asked + 24 * 3600e3, matchId: number | null = null;
+    const t = await sb.from("crm_threads").select("player_id").eq("id", q.thread_id).maybeSingle();
+    if (t.data?.player_id != null) {
+      const near = (await playerLiveMatches(sb, t.data.player_id as number, asked).catch(() => [])).filter((m) => !m.cancelled).sort((a, b) => Math.abs(a.startsAtMs - asked) - Math.abs(b.startsAtMs - asked))[0];
+      if (near) { endsAt = near.endsAtMs; matchId = near.matchId; }
+    }
+    const u = await sb.from("crm_bot_questions").update({ match_id: matchId, match_ends_at: new Date(endsAt).toISOString() }).eq("id", id).eq("status", "open");
+    if (u.error) throw new Error(u.error.message);
+    tally.one_match = (tally.one_match ?? 0) + 1;
   }
   return tally;
 }

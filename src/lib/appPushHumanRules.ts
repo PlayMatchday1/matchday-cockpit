@@ -53,6 +53,16 @@ export function humanPushText(player: { first_name: string | null; last_name: st
   return { title: "Needs a person", body: [name, city, shown].filter(Boolean).join(" · ") };
 }
 
+// ── nothing old may send a push (Ryan, 2026-12-31) ─────────────────────────────────────────────
+// The day an open bot question stopped hiding chats, nine chats came back into Needs a person at once, some
+// two weeks old. They, and any other backlog, come back silently: a chat pushes only when its latest player
+// message arrived after launch. A player on an old chat who writes again is a new message, and does push.
+export const PUSH_LAUNCH_ISO = "2026-12-31T15:45:00.000Z"; // 9:45 AM Central, just before this was pushed
+export function arrivedAfterLaunch(latestPlayerMessageIso: string | null | undefined, launchMs: number = Date.parse(PUSH_LAUNCH_ISO)): boolean {
+  const t = Date.parse(latestPlayerMessageIso ?? "");
+  return Number.isFinite(t) && t >= launchMs;
+}
+
 // ── Ryan's handoff pushes (2026-11-29) ─────────────────────────────────────────────────────────
 // City staff keep the first push. Ryan also gets it directly for every real handoff (thanks and ok aren't
 // one: crmAttentionLoad). When the wait goes overdue (awaitingReply.overdueAtMs) Ryan and the admins are

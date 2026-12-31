@@ -25,10 +25,12 @@ import { isAwaitingReply } from "./awaitingReply";
 import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { HUMAN_PUSH_WITHIN_MS, NO_DRAFT_YET } from "./crmAttention";
 import { finalRecipients, logPushSkip, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "./appPush";
-import { humanPushText, humanRecipients, settledHuman, waitStartOf, withRyan, overdueRecipients, overdueStep, overduePath, overduePushText, OVERDUE_PUSH_FOR_MS, type WaitMsg } from "./appPushHumanRules";
+import { humanPushText, humanRecipients, settledHuman, waitStartOf, withRyan, overdueRecipients, overdueStep, overduePath, overduePushText, OVERDUE_PUSH_FOR_MS, arrivedAfterLaunch, PUSH_LAUNCH_ISO, type WaitMsg } from "./appPushHumanRules";
 import { overdueAtMs } from "./awaitingReply";
 import { recordWrite, supabaseLogStore } from "./changeLog";
 import { randomUUID } from "node:crypto";
+import { chatOwnerName, withOwner } from "./liveMatchAlert";
+import { liveAlertThreadIds } from "./liveMatchAlertServer";
 
 export * from "./appPushHumanRules";
 
@@ -44,6 +46,8 @@ export type HumanPushOpts = {
   threadIds?: string[];
   /** Whether the tick has a model key: without one no draft will come, so "No draft yet" is final. */
   hasModelKey: boolean;
+  /** Only a chat whose latest player message arrived at or after this pushes (tests). Defaults to launch. */
+  launchMs?: number;
 };
 
 export type HumanPushResult = { thread_id: string; wait_started_at: string | null; action: "sent" | "skipped" | "pending" | "already" | "not_human"; reason: string; recipients?: number; ok?: number };
@@ -71,10 +75,15 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
   if (!rows.length) return out;
   const attention = await loadAttention(sb, rows.map((t) => ({ id: t.id, last_message_at: t.last_message_at, awaiting: isAwaitingReply(t) })));
 
-  let staff: StaffRow[] | null = null;
+  // A chat covered by an open live match alert is pushed by that alert, once per match, not here per player.
+  const liveThreads = await liveAlertThreadIds(sb).catch(() => new Set<string>());
+  let staff: (StaffRow & { full_name?: string | null })[] | null = null;
   for (const t of rows) {
     const a = attention.get(t.id) ?? null;
     if (!a || a.section !== "human") { out.push({ thread_id: t.id, wait_started_at: null, action: "not_human", reason: a ? "Auto-sending" : "Answered, nothing owed" }); continue; }
+    // NOTHING OLD PUSHES: a chat from before launch is back in Needs a person, silently.
+    if (!arrivedAfterLaunch(a.entered_at, opts.launchMs ?? Date.parse(PUSH_LAUNCH_ISO))) { out.push({ thread_id: t.id, wait_started_at: null, action: "skipped", reason: "From before launch: in Needs a person, no push." }); continue; }
+    if (liveThreads.has(t.id)) { out.push({ thread_id: t.id, wait_started_at: null, action: "skipped", reason: "A live match alert covers this chat." }); continue; }
 
     const m = await sb.from("crm_messages").select("direction, sent_at, sent_by_user_id, media_kind").eq("thread_id", t.id).order("sent_at", { ascending: true }).limit(1000);
     if (m.error) throw new Error(m.error.message);
@@ -84,10 +93,13 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
     if (!settledHuman(a, now, opts.hasModelKey)) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "pending", reason: `${NO_DRAFT_YET}: waiting for the draft.` }); continue; }
 
     if (!staff) {
-      const s = await sb.from("app_users").select("id, email, is_admin, can_access_chats, can_access_matchops, is_city_manager, is_service_account, city_identifier");
+      const s = await sb.from("app_users").select("id, email, full_name, is_admin, can_access_chats, can_access_matchops, is_city_manager, is_service_account, city_identifier");
       if (s.error) throw new Error(s.error.message);
-      staff = (s.data ?? []) as StaffRow[];
+      staff = (s.data ?? []) as (StaffRow & { full_name?: string | null })[];
     }
+    // EVERY PUSH THAT NEEDS A PERSON STARTS WITH WHOSE IT IS (Ryan, 2026-12-30): the assignee, else the city's
+    // manager, else Deonna, else Ryan.
+    const ownerName = chatOwnerName(staff, t.assigned_to_user_id, t.city_code);
     let player: { first_name: string | null; last_name: string | null; preferable_city_normalized: string | null } | null = null;
     const loadPlayer = async () => {
       if (player || t.player_id == null) return player;
@@ -121,6 +133,7 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
         if (logged.logged) {
           const ids = finalRecipients(to, staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
           const text = overduePushText(await loadPlayer(), t.phone_number, reason, now - Date.parse(waitStart));
+          text.title = withOwner(ownerName, text.title);
           await sendAppPush(sb, { event: "player_chat", subject: `${t.id}:overdue:${step}`, recipientIds: ids, ...text, reason: `Needs a person, overdue: ${a.reason ?? ""}`, data: { kind: "player_chat", threadId: t.id } })
             .catch((e: unknown) => console.error("[app-push] overdue push failed", e instanceof Error ? e.message : e));
         }
@@ -142,6 +155,7 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
     // City staff as before, and Ryan directly for every real handoff (2026-11-29).
     const recipientIds = finalRecipients(withRyan(humanRecipients(staff, t.assigned_to_user_id, t.city_code), staff), staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
     const text = humanPushText(await loadPlayer(), t.phone_number, reason);
+    text.title = withOwner(ownerName, text.title);
     if (opts.dryRun) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "sent", reason: `dry run: ${text.body}`, recipients: recipientIds.length }); continue; }
 
     const r = await sendAppPush(sb, { event: "player_chat", subject: t.id, recipientIds, ...text, reason: `Needs a human: ${reason}`, data: { kind: "player_chat", threadId: t.id } });

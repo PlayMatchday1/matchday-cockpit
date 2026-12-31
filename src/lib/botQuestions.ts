@@ -12,7 +12,7 @@
 import { overdueAtMs } from "@/lib/awaitingReply";
 import { sanitizeDraft, scrubPii } from "@/lib/aiDraftModel";
 
-export type BotQuestionStatus = "open" | "answered" | "escalated";
+export type BotQuestionStatus = "open" | "answered" | "escalated" | "not_needed" | "expired";
 export type BotQuestionRow = {
   id: string; thread_id: string; draft_id: string | null; based_on_message_id: string;
   question: string; best_guess: string | null; checked: string | null; status: BotQuestionStatus;
@@ -39,10 +39,14 @@ export function escalatesText(q: Pick<BotQuestionRow, "status" | "escalate_at">,
   return "";
 }
 
-/** The second line of an answered row: "Saved", "Sent, not saved", "Escalated, not answered". */
-export function answeredLabel(q: Pick<BotQuestionRow, "status" | "saved_answer_id">): string {
+/** The second line of a closed row: "Saved", "Sent, not saved", "Answered, not saved", "Not needed", "Expired",
+ *  "Escalated, not answered". An answer from the Bot Questions page that was not sent to the player carries a
+ *  null sent_message_id; one from the chat always has the message. */
+export function answeredLabel(q: Pick<BotQuestionRow, "status" | "saved_answer_id"> & { sent_message_id?: string | null }): string {
   if (q.saved_answer_id) return "Saved";
-  if (q.status === "answered") return "Sent, not saved";
+  if (q.status === "not_needed") return "Not needed";
+  if (q.status === "expired") return "Expired";
+  if (q.status === "answered") return q.sent_message_id === null ? "Answered, not saved" : "Sent, not saved";
   if (q.status === "escalated") return "Escalated, not answered";
   return "";
 }
@@ -93,4 +97,65 @@ export function weekStrip(args: {
 export function escalationTrend(s: WeekStrip): string {
   const a = s.now.escalated, b = s.last.escalated;
   return a === b ? "Escalations same as last week" : `Escalations ${a < b ? "▼" : "▲"} from ${b} last week`;
+}
+
+// ── answering on the Bot Questions page (Ryan, 2026-12-30; Figma 23785:45) ──────────────────────────
+
+export const REMEMBER_LABEL = "Remember for next time";
+export const SEND_LABEL = "Also send to the player";
+export const WINDOW_CLOSED_WHY = "WhatsApp's 24 hour window is closed, so this can't be sent.";
+
+/** Whether "Also send to the player" can be ticked, and the line under it when it can't, or can only partly. */
+export function sendOption(players: readonly { can_send: boolean }[]): { enabled: boolean; note: string | null } {
+  const can = players.filter((p) => p.can_send).length;
+  if (can === 0) return { enabled: false, note: players.length > 1 ? "WhatsApp's 24 hour window is closed for all of these players, so this can't be sent." : WINDOW_CLOSED_WHY };
+  if (can < players.length) return { enabled: true, note: `It can go to ${can} of ${players.length} players. WhatsApp's 24 hour window is closed for the other${players.length - can === 1 ? "" : "s"}.` };
+  return { enabled: true, note: null };
+}
+
+/** "Asked by 3 players" for a group; nothing for one player (the row shows their name instead). */
+export const askedByText = (n: number) => (n > 1 ? `Asked by ${n} players` : "");
+
+// GROUPS. Questions that ask the same thing share a group_id: the id of the group's first question. The
+// model says which NEW question is the same as which open one; this is the bookkeeping, and it only ever
+// joins what it was told to join. Unsure is no entry, and no entry is never merged.
+export type GroupRow = { id: string; group_id: string | null; created_at: string };
+export function applySameAs(rows: readonly GroupRow[], sameAs: readonly { id: string; same_as_id: string | null }[]): Map<string, string> {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const parent = new Map<string, string>();
+  const find = (x: string): string => { const p = parent.get(x) ?? x; if (p === x) return x; const r = find(p); parent.set(x, r); return r; };
+  // What is already grouped stays together.
+  for (const r of rows) if (r.group_id && byId.has(r.group_id)) parent.set(find(r.id), find(r.group_id));
+  for (const s of sameAs) {
+    if (!s.same_as_id || s.id === s.same_as_id || !byId.has(s.id) || !byId.has(s.same_as_id)) continue;
+    parent.set(find(s.id), find(s.same_as_id));
+  }
+  const members = new Map<string, GroupRow[]>();
+  for (const r of rows) { const k = find(r.id); members.set(k, [...(members.get(k) ?? []), r]); }
+  const out = new Map<string, string>();
+  for (const g of members.values()) {
+    if (g.length < 2) continue;
+    // An existing group id wins, so a group never changes its name; else the oldest question's id.
+    const key = g.find((r) => r.group_id)?.group_id ?? [...g].sort((a, b) => a.created_at.localeCompare(b.created_at))[0].id;
+    for (const r of g) if (r.group_id !== key) out.set(r.id, key);
+  }
+  return out;
+}
+
+/** QUESTIONS ABOUT ONE MATCH EXPIRE when that match is over. Never one asked before this shipped: Ryan is
+ *  answering those 23 himself (2026-12-30). */
+export const EXPIRY_STARTS_ISO = "2026-12-31T06:00:00.000Z";
+export const canExpire = (createdAtIso: string) => createdAtIso >= EXPIRY_STARTS_ISO;
+
+/** WHAT A RESOLVE REQUEST ASKS FOR. A player is messaged ONLY when send_to_player is exactly true: a missing
+ *  key, "true", 1 or anything else sends nothing. remember is on unless it is exactly false. */
+export type ResolvePlan = { action: "not_needed" } | { action: "answer"; text: string; remember: boolean; send: boolean; confirm: boolean };
+export function resolveRequest(body: unknown): ResolvePlan | { error: string } {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  if (b.action === "not_needed") return { action: "not_needed" };
+  if (b.action !== "answer") return { error: "Say what to do: answer or not_needed." };
+  const text = typeof b.text === "string" ? b.text.trim() : "";
+  if (!text) return { error: "Write an answer first." };
+  if (text.length > 2000) return { error: "That answer is over 2,000 characters." };
+  return { action: "answer", text, remember: b.remember !== false, send: b.send_to_player === true, confirm: b.confirm === true };
 }

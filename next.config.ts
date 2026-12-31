@@ -14,6 +14,9 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/crm/threads/[id]/ai-draft": ["./docs/support/PLAYBOOK.md"],
     "/api/crm/auto-send/tick": ["./docs/support/PLAYBOOK.md"],
+    // The saved-answer conflict check reads the playbook too.
+    "/api/crm/bot-questions/[id]/resolve": ["./docs/support/PLAYBOOK.md"],
+    "/api/crm/bot-answers/[id]": ["./docs/support/PLAYBOOK.md"],
   },
   // Build stamp — so "is this deployed?" is one glance, not a diagnostic round.
   // VERCEL_GIT_COMMIT_SHA is set by Vercel at build time from the deployed commit;

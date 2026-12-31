@@ -219,7 +219,7 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
           }
           ctxIn.matches = p.matches.map((m) => ({
             name: m.name, startDate: m.startDate, startDateUtc: m.startDateUtc, state: m.state,
-            price: m.price, charged: m.charged, playerCancelledAt: m.playerCancelledAt,
+            price: m.price, charged: m.charged, creditUsed: m.credit ?? null, playerCancelledAt: m.playerCancelledAt,
             matchId: m.matchId ?? null, cutShort: m.matchId != null ? cut.get(m.matchId) ?? null : null,
           }));
           keys.push("credits", "matches_played", "strikes", "membership", "matches");

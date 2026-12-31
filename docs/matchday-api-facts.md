@@ -11120,3 +11120,40 @@ staff-holds.service.ts` and `controllers/admin-matches.controller.ts`.
   (`GET /api/matchday/production/waitlist/22226`): users 98259, 66686, 83954 at 1, 2, 3, joined 5:37, 5:41 and
   6:29 PM, the first a Member and the other two Daily, a "+1" on the third. The same people, order and times as
   the two direct reads above. All 17 team rows had a copy button. Nothing was copied, messaged or saved there.
+
+## Player chat routing, live match alerts, bot credits and the answer box (2026-12-31)
+
+- **An open bot question hid the chat for everyone.** `loadAttention` turned a Needs a person chat with an open
+  `crm_bot_questions` row into section none, and the push pass reads the same section, so a later message was neither
+  listed nor pushed. Read on production 2026-12-31 with the rule removed (`loadAttention` over the open chats holding
+  an open question): 22 open questions on 22 chats, 13 chats still open, 9 of them Needs a person, the oldest waiting
+  since 2026-12-14. Removed in `src/lib/crmAttentionLoad.ts`.
+- **A second question on a chat was dropped silently**: the partial unique index `crm_bot_questions_one_open`
+  (thread_id where status open) answered 23505 and `openBotQuestion` returned. 0296 replaces it with one open question
+  per player message. Until 0296 is applied the refusal is logged as an error.
+- **`pushBotQuestion` went to Ryan only, once** (`withRyan([])`). Unchanged, the title now starts "Ryan:".
+- **`cityPushRecipients` reaches a city manager only with `can_access_chats` true and `city_identifier` equal to the
+  thread's `city_code`** (`src/lib/aiDraftPolicy.ts`). Read 2026-12-31: every city manager row has both.
+- **`match_cut_short` holds 0 rows on production (2026-12-31).** City managers can mark a match cut short
+  (`/api/matchday/{env}/cut-short`: `authenticateCityManager` gives `canWrite`, scoped to their city) and nobody ever
+  has. "Not marked cut short" is therefore no evidence that a match ran.
+- **Staff app devices, 2026-12-31 (`app_push_tokens`, simulators left out):** Deonna, Miguel, Nick (last seen
+  2026-11-14), Ryan, Ben (ATL), Garrett (ATX), Chris (DFW), Joba and Yara (HOU), Abraham (SATX). None: Wilfried (STL),
+  Jaimee, Michael H, both Warsaw accounts. No row in `app_push_prefs` has player chats off. `last_seen_at` on the token
+  is the only record of the app being opened.
+- **Opens are not logged.** `crm_thread_reads` keeps one `last_read_at` per chat and person, so "opened within 30
+  minutes of a push" is only provable when the latest read falls in that window; an earlier open overwritten by a
+  later one cannot be seen.
+- **Live match alerts** (`src/lib/liveMatchAlert.ts`, `liveMatchAlertServer.ts`, 0296): the match is found in our copy
+  (`mdapi_match_players` rows that are not cancelled and not WAITING, `mdapi_matches.start_date_utc` and
+  `end_date_utc` as instants, `start_date` as the wall clock for the words). A spot booked since the last sync and an
+  unlinked chat are not found and take the ordinary path. PostgREST's words for the missing tables before 0296, read
+  on production: "Could not find the table 'public.crm_live_alerts' in the schema cache"; for a missing column:
+  "column crm_bot_questions.group_id does not exist".
+- **Bot credits before this change** (read 2026-12-31): 8 automatic credits ever, all LANDED in `change_log`, each
+  equal to the base spot price and none above what was paid (card plus credits). One (2026-12-05, a played match the
+  player missed) went through the general `needs_credit` path, which a hosting complaint could also have taken. From
+  now a credit is `min(price, charged + creditUsed)` (`creditableCents`), paid $0 or unknown goes to a person, and
+  only a late cancel's courtesy credit and a match marked cut short are automatic.
+- **The mirror on 2026-12-31:** `use_holds` false on every upcoming match, and `auto_canceled_minutes` 75 on every
+  upcoming US match. The 1.93 "pay when the match makes" and "60 minute call" rules are on no upcoming match.
