@@ -14,6 +14,7 @@ import "server-only";
  * no pill and `error` says why. */
 import { apiGet, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { pickAppRow, type AppRow } from "@/lib/appPill";
+import { mapLimit } from "@/lib/appModel";
 
 const LIMIT = 100, MAX_PAGES = 5;
 /** What the routes hand over: a match the board will draw, still to come, with its city's API id. */
@@ -34,10 +35,26 @@ async function readList(env: MatchdayEnv, date: string, cityId: number | null, i
   }
 }
 
-export async function readAppRows(env: MatchdayEnv, date: string, wanted: Wanted[]): Promise<{ rows: Map<number, AppRow>; error: string | null; requests: number }> {
+/* `sideBySide` (the staff app's Gameday read, Ryan 2026-12-30): the same lists, asked for TOGETHER instead of in
+ * turn. The phone's answer waits on this read beside its other reads, and six lists in turn took longer than those
+ * (production 2026-12-31, 9 matches in 6 cities: 0.86 to 1.15 s in turn against 0.12 to 0.41 s for the rest). Each
+ * city on the day is asked for once by id, at most `sideBySide` in flight, and the list with no city only when a
+ * wanted match has no city id. Never more requests than in turn (one per city), still a list at a time, still no
+ * second try, and any error is the error. The board's routes do not pass it and read in turn as before. */
+export async function readAppRows(env: MatchdayEnv, date: string, wanted: Wanted[], opts: { sideBySide?: number } = {}): Promise<{ rows: Map<number, AppRow>; error: string | null; requests: number }> {
   const rows = new Map<number, AppRow>();
   if (wanted.length === 0) return { rows, error: null, requests: 0 };
   let requests = 0;
+  if (opts.sideBySide && opts.sideBySide > 0) {
+    const lists: (number | null)[] = [...new Set(wanted.filter((w) => w.cityId != null).map((w) => w.cityId as number))];
+    if (wanted.some((w) => w.cityId == null)) lists.push(null);
+    try {
+      await mapLimit(lists, opts.sideBySide, async (cityId) => { requests++; await readList(env, date, cityId, rows); });
+      return { rows, error: null, requests };
+    } catch (e) {
+      return { rows, error: `What players see could not be read from MatchDay (${e instanceof Error ? e.message.slice(0, 160) : String(e)}).`, requests };
+    }
+  }
   try {
     requests++; await readList(env, date, null, rows);
     const cities = [...new Set(wanted.filter((w) => !rows.has(w.id) && w.cityId != null).map((w) => w.cityId as number))];

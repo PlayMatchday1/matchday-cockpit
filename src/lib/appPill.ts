@@ -100,3 +100,12 @@ export function waitlistTag(row: AppRow | null | undefined): WaitlistTag | null 
 export function waitlistCountMissing(rows: (AppRow | null | undefined)[]): number {
   return rows.filter((r) => r?.hold != null && r.hold.waitlistCount == null).length;
 }
+
+/* THE STAFF APP'S GAMEDAY CARD (Ryan, 2026-12-30; Figma 23784:62). The phone draws the same pill and tag, and it
+ * is sent the WORDS, worked out here by the functions above, so the app holds no copy of this rule that could
+ * drift from the board. The tag is only where a pill is drawn, as on the board's row. */
+export type AppCard = { pill: AppPill | null; waitlist: WaitlistTag | null };
+export function appCard(row: AppRow | null | undefined): AppCard {
+  const p = appPill(row);
+  return { pill: p, waitlist: p ? waitlistTag(row) : null };
+}

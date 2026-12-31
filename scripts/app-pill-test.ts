@@ -3,7 +3,7 @@
  * app's own rule and order (frontend-193 src/v193/home/slate.ts rowStatus, tilePill). The holdSummary shapes are
  * the backend's (hold-summary.ts); the WAITING one is staging 14175 as read on 2026-12-29. */
 import { readFileSync } from "node:fs";
-import { appPill, appRowAfterReading, pickAppHold, pickAppRow, waitlistCountMissing, waitlistTag, type AppRow } from "../src/lib/appPill";
+import { appCard, appPill, appRowAfterReading, pickAppHold, pickAppRow, waitlistCountMissing, waitlistTag, type AppRow } from "../src/lib/appPill";
 
 let pass = 0; const fails: string[] = [];
 const is = (m: string, got: unknown, want: unknown) => {
@@ -103,6 +103,28 @@ for (const f of ["src/app/api/matchday/[env]/gameday/route.ts", "src/app/api/cit
 is("the waitlist count adds no read: the pill file makes no request", /apiGet|fetch\(/.test(strip("src/lib/appPill.ts")), false);
 is("  and the day's read is still the only place the player list is asked for", strip("src/lib/appPillLive.ts").split("apiGet").length - 1, 2);
 is("the board never asks for it itself", /\/matches\?|appPillLive/.test(strip("src/components/GamedayBoard.tsx")), false);
+
+/* THE STAFF APP'S GAMEDAY CARD (Figma 23784:62): the phone is sent the words these same functions give, so it has
+ * no rule of its own. Its read rides on the route the app already calls. */
+console.log("\nthe staff app's card: the same words, sent");
+is("open spots, nobody waiting: the pill, no tag", appCard(row(sum({ state: "MADE", spotsLeft: 3 }))), { pill: { hot: "GAME ON", rest: " \u00b7 3 LEFT", trophy: false }, waitlist: null });
+is("spots open while 3 wait: the pill and the amber tag", appCard(open3), { pill: { hot: "GAME ON", rest: " \u00b7 4 LEFT", trophy: false }, waitlist: { count: 3, words: "3 ON WAITLIST", open: true } });
+is("full with 12 waiting: FULL · JOIN WAITLIST beside the plain tag", appCard(row(sum({ state: "FULL", spotsLeft: 0, full: true, waitlist: { open: true, count: 12 } }))), { pill: { hot: "FULL", rest: " \u00b7 JOIN WAITLIST", trophy: false }, waitlist: { count: 12, words: "12 ON WAITLIST", open: false } });
+is("no pill, no tag: a row with nothing to say never shows a tag on its own", appCard(row(sum({ state: "WAITING", moreToPlay: 0, spotsLeft: null, waitlist: { open: false, count: 2 } }))), { pill: null, waitlist: null });
+is("  the control: the same row with spots left has both", appCard(row(sum({ state: "WAITING", moreToPlay: 0, spotsLeft: 6, waitlist: { open: false, count: 2 } }))).waitlist?.count, 2);
+is("no row: neither", appCard(null), { pill: null, waitlist: null });
+is("a count that was not sent: the pill, no tag, never a zero", appCard(noCount), { pill: { hot: "FULL", rest: " \u00b7 JOIN WAITLIST", trophy: false }, waitlist: null });
+{
+  const src = strip("src/app/api/app/[env]/today/route.ts");
+  is("the staff app's route reads the player list once, after the scope", [src.split("readAppRows(").length - 1, src.indexOf("readAppRows(") > src.indexOf("cityAllowed(")], [1, true]);
+  is("  only for matches that survived the scope", src.includes("const wanted = scoped.filter("), true);
+  is("  the cities' lists together, six in flight; the board's two routes still read in turn", [src.includes("readAppRows(env, date!, wanted, { sideBySide: APP_LISTS_IN_FLIGHT })"), src.includes("const APP_LISTS_IN_FLIGHT = 6;"), /sideBySide/.test(strip("src/app/api/matchday/[env]/gameday/route.ts") + strip("src/app/api/city/gameday/route.ts"))], [true, true, false]);
+  is("  together is one request per city on the day and never the list twice", [live.includes("await mapLimit(lists, opts.sideBySide, async (cityId) => { requests++; await readList(env, date, cityId, rows); });"), live.includes("if (wanted.some((w) => w.cityId == null)) lists.push(null);")], [true, true]);
+  is("  beside the reads it already waits for: started before them, awaited after", [src.indexOf("const appRead = readAppRows(") < src.indexOf("await fetchVenueMaxPlayers("), src.indexOf("await appRead") > src.indexOf("await summariesLive(")], [true, true]);
+  is("  a row is given only to a match that was asked for", src.includes("want.has(id) ? app.rows.get(id)"), true);
+  is("  it says when the read failed and how many counts are missing", [src.includes("appError: app.error"), src.includes("waitlistMissing: waitlistCountMissing(")], [true, true]);
+  is("  the words come from the board's functions, not from the route", [src.includes("app: appCard(ar)"), /JOIN WAITLIST|ON WAITLIST|SPOTS LEFT/.test(src)], [true, false]);
+}
 
 console.log(`\napp-pill: ${pass} passed, ${fails.length} failed`);
 if (fails.length) process.exit(1);

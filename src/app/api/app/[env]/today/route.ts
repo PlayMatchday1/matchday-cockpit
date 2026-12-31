@@ -17,10 +17,14 @@ import { StageConfigError, StageHostGuardError, type MatchdayEnv } from "@/lib/m
 import { reviewMasked } from "@/lib/reviewAccount";
 import { revalidateTag, unstable_cache } from "next/cache";
 import { TODAY_MAX_AGE_MS, TODAY_TTL_S, todayScopeTag, todayTag } from "@/lib/appTodayCache";
+import { readAppRows } from "@/lib/appPillLive";
+import { appCard, waitlistCountMissing } from "@/lib/appPill";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
+/** The player list's city lists in flight at once: the same six the check-in roster reads use. */
+const APP_LISTS_IN_FLIGHT = 6;
 
 async function getRoute(req: Request, ctx: { params: Promise<{ env: string }> }) {
   const auth = await authenticateApp(req);
@@ -39,7 +43,7 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string }> })
   const scope = auth.confined ? `c:${auth.scopeCity ?? ""}` : "all";
   const authed = auth, envName = env;
   try {
-    const read = () => unstable_cache(() => liveDay(), ["app-today-v1", env, date, scope], { revalidate: TODAY_TTL_S, tags: [todayTag(env), todayScopeTag(env, date, scope)] })();
+    const read = () => unstable_cache(() => liveDay(), ["app-today-v2", env, date, scope], { revalidate: TODAY_TTL_S, tags: [todayTag(env), todayScopeTag(env, date, scope)] })();
     let body = await read();
     if (Date.now() - Date.parse(body.fetchedAt) > TODAY_MAX_AGE_MS) {
       revalidateTag(todayScopeTag(env, date, scope), { expire: 0 });
@@ -57,21 +61,40 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string }> })
     const env = envName as MatchdayEnv;
     const raw = await fetchDayLive(env, date!);
     const scoped = raw.map(trimMatch).filter((m) => cityAllowed(auth, auth.scopeCityName, m.field.city.name));
-    const decorated = withVenueMaxPlayers(scoped, await fetchVenueMaxPlayers(auth.supabase));
     const now = Date.now();
+    /* WHAT PLAYERS SEE (the app pill and the waitlist tag on a Still to come card; src/lib/appPill.ts). The
+     * player list's own rows for the day, read as the board reads them: once for the day, after the scope, never
+     * per match (src/lib/appPillLive.ts). STARTED HERE AND AWAITED BELOW, so it runs beside the field capacity and
+     * check-in reads this answer already waits for, not after them, with the cities' lists asked for together. It never throws: a failed read is `appError`
+     * and the cards simply carry no pill. Only matches that survived the scope are asked for or given a row. */
+    const wanted = scoped.filter((m) => !m.isCancelled && Date.parse(m.startDateUtc) > now).map((m) => ({ id: m.id, cityId: m.field?.city?.id ?? null }));
+    const appRead = readAppRows(env, date!, wanted, { sideBySide: APP_LISTS_IN_FLIGHT });
+    const decorated = withVenueMaxPlayers(scoped, await fetchVenueMaxPlayers(auth.supabase));
     const summaries = await summariesLive(env, auth.supabase, decorated, now);
+    const app = await appRead;
+    const want = new Set(wanted.map((w) => w.id));
+    const appRowOf = (id: number) => (want.has(id) ? app.rows.get(id) ?? null : null);
     // The untrimmed rows, by id, for the cover photo and manager avatar trimMatch leaves out. Only
     // rows that survived the scope above are ever looked up here.
     const rawById = new Map(raw.map((r) => [Number(r.id), r]));
     const matches = decorated
       .slice()
       .sort((a, b) => Date.parse(a.startDateUtc) - Date.parse(b.startDateUtc))
-      .map((m) => todayRow(m, rawById.get(m.id), summaries.get(m.id) ?? null, now));
+      .map((m) => {
+        const row = todayRow(m, rawById.get(m.id), summaries.get(m.id) ?? null, now);
+        const ar = appRowOf(m.id);
+        // The words, not the numbers: the board's own functions decide them here. No row, no key.
+        return ar ? { ...row, app: appCard(ar) } : row;
+      });
     return {
       date, env, fetchedAt: new Date(now).toISOString(),
       scope: { confined: auth.confined, city: auth.scopeCity, cityName: auth.scopeCityName },
       checkinOpensMinutes: CHECKIN_OPENS_MINUTES, lateAfterMinutes: LATE_AFTER_MINUTES,
       checkinAvailable: env === "production",
+      /* `appError`: the player list could not be read, so no card has a pill or a tag. `waitlistMissing`: cards
+       * whose row came back with no waitlist count (never drawn as a zero). An older app ignores all three. */
+      appError: app.error, appRequests: app.requests,
+      waitlistMissing: waitlistCountMissing(wanted.map((w) => app.rows.get(w.id))),
       matches,
     };
   }
