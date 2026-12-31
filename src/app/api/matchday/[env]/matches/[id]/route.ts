@@ -14,10 +14,12 @@ import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuardError, StageConfigError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
+import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, checkDiscountWrites, discountBefore, discountReadKeys, hasDiscountSupport } from "@/lib/matchDiscount";
 import { trimNameIn } from "@/lib/matchName";
 import { matchdayMessage, matchdayErrorCode } from "@/lib/matchdayMessage";
 import { realOccupancyFromRoster, rosterRowCounts, type RosterRow } from "@/lib/gamedayModel";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
+import { appliedOnServer, changesFromBody } from "@/lib/changeLogModel";
 // The refusal wording lives with the rule (matchEditAccess.ts) so the panel and this route cannot
 // say different things about the same denial. The GATE below is unchanged.
 import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
@@ -34,7 +36,8 @@ export const maxDuration = 120; // was 30: see fixed-ladder/[id]/route.ts — a 
 const EDITABLE = new Set<string>(EDITABLE_KEYS);
 const DATE_PAIR = new Set<string>(["startDate", "endDate"]);
 const WRITE_ONLY = new Set<string>(["teamNumbers"]); // accepted on write, absent from GET
-const WRITABLE = new Set<string>([...EDITABLE, ...DATE_PAIR, ...WRITE_ONLY, FIRST_MATCH_FREE_KEY, ...MATCH_193_KEYS]);
+// The discounted price's two body keys (matchDiscount.ts): refused below on an API without discounts.
+const WRITABLE = new Set<string>([...EDITABLE, ...DATE_PAIR, ...WRITE_ONLY, FIRST_MATCH_FREE_KEY, ...MATCH_193_KEYS, DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY]);
 const READONLY = ["id", "startDate", "endDate", "isCancelled", "teams"];
 
 // "local" only while local mode is on (src/lib/localMode.ts pathEnv); staging/production unchanged.
@@ -70,6 +73,10 @@ function pickMatch(m: Record<string, unknown>) {
    * shows (the field's notes, then the match's). Passed through only when the API sends them, so both copy paths
    * can carry the source's ownNotes. Not writable on this route: WRITABLE does not name them. */
   for (const k of ["ownNotes", "notes"]) if (Array.isArray(m[k])) out[k] = m[k];
+  /* THE DISCOUNTED PRICE, PRESENT OR ABSENT (matchDiscount.ts): normalPrice is passed on only when this API
+   * sends it, as a number (a discount is on, registrationPrice is the discounted price) or null. Absent is
+   * how both editors know to show no discount box and how a copy knows there is nothing to undo. */
+  if (hasDiscountSupport(m)) out[NORMAL_PRICE_KEY] = m[NORMAL_PRICE_KEY];
   // The match's own zone, for the hold times (true UTC instants). Null for a city not in the table.
   out.cityTz = timezoneFor(normalizeCityName(String(city.name ?? ""))) ?? null;
   return out;
@@ -260,6 +267,19 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
       const bad = check193Writes(changes, cached);
       if (bad) return Response.json({ error: bad.error, field: bad.field }, { status: bad.status });
     }
+    /* THE DISCOUNTED PRICE (matchDiscount.ts): refused on an API without it, checked against the match
+     * as it is now (above $0, below the normal price), and a different registrationPrice sent by itself
+     * for a match with a discount is refused here as the backend refuses it. A body that names no price
+     * passes straight through: it cannot change one. */
+    {
+      const bad = checkDiscountWrites(changes, cached);
+      if (bad) return Response.json({ error: bad.error, field: bad.field }, { status: bad.status });
+    }
+    const touchesDiscount = keys.includes(DISCOUNTED_PRICE_KEY) || keys.includes(NORMAL_PRICE_KEY);
+    /* What the log and the read-back need for those two keys: neither is a key on the match (it reads
+     * back as registrationPrice and normalPrice), so the flat key diff would call a landed discount
+     * NOT APPLIED and record its "before" as nothing. */
+    const beforeView = touchesDiscount ? discountBefore(cached) : null;
     // A backend without the column would 400 the whole save (forbidNonWhitelisted). Refuse it
     // here, naming the field, before anything is written.
     if (keys.includes(FIRST_MATCH_FREE_KEY) && !hasFirstMatchFree(cached)) {
@@ -277,6 +297,10 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
         env, source: body?.source || "Match editor", actorName: auth.email, actorEmail: auth.email,
         saveId: body?.saveId || randomUUID(), matchId: Number(id), matchName: (cached.name as string) ?? null,
         method: "PUT", path: `/admin/matches/${id}`, body: changes, keys, label: (k) => k,
+        ...(beforeView ? {
+          applied: (b: Record<string, unknown>, a: Record<string, unknown>) => appliedOnServer(b, a, discountReadKeys(keys)),
+          changes: changesFromBody(beforeView, changes, (k) => k),
+        } : {}),
       },
       {
         readResource: async () => { if (reads++ === 0) return cached; cached = await apiGet<Record<string, unknown>>(env, `/admin/matches/${id}`); return cached; },
@@ -290,7 +314,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
     // WRITE THROUGH TO THE MIRROR. Extracted to mirrorWriteThrough.ts when manager assignment
     // needed the same thing — one implementation, one set of rules (production only, LANDED only,
     // the read-back value, best-effort). `cached` is recordWrite's own after-read.
-    const mirror = await refreshMatchMirror(auth.supabase, env, Number(id), keys, cached, outcome);
+    const mirror = await refreshMatchMirror(auth.supabase, env, Number(id), discountReadKeys(keys), cached, outcome);
 
     /* THE WRITE-THROUGH'S RESULT IS REPORTED, NOT SWALLOWED. It stays best-effort — the MatchDay
      * write already landed and a mirror hiccup must never be reported as a failed edit — but the

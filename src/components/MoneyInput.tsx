@@ -32,6 +32,7 @@ export type MoneyInputProps = {
   className?: string;
   placeholder?: string;
   disabled?: boolean;
+  id?: string;
   "data-testid"?: string;
   "aria-label"?: string;
 };

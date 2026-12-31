@@ -9,6 +9,8 @@
 // Only the fields the board needs. No player arrays, no manager email/phone — a name is all a
 // triage tile shows, and the roster is a route this tier must not reach at all.
 
+import { hasDiscountSupport } from "./matchDiscount";
+
 export type RawCount = { players?: number; fakePlayers?: number };
 export type Raw = Record<string, unknown> & {
   _count?: RawCount;
@@ -49,6 +51,9 @@ export function trimMatch(m: Raw) {
      * field.title and field.city and dropped the id that identifies the pitch. */
     fieldId: num(m.fieldId),
     registrationPrice: num(m.registrationPrice), additionalSpotPrice: num(m.additionalSpotPrice),
+    /* THE DISCOUNTED PRICE (matchDiscount.ts), only when this API sends the key: a number while a discount is
+     * on (registrationPrice is then the discounted price), null otherwise. Absent stays absent. */
+    ...(hasDiscountSupport(m) ? { normalPrice: m.normalPrice as number | null } : {}),
     fakeSpotLeft36h: num(m.fakeSpotLeft36h) ?? 0, fakeSpotLeft24h: num(m.fakeSpotLeft24h) ?? 0,
     fakeSpotLeft12h: num(m.fakeSpotLeft12h) ?? 0, fakeSpotLeft6h: num(m.fakeSpotLeft6h) ?? 0,
     fakeSpotLeft3h: num(m.fakeSpotLeft3h) ?? 0,

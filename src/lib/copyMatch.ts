@@ -35,6 +35,7 @@
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "./matchEditModel";
 import { MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, hasNotTournament, hasFieldNumber, cleanFieldNumber, copiedOwnNotes , FAKE_NEEDED_KEYS, copiedFakeNeeded } from "./match193Fields";
 import { defaultLadder } from "./fakeLadder";
+import { copyPrice, discountOn } from "./matchDiscount";
 
 /** The 9 the API itself demands — measured on staging by omitting them. */
 export const COPY_REQUIRED = [
@@ -156,6 +157,10 @@ export function buildCopyBody(src: SourceMatch, target?: CopyTarget): Record<str
     if (k === "teamNumbers") continue;          // derived below, never read off the source
     if (k in src && src[k] !== undefined) out[k] = src[k];
   }
+  /* A COPY STARTS AT THE NORMAL PRICE, WITH NO DISCOUNT (Ryan, 2026-12-31). On a match with a discount,
+   * registrationPrice is the discounted price and normalPrice the normal one (matchDiscount.ts), so the
+   * copy takes normalPrice as its price. Neither discount key is in COPY_FIELDS, so none is ever sent. */
+  if (discountOn(src)) out.registrationPrice = copyPrice(src);
   const ladder = defaultLadder(src.maxPlayerCount);
   if (ladder) Object.assign(out, ladder);
   /* RETARGETED, OR BYTE FOR BYTE. With no target this is the copy it has always built — the same
@@ -199,7 +204,7 @@ export function buildCopyBody(src: SourceMatch, target?: CopyTarget): Record<str
 
 /** Fields present on the source that the create route will NOT take — reported, not silently cut. */
 export function droppedByCopy(src: SourceMatch): string[] {
-  const allowed = new Set<string>([...COPY_FIELDS, FIRST_MATCH_FREE_KEY, MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, ...FAKE_NEEDED_KEYS]);
+  const allowed = new Set<string>([...COPY_FIELDS, "normalPrice", FIRST_MATCH_FREE_KEY, MIN_PLAYERS_4_KEY, NOT_TOURNAMENT_KEY, FIELD_NUMBER_KEY, OWN_NOTES_KEY, ...FAKE_NEEDED_KEYS]);
   return Object.keys(src).filter((k) => !allowed.has(k)).sort();
 }
 

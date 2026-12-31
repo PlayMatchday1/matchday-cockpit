@@ -46,6 +46,7 @@ import CancelReasonPicker from "@/components/CancelReasonPicker";
 import { useCreditEveryone, creditStakes } from "@/lib/useCreditEveryone";
 import { fmtUsd } from "@/lib/creditsModel";
 import MoneyInput from "@/components/MoneyInput";
+import { DISCOUNTED_PRICE_KEY, DISCOUNTED_PRICE_LABEL, discountError, hasDiscountSupport, priceView, priceWire } from "@/lib/matchDiscount";
 import NewMatchCoverPicker, { rememberNewMatchCover, takeNewMatchCover } from "@/components/covers/NewMatchCoverPicker";
 import MatchCoverField from "@/components/covers/MatchCoverField";
 import { coversWrite } from "@/components/covers/coversClient";
@@ -235,6 +236,8 @@ function specs(fields: FieldRow[], managers: { id: number; name: string; offCity
     { key: "description", group: "match", kind: "textarea", label: "Description", wide: true },
     { key: "managerIntro", group: "match", kind: "textarea", label: "Manager intro", wide: true },
     { key: "registrationPrice", group: "price", kind: "money", label: "Price" },
+    // The discounted price box (matchDiscount.ts): only on an API with discounts, and never on a copy or a new match.
+    { key: DISCOUNTED_PRICE_KEY, group: "price", kind: "money", label: DISCOUNTED_PRICE_LABEL, cond: (s) => DISCOUNTED_PRICE_KEY in s },
     { key: "additionalSpotPrice", group: "price", kind: "money", label: "Spot price" },
     { key: "guestCount", group: "price", kind: "number", label: "Guest count", hint: "Spots a player can buy for someone with no account" },
     ...LADDER.map((k, i) => ({ key: k, group: "ladder", kind: "number", label: ["36 h", "24 h", "12 h", "6 h", "3 h"][i] } as Spec)),
@@ -403,7 +406,13 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
 
   const ingest = useCallback((m: Data) => {
     const ed: Data = {};
-    for (const k of EDITABLE_KEYS) ed[k] = m[k] ?? (TOGGLE.has(k) ? false : null);
+    /* THE TWO PRICE BOXES, NOT THE WIRE (matchDiscount.ts priceView). registrationPrice in this form is the
+     * PRICE box: the normal price, also on a match with a discount, where the API's registrationPrice is the
+     * discounted one. So a copy made from this form starts at the normal price. The discounted price box
+     * exists only when editing a match on an API that has discounts: a copy and a new match have none. */
+    const pv = priceView(m);
+    for (const k of EDITABLE_KEYS) ed[k] = (k === "registrationPrice" ? pv.registrationPrice : m[k]) ?? (TOGGLE.has(k) ? false : null);
+    if (mode === "edit" && hasDiscountSupport(m)) ed[DISCOUNTED_PRICE_KEY] = pv.discountedPrice;
     // 1.93's Not a tournament, field number and Featured: only when the API sent them (present or absent, never seeded)
     for (const k of present193(m)) ed[k] = m[k];
     setLoaded(ed); setState(JSON.parse(JSON.stringify(ed)));
@@ -421,7 +430,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
     setInverted(bad);
     setDDate(si ? wallDate(si) : "");
     setDTime(si ? wallTime(si) : "");
-  }, []);
+  }, [mode]);
 
   // CREATE MODE'S OWN DATE STATE. Deliberately NOT part of `state`: the twenty-one editable keys
   // are the PUT's business, and these two belong only to the create call.
@@ -488,7 +497,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                * overlaying the source's rungs here would stage the old ladder as a change and put it
                * back on Save. */
               if (RUNG_KEYS.includes(k)) continue;
-              const v = src[k];
+              // The source's NORMAL price, never its discounted one: a copy has no discount (matchDiscount.ts).
+              const v = k === "registrationPrice" ? priceView(src).registrationPrice : src[k];
               next[k] = v ?? (TOGGLE.has(k) ? false : null);
             }
             for (const k of copied193(src)) if (k in next) next[k] = src[k];
@@ -583,7 +593,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
      * or auto bump on), so the diff never sends a switch the operator can no longer see. */
     const stagedTeams = state.teamNumbers == null ? (Array.isArray(meta?.teams) ? (meta!.teams as unknown[]).length : 0) : Number(state.teamNumbers);
     const extra = present193(loaded).filter((k) => k !== NOT_TOURNAMENT_KEY || notTournamentShown(stagedTeams, state.isAutoBump));
-    const keys = diffKeys([...EDITABLE_KEYS, ...extra], loaded, state);
+    // ...and the discounted price box, when this match has one (matchDiscount.ts).
+    const keys = diffKeys([...EDITABLE_KEYS, ...extra, ...(DISCOUNTED_PRICE_KEY in loaded ? [DISCOUNTED_PRICE_KEY] : [])], loaded, state);
     // THE PAIR IS ONE CHANGE TO A READER AND TWO KEYS TO THE API. Both are listed so the diff the
     // user reads is the request that is sent — the route refuses one without the other.
     const withDate = dateMoved ? [...keys, "startDate", "endDate"] : keys;
@@ -593,7 +604,9 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
   // THE PAYLOAD — the same key set the diff shows. Shared pick() with the drawer.
   const payload = useMemo(() => {
     // teamNumbers rides through pick() like any other staged key — it is in changedKeys above.
-    const p = pick(state ?? {}, changedKeys.filter((k) => k !== "startDate" && k !== "endDate"));
+    /* The two price boxes become the body's price keys (matchDiscount.ts priceWire): a match with a discount
+     * is never sent registrationPrice, and a save that touched neither box names no price at all. */
+    const p = priceWire(pick(state ?? {}, changedKeys.filter((k) => k !== "startDate" && k !== "endDate")), loaded?.[DISCOUNTED_PRICE_KEY] != null);
     if (dateMoved && meta?.startDate && meta?.endDate) {
       const newStart = buildStartDate(dDate, dTime);
       p.startDate = newStart;
@@ -601,7 +614,9 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
       p.endDate = shiftedEndDate(String(meta.startDate), String(meta.endDate), newStart);
     }
     return p;
-  }, [changedKeys, state, dateMoved, dDate, dTime, meta]);
+  }, [changedKeys, state, loaded, dateMoved, dDate, dTime, meta]);
+  // A discounted price must be above $0 and below the price; said beside the box, and Save waits for it.
+  const discountErr = state && DISCOUNTED_PRICE_KEY in state ? discountError(state.registrationPrice, state[DISCOUNTED_PRICE_KEY]) : null;
 
   // THE DRAWER BLOCKS week-nav and card-switching while edits pend, so dirtiness is reported up.
   useEffect(() => { onDirtyChange?.(changedKeys.length > 0); }, [changedKeys.length, onDirtyChange]);
@@ -821,9 +836,10 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
   const sumMoney = [
     // BLANK IS NOT FREE. A new match arrives with no price, and "free" there would read as a decision.
     blank(state.registrationPrice) ? "price not set" : nz(state.registrationPrice) ? money(state.registrationPrice) : "free",
+    blank(state[DISCOUNTED_PRICE_KEY]) ? null : `${money(state[DISCOUNTED_PRICE_KEY])} discounted`,
     nz(state.additionalSpotPrice) ? `${money(state.additionalSpotPrice)} spot` : "no spot price",
     `${Number(state.guestCount ?? 0)} guest${Number(state.guestCount ?? 0) === 1 ? "" : "s"}`,
-  ].join(" · ");
+  ].filter((x) => x !== null).join(" · ");
   const sumSpots = LADDER.map((k) => (blank(state[k]) ? "—" : String(state[k]))).join(" → ");
   const sumAuto = [
     state.autoCanceled
@@ -1053,6 +1069,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
   const save = async (confirmedMgr = false) => {
     if (mode === "create") return createMatch();
     if (!changedKeys.length) return;
+    if (discountErr) { setMsg({ kind: "err", text: `${DISCOUNTED_PRICE_LABEL}: ${discountErr} Nothing was sent.` }); return; }
     /* THE MANAGER GATE. Same rule and same wording as Match panel, because it is the same model —
      * a confirmation that says something different on two screens about one write is worse than
      * no confirmation, since whichever one you read feels authoritative. */
@@ -1238,7 +1255,8 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
             <span>{meta.startDate ? dayLabel(wallDate(String(meta.startDate))) : "—"}</span>
             <span>{meta.startDate ? hhmm12(wallTime(String(meta.startDate))) : "—"}{meta.endDate ? ` – ${hhmm12(wallTime(String(meta.endDate)))}` : ""}</span>
             <span>{occupancy}{cap != null ? ` of ${cap}` : " · no cap"}</span>
-            <span>{money(state.registrationPrice)}</span>
+            {/* What players pay: the discounted price while the box holds one, else the price. */}
+            <span>{money(blank(state[DISCOUNTED_PRICE_KEY]) ? state.registrationPrice : state[DISCOUNTED_PRICE_KEY])}</span>
           </div>
           <div className="mf3">
             <span className="chip id">{meta.id == null ? "Not created yet" : `ID ${String(meta.id)}`}</span>
@@ -1357,7 +1375,29 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
 
           <Section id="money" title="Money" open={!!openSec.money} onToggle={() => toggleSec("money")}
             dirty={groupCount("price") > 0} summary={sumMoney}>
-            <div className="grid">{["registrationPrice", "additionalSpotPrice"].map((k) => renderField(inGroup("price").find((f) => f.key === k)!))}</div>
+            {/* PRICE, then DISCOUNTED PRICE beside it with Clear (Ryan, 2026-12-31; Figma 23802:4052). The
+                discounted box is there only when editing a match on an API that has discounts; otherwise
+                the row is Price and Spot price, as before, and Spot price takes the next row when it is. */}
+            <div className="grid">
+              {renderField(inGroup("price").find((f) => f.key === "registrationPrice")!)}
+              {DISCOUNTED_PRICE_KEY in state && (() => {
+                const v = state[DISCOUNTED_PRICE_KEY];
+                const has = !blank(v);
+                const dirty = fieldChanged(DISCOUNTED_PRICE_KEY, loaded[DISCOUNTED_PRICE_KEY], v);
+                return (
+                  <div className={`f disc${dirty ? " dirty" : ""}${has ? " on" : ""}${discountErr ? " bad" : ""}`} data-f={DISCOUNTED_PRICE_KEY}>
+                    <label htmlFor="in-discountedPrice">{DISCOUNTED_PRICE_LABEL}</label>
+                    <div className="money"><span>$</span>
+                      <MoneyInput id="in-discountedPrice" data-testid={`in-${DISCOUNTED_PRICE_KEY}`} placeholder="None" cents={has ? (v as number) : ""}
+                        onCents={(c) => set(DISCOUNTED_PRICE_KEY, c === "" ? null : c)} />
+                      {has && <button type="button" className="disc-clear" data-testid="discount-clear" onClick={() => set(DISCOUNTED_PRICE_KEY, null)}>Clear</button>}
+                    </div>
+                    {discountErr && <div className="disc-err" data-testid="discount-err" role="alert">{discountErr}</div>}
+                  </div>
+                );
+              })()}
+              {renderField(inGroup("price").find((f) => f.key === "additionalSpotPrice")!)}
+            </div>
             {/* GUEST COUNT ON ITS OWN ROW. The three-across grid was repeat(3,1fr), and `1fr` is
                 minmax(AUTO,1fr) — a track cannot shrink below its own min-content, so the two money
                 inputs took what they needed and the third collapsed onto its longest word. Measured
@@ -1727,7 +1767,7 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
           <span className="sbact">
             <button className="btn" data-testid="revert" disabled={!changedKeys.length || saving} onClick={revert}>Revert</button>
             <button className="btn go" data-testid="save"
-              disabled={saving || !canEdit || !!shapeErr || !!dropErr || (mode === "edit" && !changedKeys.length)}
+              disabled={saving || !canEdit || !!shapeErr || !!dropErr || (mode === "edit" && (!changedKeys.length || !!discountErr))}
               onClick={() => { void save(); }} title={!canEdit ? "Read-only — you don't have EDIT MATCHES" : undefined}>
               {saving ? (mode === "create" ? "Creating…" : "Saving…") : (mode === "create" ? "Create match" : "Save")}
             </button>
@@ -1820,8 +1860,18 @@ const CSS = `
 /* [type=number] to out-specify ".me input[type=number]" — otherwise padding-left
    is 11px and the "$" overlay covers the leading digit ($12 -> $2). */
 .me .money input[type=number]{padding-left:24px}
+/* THE MONEY BOXES ARE MoneyInput, WHICH HAS NO type ATTRIBUTE, so the ".me input[type=text]" rule above never
+   reached them: Price and Spot price drew as bare text with the $ on top of the digits. Same box as every other. */
+.me .money input:not([type]){width:100%;font-family:inherit;font-size:13px;font-weight:750;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:9px;padding:9px 11px 9px 24px}
 .me .f.dirty input,.me .f.dirty select,.me .f.dirty textarea{border-color:var(--blueEdge);background:var(--blue)}
 .me .f.dirty label{color:var(--blueInk)}
+/* THE DISCOUNTED PRICE BOX (Figma 23802:4057): a green edge while it holds a price, Clear inside it on the right. */
+.me .f.disc.on .money input:not([type]){border-color:#1b7a4b;border-width:1.5px;padding-right:58px}
+.me .f.disc.bad .money input:not([type]){border-color:var(--coralInk)}
+.me .disc-clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;padding:4px 6px;font:inherit;font-size:12px;font-weight:600;color:#1b7a4b;cursor:pointer;border-radius:6px}
+.me .disc-clear:hover{background:#eaf6ef}
+.me .disc-clear:focus-visible{outline:2px solid #1b7a4b;outline-offset:1px}
+.me .disc-err{margin-top:4px;font-size:11.5px;color:var(--coralInk)}
 .me .tg{display:flex;align-items:center;gap:11px;padding:9px 0}
 .me .tg.tg-cell{padding:4px 0 0}
 .me .tg button{width:42px;height:24px;border-radius:99px;border:1px solid var(--line);background:var(--slot);position:relative;cursor:pointer;flex:none;padding:0}

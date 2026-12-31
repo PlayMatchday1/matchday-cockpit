@@ -11157,3 +11157,37 @@ staff-holds.service.ts` and `controllers/admin-matches.controller.ts`.
   only a late cancel's courtesy credit and a match marked cut short are automatic.
 - **The mirror on 2026-12-31:** `use_holds` false on every upcoming match, and `auto_canceled_minutes` 75 on every
   upcoming US match. The 1.93 "pay when the match makes" and "60 minute call" rules are on no upcoming match.
+
+## Discounted match price (Clubhouse built 2026-12-31, backend not live)
+
+**Everything about the backend here is the CONTRACT, not a probe: UNKNOWN until read on an API that has it.** The
+source is `discounted-price-contract.md` (backend branch `feature/discounted-price`, status 2026-12-31: "contract
+written before the code", its "Changes" section empty when re-read at the end of the build).
+
+- **Contract (UNKNOWN, not probed):** a match with a discount sends `registrationPrice` = the discounted price and
+  `normalPrice` = the normal price; with none, `normalPrice: null`; a backend without discounts sends no `normalPrice`
+  key. `PUT /admin/matches/:id` takes `discountedPrice` (cents sets, `null` clears, left out leaves it alone) and
+  `normalPrice`; a different `registrationPrice` sent alone for a discounted match is refused (`PRICE_HAS_DISCOUNT`).
+- **Staging has no `normalPrice` key yet (read 2026-12-31 through localhost:3015).** `GET /admin/matches/14236` as our
+  route passes it on carried no key, so the full editor drew Price and Spot price and no discount box.
+- **What the Clubhouse does** (`src/lib/matchDiscount.ts`, guard `scripts/discounted-price-test.ts`): the editors' Price
+  box is always the normal price (`priceView`), the body is built by `priceWire`, and a match with a discount is never
+  sent `registrationPrice`. A save that touches neither box names no price. The PUT route refuses the two keys on an
+  API without them (409, nothing sent) and repeats the above-$0 / below-normal check before the write.
+- **Every Clubhouse match PUT sends a diff, never the whole match** (code read 2026-12-31): Match panel, the full
+  editor, Gameday's minimum stepper and fakes ladder, convert-4, reduce-2, the roster's shape write, fixed-ladder,
+  Manager Pay's `{ managerId }`, the Free First Match field switch, the Veo name write, and the staff app's adjust,
+  roster, details and manager routes (all through the desktop PUT). None names a price unless a price box changed. The
+  contract's line "the Clubhouse as it is today sends `registrationPrice` with every save" is not what the code does.
+- **Copies are built by the Clubhouse, not by the backend's copy routes** (`copyMatch.ts buildCopyBody`, the full
+  editor's Copy match): each is a `POST /admin/matches` carrying the source's price. On a discounted source that price
+  is now `normalPrice`, and no discount key is in `COPY_FIELDS` or `EDITABLE_KEYS`.
+- **change_log:** the PUT's body is recorded as sent (`discountedPrice`, `normalPrice`), with "before" from the two
+  boxes (`discountBefore`) and LANDED judged on `registrationPrice` and `normalPrice` reading back differently, since
+  neither body key is a key on the match.
+- **`mdapi_matches.registration_price` will hold the DISCOUNTED price** while a discount is on (the sync copies
+  `registrationPrice`); there is no `normal_price` column and none was added. `raw` keeps whatever the list sends.
+- **Guest price (Ryan, 2026-12-31):** when a match's guest price equals its normal price, guests get the discounted
+  price too. The contract's "Not part of this" still says `additionalSpotPrice` is not changed by a discount. The
+  Clubhouse follows Ryan's rule in the one place it prices a guest spot (`gamedaySpots.ts priceOf`, `guestSpotPrice`).
+  What the backend charges a guest on a discounted match is UNKNOWN.

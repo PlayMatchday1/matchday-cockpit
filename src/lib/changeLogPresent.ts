@@ -150,7 +150,7 @@ const dollars = (c: number) => `$${(Math.abs(c) / 100).toFixed(2)}`;
 const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : null);
 const str = (v: unknown) => (v == null || v === "" ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const LABELS: Record<string, string> = {
-  name: "name", fieldId: "field", managerId: "manager", secondManagerId: "second manager", registrationPrice: "price",
+  name: "name", fieldId: "field", managerId: "manager", secondManagerId: "second manager", registrationPrice: "price", discountedPrice: "discounted price", normalPrice: "normal price",
   additionalSpotPrice: "spot price", guestCount: "guest count", category: "category", type: "type",
   minPlayerCount: "minimum players", maxPlayerCount: "capacity", maxTeamSize2Team: "total as 2 teams",
   maxTeamSize4Team: "total as 4 teams", isAutoBump: "auto-bump", autoCanceled: "auto-cancel",
@@ -158,7 +158,7 @@ const LABELS: Record<string, string> = {
   startDate: "start", endDate: "end", locked: "lock", fakeSpotLeft3h: "3h fake spots", fakeSpotLeft6h: "6h fake spots",
   fakeSpotLeft12h: "12h fake spots", fakeSpotLeft24h: "24h fake spots", fakeSpotLeft36h: "36h fake spots",
 };
-const MONEY_KEYS = new Set(["registrationPrice", "additionalSpotPrice"]);
+const MONEY_KEYS = new Set(["registrationPrice", "additionalSpotPrice", "discountedPrice", "normalPrice"]);
 const val = (k: string, v: unknown) => {
   // startDate / endDate are WALL CLOCK: read off the string, never shifted.
   if ((k === "startDate" || k === "endDate") && typeof v === "string" && wallClock(v)) return wallClock(v);

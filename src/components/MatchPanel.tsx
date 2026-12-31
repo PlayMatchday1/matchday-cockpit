@@ -38,6 +38,7 @@ import MatchCoverField from "@/components/covers/MatchCoverField";
 import { DRAWER_ENV, LOCAL_PAGES } from "@/lib/matchEnv";
 import type { DrawerEnv } from "@/lib/matchEnvBadge";
 import { diffKeys, pick, MONEY_KEYS, TOGGLE_KEYS, NULLABLE_NUM, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
+import { DISCOUNTED_PRICE_KEY, DISCOUNTED_PRICE_LABEL, NORMAL_PRICE_KEY, discountError, discountNotLanded, discountOn, hasDiscountSupport, priceView, priceWire } from "@/lib/matchDiscount";
 import { FIELD_NUMBER_HINT, FIELD_NUMBER_KEY, FIELD_NUMBER_LABEL, FIELD_NUMBER_MAX, NOT_TOURNAMENT_HINT, NOT_TOURNAMENT_KEY,
   NOT_TOURNAMENT_LABEL, hasFieldNumber, hasNotTournament, notTournamentShown, FEATURED_KEY, FEATURED_LABEL, hasFeatured, NEW_MATCH_KEY, NEW_MATCH_LABEL, hasNewMatch,
   MIN_PLAYERS_4_KEY, MIN_PLAYERS_4_LABEL, MIN_PLAYERS_4_MAX, hasMinPlayers4, minPlayers4Help, sameFieldNumber, AUTO_BUMP_HINT_193, AUTO_BUMP_HINT_TODAY,
@@ -96,6 +97,10 @@ const SIZES = TEAM_SIZES;
 const STAGED_KEYS = [
   "name", "type", "category", "managerId", "secondManagerId", "fieldId",
   "registrationPrice", "additionalSpotPrice", "guestCount", "isFreeMember",
+  /* THE DISCOUNTED PRICE BOX (matchDiscount.ts). Not a key on the match: registrationPrice here is the PRICE
+   * box (the normal price) and this is what players pay, both from priceView. Null on an API without
+   * discounts and its box is not rendered, so it can never enter the diff. priceWire turns the two into the body. */
+  "discountedPrice",
   /* ABSENT ON PRODUCTION UNTIL BACKEND 1.89. The route omits it (never null) when the API has no
    * such field; the seed then holds null against an undefined original, normValue makes those the
    * same absence, and the control is not rendered — so it can never enter the diff or the body. */
@@ -114,7 +119,7 @@ const STAGED_KEYS = [
 
 const LABELS: Record<string, string> = {
   name: "Match name", type: "Type", category: "Category", managerId: "Manager", secondManagerId: "Second manager", fieldId: "Field",
-  registrationPrice: "Price", additionalSpotPrice: "Spot price", guestCount: "Guest count", isFreeMember: "Free to member", firstMatchFreeEnabled: "Free first match",
+  registrationPrice: "Price", discountedPrice: DISCOUNTED_PRICE_LABEL, normalPrice: "Price", additionalSpotPrice: "Spot price", guestCount: "Guest count", isFreeMember: "Free to member", firstMatchFreeEnabled: "Free first match",
   notTournament: NOT_TOURNAMENT_LABEL, fieldNumber: FIELD_NUMBER_LABEL, featured: FEATURED_LABEL, isNewMatch: NEW_MATCH_LABEL, minPlayers4Team: MIN_PLAYERS_4_LABEL,
   maxPlayerCount: "Max players", fakeSpotLeft36h: "Shown-left 36 H", fakeSpotLeft24h: "Shown-left 24 H",
   fakeSpotLeft12h: "Shown-left 12 H", fakeSpotLeft6h: "Shown-left 6 H", fakeSpotLeft3h: "Shown-left 3 H",
@@ -345,7 +350,8 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
       setWhen({ date: w.date, time: w.time, endDate: we.date, endTime: we.time });
       // seed the editable copy with the staged keys (+ startDate/endDate verbatim)
       const next: Record<string, unknown> = {};
-      for (const k of STAGED_KEYS) next[k] = m[k] ?? null;
+      const mv: MatchData = { ...m, ...priceView(m) };   // the two price boxes, not the wire (matchDiscount.ts)
+      for (const k of STAGED_KEYS) next[k] = mv[k] ?? null;
       setCur(next);
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
@@ -976,11 +982,17 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
 
   /* Not a tournament counts only while it is shown (4 teams staged or stored, or auto bump on), so a
    * switch the operator can no longer see is never sent. */
+  /* The loaded match with its two price boxes as the editor shows them (priceView): Price is the normal
+   * price and Discounted price is what players pay. The diff and Discard compare against THIS, so a match
+   * with a discount opens with nothing staged. `orig` itself stays as the API sent it. */
+  const origView = useMemo<MatchData | null>(() => (orig ? { ...orig, ...priceView(orig) } : null), [orig]);
+  const hasDiscount = hasDiscountSupport(orig);
+  const discountErr = hasDiscount ? discountError(cur.registrationPrice, cur[DISCOUNTED_PRICE_KEY]) : null;
   const changed = useMemo(() => {
-    if (!orig) return [];
+    if (!orig || !origView) return [];
     const teams = norm.teamCount ?? (Array.isArray(orig.teams) ? orig.teams.length : 0);
-    return diffKeys(STAGED_KEYS, orig, cur).filter((k) => k !== NOT_TOURNAMENT_KEY || notTournamentShown(teams, cur.isAutoBump));
-  }, [orig, cur, norm.teamCount]);
+    return diffKeys(STAGED_KEYS, origView, cur).filter((k) => k !== NOT_TOURNAMENT_KEY || notTournamentShown(teams, cur.isAutoBump));
+  }, [orig, origView, cur, norm.teamCount]);
   // EVERYTHING UNSAVED, in one number: staged match fields AND pending roster edits. Batching is
   // what created the risk — while roster actions fired on click there was nothing to lose, so the
   // host's close/step guard only had to know about match fields. Now a close or a ‹ / › with a
@@ -1166,6 +1178,8 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
       return;
     }
     setMgrConfirm(null);
+    /* A DISCOUNTED PRICE THAT IS NOT ABOVE $0 AND BELOW THE PRICE STOPS THE SAVE, before any write. */
+    if (discountErr) { setToast(`Not saved: ${DISCOUNTED_PRICE_LABEL}: ${discountErr} Nothing was sent.`); return; }
     /* A 0 IN A SPOTS TO MAKE BOX STOPS THE SAVE, before any write, roster ones included. */
     if (hasMake && FAKE_NEEDED_KEYS.some((k) => fakeNeededZero(cur[k]))) {
       setMakeErr(FAKE_NEEDED_ZERO); setToast(`Not saved: ${FAKE_NEEDED_ZERO} Nothing was sent.`);
@@ -1177,7 +1191,9 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
     // reseeds `cur` from the server — which would silently discard the staged field edits before
     // they were ever sent. Taking the diff up front means what Save promised is what Save sends.
     setMin4Err(null); setMakeErr(null);
-    const allChanges = pick(cur, changed);
+    /* The two price boxes become the body's price keys here (matchDiscount.ts priceWire). A save that
+     * touched neither box names no price at all, so it cannot change the price or the discount. */
+    const allChanges = priceWire(pick(cur, changed), discountOn(orig));
     /* A SMALLER TEAM SIZE REORDERS THE SAVE (lib/sizeShrinkSave.ts says why and how): removals,
      * then real players off bibs above the new size, then the shape carrying the size, then the
      * staged moves. Otherwise the order below is savePlan's, unchanged. */
@@ -1313,14 +1329,17 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
           endDate: after.endDate == null ? null : String(after.endDate),
           venue: after.fieldTitle == null ? null : String(after.fieldTitle),
           city: after.cityName == null ? null : String(after.cityName),
-          price: num(after.registrationPrice),
+          price: num(after.registrationPrice),   // what players pay now: the discounted price when one is on
           capacity: num(after.maxPlayerCount),
           minPlayers: num(after.minPlayerCount),
           cancelled: after.isCancelled === true,
         });
       }
       let landed = 0, notApplied: string[] = [];
+      /* The discount's two keys are not keys on the match: they read back as registrationPrice and normalPrice. */
+      const discountMissed = after ? discountNotLanded(changes as Record<string, unknown>, after) : [];
       if (after) for (const k of sentKeys) {
+        if (k === DISCOUNTED_PRICE_KEY || k === NORMAL_PRICE_KEY) { if (discountMissed.includes(k)) notApplied.push(k); else landed++; continue; }
         /* THE FIELD NUMBER IS STORED TRIMMED, AND EMPTY IS STORED AS NOTHING (the route sends null for a cleared
          * box): "" against null, or "11 " against "11", is the write landing, not NOT APPLIED. */
         const sent = (changes as Record<string, unknown>)[k];
@@ -1385,7 +1404,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
       if (!okd) return;
     }
     const next: Record<string, unknown> = {};
-    for (const k of STAGED_KEYS) next[k] = orig[k] ?? null;
+    for (const k of STAGED_KEYS) next[k] = (origView ?? orig)[k] ?? null;
     setCur(next);
     { const w = orig.startDate ? parseWall(orig.startDate) : { date: "", time: "" };
       const we = orig.endDate ? parseWall(orig.endDate) : { date: "", time: "" };
@@ -1711,7 +1730,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
           </Section>
 
           {/* MONEY */}
-          <Section title="MONEY" dirty={secDirty(["registrationPrice", "additionalSpotPrice", "guestCount", "isFreeMember", FIRST_MATCH_FREE_KEY])}>
+          <Section title="MONEY" dirty={secDirty(["registrationPrice", DISCOUNTED_PRICE_KEY, "additionalSpotPrice", "guestCount", "isFreeMember", FIRST_MATCH_FREE_KEY])}>
             <div className="mp-grid3">
               {/* MoneyInput, shared with the Master Schedule editor: select-all on focus, verbatim
                   while typing, two decimals on blur. The cents conversion is unchanged — onCents
@@ -1730,6 +1749,21 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                   <MoneyInput data-testid="mp-price" cents={cur.registrationPrice as number | string | null}
                     className={isDirty("registrationPrice") ? "mp-chg" : ""}
                     onCents={(v) => setField("registrationPrice", v)} /></span></label>
+              {/* DISCOUNTED PRICE (Ryan, 2026-12-31; Figma 23802:4052), only on an API that has discounts. PRICE
+                  above is always the normal price; this is what players pay while it holds a value. Empty is
+                  no discount, and Clear empties it: the normal price is back on the next save. */}
+              {hasDiscount && (
+                <div className="mp-f"><label className="mp-lb" htmlFor="mp-discount">DISCOUNTED PRICE</label>
+                  <span className={"mp-cur mp-disc" + (cur[DISCOUNTED_PRICE_KEY] == null || cur[DISCOUNTED_PRICE_KEY] === "" ? "" : " on")}><i aria-hidden="true">$</i>
+                    <MoneyInput id="mp-discount" data-testid="mp-discount" placeholder="None" cents={cur[DISCOUNTED_PRICE_KEY] as number | string | null}
+                      className={(isDirty(DISCOUNTED_PRICE_KEY) ? "mp-chg" : "") + (discountErr ? " mp-bad" : "")}
+                      onCents={(v) => setField(DISCOUNTED_PRICE_KEY, v === "" ? null : v)} />
+                    {cur[DISCOUNTED_PRICE_KEY] != null && cur[DISCOUNTED_PRICE_KEY] !== "" && (
+                      <button type="button" className="mp-disc-clear" data-testid="mp-discount-clear" onClick={() => setField(DISCOUNTED_PRICE_KEY, null)}>Clear</button>
+                    )}</span>
+                  {discountErr && <div className="mp-disc-err" data-testid="mp-discount-err" role="alert">{discountErr}</div>}
+                </div>
+              )}
               {/* SPOT PRICE is the price of adding a guest spot after purchase, when that is
                   discounted or different from the first registration price. The placeholder was an
                   em-dash, which reads like a VALUE rather than an absence. */}
@@ -3037,7 +3071,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                 taking one back would BE another write. The label says so. */}
             <button type="button" className="mp-btn" data-testid="mp-revert" disabled={unsaved === 0} onClick={doRevert}
               title="Discards every unsaved change on this panel. Sends no request: it cannot undo anything already saved.">Revert</button>
-            <button type="button" className="mp-btn mp-pri" data-testid="mp-save" disabled={!mayWrite || unsaved === 0 || saving || !!whenErr || !!shapeErr} title={whenErr ?? shapeErr ?? (mayWrite ? undefined : (access.ok ? undefined : access.reason))} onClick={() => { if (mayWrite && !whenErr && !shapeErr) void doSave(); }}>
+            <button type="button" className="mp-btn mp-pri" data-testid="mp-save" disabled={!mayWrite || unsaved === 0 || saving || !!whenErr || !!discountErr || !!shapeErr} title={whenErr ?? shapeErr ?? (discountErr ? `${DISCOUNTED_PRICE_LABEL}: ${discountErr}` : null) ?? (mayWrite ? undefined : (access.ok ? undefined : access.reason))} onClick={() => { if (mayWrite && !whenErr && !shapeErr) void doSave(); }}>
               {saving ? "Saving…" : unsaved ? `Save · ${unsaved} change${unsaved === 1 ? "" : "s"}` : "Save"}</button>
           </div>
         </div>
@@ -3293,6 +3327,14 @@ const CSS = `
 .mp input:focus,.mp select:focus,.mp textarea:focus{outline:2px solid var(--focus);outline-offset:-1px;background:#fff}
 .mp input:disabled,.mp select:disabled{background:#f1f5f3;color:var(--ink3);cursor:not-allowed}
 .mp .mp-chg{border-color:#c98a00;background:#fffdf7}
+/* THE DISCOUNTED PRICE BOX (Figma 23802:4057): a green edge while it holds a price, Clear inside it on the right. */
+.mp .mp-disc.on input{border-color:#1b7a4b;border-width:1.5px;padding-right:54px}
+.mp .mp-disc.on input.mp-chg{border-color:#1b7a4b}
+.mp .mp-disc input.mp-bad,.mp .mp-disc.on input.mp-bad{border-color:var(--red)}
+.mp-disc-clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;padding:4px 6px;font:inherit;font-size:12px;font-weight:600;color:#1b7a4b;cursor:pointer;border-radius:6px}
+.mp-disc-clear:hover{background:#eaf6ef}
+.mp-disc-clear:focus-visible{outline:2px solid #1b7a4b;outline-offset:1px}
+.mp-disc-err{margin-top:4px;font-size:11.5px;color:var(--red)}
 .mp .mp-bad{border-color:#f0a9a4;background:#fff7f6;color:var(--red)}
 .mp-ro{display:block;padding:9px 11px;border:1px dashed var(--line2);border-radius:9px;background:#f4f9f6;color:var(--ink2);font-size:12.5px}
 .mp-help{display:block;margin-top:3px;font-size:11.5px;color:var(--ink3)}

@@ -342,6 +342,10 @@ const NODE_SUITES = [
   // tournament list kept apart, join times on the match's clock, the phone number that is copied, and that only the
   // panel asks for the names, behind the roster's own guard.
   "scripts/waitlist-card-test.ts",
+  // The discounted match price: the two editor boxes against the wire, that a save of something else names no price,
+  // that a discounted match is never sent registrationPrice, the checks before a write, copies at the normal price,
+  // the Gameday row's two prices, and what a guest spot costs. An API without discounts gets today's bodies.
+  "scripts/discounted-price-test.ts",
   // THE PLAYER CHATS CONTEXT PANE. Every section header states its section's answer while shut, so
   // the summaries must be DERIVED from the rows under them — a header written separately goes stale
   // silently on a pane whose job is answering a billing question. Also rations the colour (a clean

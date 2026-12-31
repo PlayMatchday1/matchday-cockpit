@@ -23,6 +23,7 @@
  * Every spot lands in exactly one of the three; a row in any other paid status is counted in
  * `unclassified` so the board can say so rather than hide it. Measured 2026-10-09: none. */
 import { rosterRowCounts } from "./gamedayModel";
+import { guestSpotPrice } from "./matchDiscount";
 import { isFakePlayerEmail } from "./mdapiFakePlayer";
 import { isPaidMemberSubscription } from "./membershipStats";
 import { membershipEndIso, STRIPE_END_COLUMNS, type StripeEndForEnd } from "./membershipEnd";
@@ -61,7 +62,7 @@ export type MatchSpots = {
 };
 
 export function classifyMatchSpots(
-  m: { id: number; registrationPrice?: number | null; additionalSpotPrice?: number | null; startDateUtc: string; players?: RosterApiRow[] | null;
+  m: { id: number; registrationPrice?: number | null; additionalSpotPrice?: number | null; normalPrice?: number | null; startDateUtc: string; players?: RosterApiRow[] | null;
     teams?: { teamNumber: number | null }[] | null },
   L: SpotLookups,
 ): MatchSpots {
@@ -80,9 +81,10 @@ export function classifyMatchSpots(
     if (isFake(p)) out.stranded.fakes.push({ umId: p.id, team: p.team, playerNumber: p.playerNumber ?? null });
     else out.stranded.reals.push({ team: p.team, playerNumber: p.playerNumber ?? null });
   }
-  // An additional spot is charged at the match's additional-spot price when it has one.
+  // An additional spot is charged at the match's additional-spot price when it has one. With a discount on, a
+  // guest price equal to the normal price is not its own price: guests get the discounted price too (guestSpotPrice).
   const priceOf = (h: RosterApiRow) =>
-    h.userType === "ADDITIONAL_SPOT" && m.additionalSpotPrice != null ? Number(m.additionalSpotPrice) : Number(m.registrationPrice ?? 0);
+    h.userType === "ADDITIONAL_SPOT" ? guestSpotPrice(m) : Number(m.registrationPrice ?? 0);
 
   const hostOf = new Map<number, RosterApiRow>();
   for (const p of rows) if (p.userType === "PLAYER") hostOf.set(Number(p.userId), p);
@@ -190,7 +192,7 @@ export async function spotLookups(
  *  (which carry `players`). Call AFTER the city scope: it reads lookups only for the rosters that
  *  survived it. The roster itself never reaches the client — only the counts and code names.
  *  A failed lookup leaves `spots` null and says why in `spotsError`; the board then shows "—". */
-export async function withSpots<T extends { id: number; startDateUtc: string; registrationPrice?: number | null; additionalSpotPrice?: number | null }>(
+export async function withSpots<T extends { id: number; startDateUtc: string; registrationPrice?: number | null; additionalSpotPrice?: number | null; normalPrice?: number | null }>(
   sb: Parameters<typeof spotLookups>[0],
   trimmed: T[],
   raw: readonly object[],

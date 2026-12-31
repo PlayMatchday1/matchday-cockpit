@@ -62,7 +62,9 @@ export function firstMatchFreeOnCreate(
   };
 }
 
-export const MONEY_KEYS = new Set<string>(["registrationPrice", "additionalSpotPrice"]);
+// discountedPrice and normalPrice are here for DISPLAY only (a staged change reads "$8.00"): neither is in
+// EDITABLE_KEYS, so no create, copy or seed ever carries one (src/lib/matchDiscount.ts).
+export const MONEY_KEYS = new Set<string>(["registrationPrice", "additionalSpotPrice", "discountedPrice", "normalPrice"]);
 export const TOGGLE_KEYS = new Set<string>(["autoCanceled", "isFreeMember", "isAutoBump"]);
 export const NULLABLE_NUM = new Set<string>(["managerId", "secondManagerId", "maxPlayerCount"]);
 // Non-nullable numeric fields. Empty ("") or non-numeric input for one of these is

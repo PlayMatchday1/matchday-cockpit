@@ -20,6 +20,7 @@ import { envBadge } from "@/lib/matchEnvBadge";
 import { DRAWER_ENV } from "@/lib/matchEnv";
 import { NEEDED_NOW_MIN, neededNowMax, adjustNumber, gameOnLine, makesMatchNow, playersSee, showNowVerdict, type PlayersNeeded } from "@/lib/playersNeeded";
 import { fakesToMake } from "@/lib/match193Fields";
+import { discountOn } from "@/lib/matchDiscount";
 import { appPill, appRowAfterReading, waitlistCountMissing, waitlistTag, type AppRow } from "@/lib/appPill";
 import { appPillFont } from "@/fonts/gameday";
 import { centsToDollars } from "@/lib/matchMoney";
@@ -1814,6 +1815,9 @@ const CSS = `
 .gdo .gtag.hot{background:#FBD9D6;color:#A83120}
 .gdo .gtag.made{background:#D4F0DE;color:#1B6B42}
 .gdo .gpz{flex:0 0 auto;font-size:11px;color:#66786E;font-variant-numeric:tabular-nums}
+/* A discounted row: the normal price struck through, the price players pay in green (Figma 23802:4025). */
+.gdo .gpz .gpz-was{text-decoration:line-through;color:rgba(107,119,114,.7);font-weight:400}
+.gdo .gpz .gpz-now{color:#1B7A4B;font-weight:inherit}
 .gdo .gs{display:flex;align-items:center;gap:9px;min-width:0;overflow:hidden}
 /* THE METER. 104px track, 8px bar, and a 13px gutter beneath it for the min label. */
 /* THE SPACE BELOW THE BAR MUST FIT THE LABEL'S OWN BOX, not just its baseline.
@@ -2450,7 +2454,12 @@ function GRow({ m, now, selected, onOpen, onWaitlist, money, atRiskRow, expanded
               cell two columns over says the same thing with the actual numbers
               ("3 real · 9 fake · 12/18"). A chip restating a fact stated better beside it, at the
               cost of width the field name needs. The counts themselves are untouched. */}
-          <span className="gpz" data-testid="gday-price">{money(m.registrationPrice)}</span>
+          {/* A DISCOUNTED PRICE (Ryan, 2026-12-31; Figma 23802:4025): the normal price crossed out, then what
+              players pay. Only when the API sent a normal price for the row (matchDiscount.ts discountOn);
+              every other row is the one price it has always been. */}
+          {discountOn(m)
+            ? <span className="gpz" data-testid="gday-price"><span className="gpz-was" data-testid="gday-price-normal">{money(m.normalPrice)}</span> <b className="gpz-now" data-testid="gday-price-discounted">{money(m.registrationPrice)}</b></span>
+            : <span className="gpz" data-testid="gday-price">{money(m.registrationPrice)}</span>}
           {/* FREE FIRST MATCH SWITCHED OFF. Only an explicit false — the field is absent on a
               backend without it, and absent is not "off". Inside .n, beside the price it qualifies,
               so it never competes with the cancels chip for the grid's one chip area. */}

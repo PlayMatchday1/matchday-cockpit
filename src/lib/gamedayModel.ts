@@ -37,6 +37,9 @@ export type ApiMatch = {
   fieldId?: number | null;
   venueMaxPlayers?: number | null;
   registrationPrice?: number; // cents
+  /** The normal price while a discount is on, then registrationPrice is the discounted price; null with no
+   *  discount. ABSENT on an API without discounts (src/lib/matchDiscount.ts). */
+  normalPrice?: number | null;
   fakeSpotLeft36h?: number; fakeSpotLeft24h?: number; fakeSpotLeft12h?: number;
   fakeSpotLeft6h?: number; fakeSpotLeft3h?: number;
   isAutoBump?: boolean;
