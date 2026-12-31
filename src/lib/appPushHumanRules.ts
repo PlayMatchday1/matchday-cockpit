@@ -57,7 +57,8 @@ export function humanPushText(player: { first_name: string | null; last_name: st
 // The day an open bot question stopped hiding chats, nine chats came back into Needs a person at once, some
 // two weeks old. They, and any other backlog, come back silently: a chat pushes only when its latest player
 // message arrived after launch. A player on an old chat who writes again is a new message, and does push.
-export const PUSH_LAUNCH_ISO = "2026-12-31T15:45:00.000Z"; // 9:45 AM Central, just before this was pushed
+// Moved forward with the routing rules of 2026-12-31 (who gets which push): nothing from before THEM pushes either.
+export const PUSH_LAUNCH_ISO = "2026-12-31T20:20:00.000Z";
 export function arrivedAfterLaunch(latestPlayerMessageIso: string | null | undefined, launchMs: number = Date.parse(PUSH_LAUNCH_ISO)): boolean {
   const t = Date.parse(latestPlayerMessageIso ?? "");
   return Number.isFinite(t) && t >= launchMs;

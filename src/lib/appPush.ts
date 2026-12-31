@@ -19,7 +19,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { confinedCity } from "./cityConfinement";
 import { cityNameFor } from "./cityScope";
 import { appAccess, cityAllowed } from "./appModel";
-import { loadNeedsHuman, badgeCounts, type BadgeStaff } from "./crmNeedsHuman";
+import { loadNeedsHuman, badgeCounts, openedSince, type BadgeStaff } from "./crmNeedsHuman";
 import { withOpsLead } from "./opsLead";
 
 export type PushEvent = "player_chat" | "match_at_risk" | "sync_stale";
@@ -106,7 +106,9 @@ export async function badgesFor(sb: SupabaseClient, ids: string[]): Promise<Map<
     if (staff.error) return null;
     const human = await loadNeedsHuman(sb);
     if (!human.exact) return null;
-    return badgeCounts((staff.data ?? []).map((r) => withOpsLead(r as Record<string, unknown>)) as unknown as BadgeStaff[], human.threads, ids);
+    // A chat a person has opened since the player last wrote is off their own badge (crmNeedsHuman).
+    const opened = await openedSince(sb, human.threads, ids);
+    return badgeCounts((staff.data ?? []).map((r) => withOpsLead(r as Record<string, unknown>)) as unknown as BadgeStaff[], human.threads, ids, opened);
   } catch { return null; }
 }
 

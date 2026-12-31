@@ -11188,3 +11188,25 @@ Read only. Backend at `ba1a8179` (Heroku `playmatchday` v460, read with `git sho
 - **The bot's context** now carries `payment_rule` (`paymentRuleOf` over the city's upcoming `raw.holdRules` /
   `raw.useHolds` in `mdapi_matches`) and `cancel_reason` (a row in `match_cancel_reasons` only; MatchDay's own
   auto-cancel stores no reason, so the bot gives none for it).
+
+## Who gets which staff push, and how a push clears (2026-12-31, replaces the 10 minute steps above)
+
+- **What limited Miguel**: nothing set against him. Read 2026-12-31: admin, unconfined, Player Chats on, one App Store
+  device registered 2026-12-22 (none before), his player chat switch on, no exclusion in code. The old rule sent an
+  unassigned chat to the city's own chat staff plus Ryan, so an unconfined admin only got a first push for a city with
+  no chat staff and the overdue step: 5 pushes since Dec 22. The routing was the limit.
+- **Why Ben got no chat push in 30 days**: his only device registered 2026-12-29 13:08 UTC (his first login). Not a
+  setting. No Atlanta chat needed a person after that.
+- **Nick**: admin, device last seen 2026-11-14, was on every unassigned push. He is on no route now; his switches are
+  his own rows in `app_push_prefs` (SQL shown to Ryan), which also covers match at risk.
+- **The staff app cannot clear a notification that is already showing.** It has no code that dismisses a delivered
+  notification, sets its own badge or handles a silent push (searched `~/Code/matchday-clubhouse-app` main for
+  dismissNotificationAsync, setBadgeCountAsync, a background task, remote-notification: none). The server can change
+  the number on the icon (a badge-only push, `syncAppBadges`) and stop future pushes. Nothing fakes a clear.
+- **Steps are claimed in `app_push_log` by subject** (`{thread}:second:{inbound}`, `{thread}:unanswered:{inbound}`,
+  `hosting:{matchId}`, `{questionId}:bot-question:again`): sent or skipped, a subject with a row is done.
+- **Ryan's copies** are `crm_auto_send_config.copy_ryan_live / _hosting / _chat / _unanswered` (0297); a missing column
+  reads as on.
+- **The icon badge is per person** since this change: a Needs a human chat a person has opened since the player last
+  wrote is off their badge only (`crmNeedsHuman.openedSince`). The Chats screen's own count is unchanged, so the two
+  numbers can differ by design.
