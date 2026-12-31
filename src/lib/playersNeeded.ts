@@ -203,3 +203,19 @@ export function appNeeded(n: NeededRead) {
     markInForce: r.markInForce, neededNow: r.neededNow,
   };
 }
+
+/* THE MATCH SHEET'S "PLAYERS SEE" SWITCH (Ryan, 2026-12-31; Figma 23793:62), decided here by the board's own
+ * functions so the phone holds no copy of the rule: each segment's state with why one is locked, which number the
+ * one stepper holds, and the "Cancels below" at or under which the match is made at once, with the question to
+ * ask first. Sent beside the reading above, under its own key, so that reading stays exactly what the live app
+ * was built on. Null: no reading, so no switch (a match on today's rules, or one that could not be read). */
+export function appSee(n: NeededRead) {
+  if (n.state !== "reading") return null;
+  const r = n.reading;
+  return { see: playersSee(r), number: adjustNumber(r), showNowInForce: r.showNowInForce, makes: appMakes(r) };
+}
+/** A "Cancels below" of `atOrBelow` or less makes this waiting match now. Null: nothing would (not waiting). */
+export function appMakes(r: PlayersNeeded): { atOrBelow: number; question: string } | null {
+  const ask = r.realPlayers == null ? null : makesMatchNow(r, r.realPlayers);
+  return ask ? { atOrBelow: ask.players, question: ask.question } : null;
+}

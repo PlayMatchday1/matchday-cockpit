@@ -20,6 +20,14 @@
 // and once more by the players-needed handler right before it writes. GET answers the same reading for the sheet.
 // On an API without 1.93, or a match not on its rules, none of this runs and the answer is what it always was.
 //
+// WHAT PLAYERS SEE (the match sheet's To play / Spots left switch; Ryan, 2026-12-31). { showNow: true | false }, sent
+// by itself, is the board's own switch: one PUT through the desktop's show-now handler (EDIT MATCHES, the city
+// boundary, change_log), then the board's own verdict on the match read back (showNowVerdict).
+//   players see  PUT /api/matchday/{env}/matches/{id}/show-now { on }
+// A LOWER "CANCELS BELOW" THE REAL PLAYERS ALREADY MEET makes a waiting match at once and sends "Game on". An app that
+// sends confirmMakesMatch (true or false) is answered 409 with the board's own question until it sends true, and
+// nothing is written. An app that does not send it is the live one, and is answered as it always was.
+//
 // STOP ON THE FIRST WRITE THAT DID NOT LAND. Writes never retry and are never sent past a failure.
 // The response reports every step's own outcome, then a LIVE read-back of the match and roster, and
 // says plainly where the read-back disagrees with what was asked for.
@@ -36,8 +44,10 @@ import { RUNG_KEYS, fakesFor, spotsLeftNow, spotsLeftWriteDiff, type Ladder } fr
 import { PUT as desktopMatchPut } from "@/app/api/matchday/[env]/matches/[id]/route";
 import { POST as desktopFakesPost } from "@/app/api/matchday/[env]/matches/[id]/fakes/route";
 import { PUT as desktopNeededPut } from "@/app/api/matchday/[env]/matches/[id]/players-needed/route";
+import { PUT as desktopShowNowPut } from "@/app/api/matchday/[env]/matches/[id]/show-now/route";
+import { sheetManagers } from "@/lib/appSheet";
 import { readPlayersNeeded } from "@/lib/playersNeededLive";
-import { appNeeded, moreToPlayRefusal, spotsLeftRefusal } from "@/lib/playersNeeded";
+import { appNeeded, appSee, makesMatchNow, moreToPlayRefusal, showNowVerdict, spotsLeftRefusal } from "@/lib/playersNeeded";
 import { reviewMasked } from "@/lib/reviewAccount";
 import { forwardedAuth } from "@/lib/staffAppForward";
 
@@ -46,7 +56,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 type Row = Record<string, unknown>;
-type Step = { what: "minimum" | "spots-ladder" | "spots-roster" | "more-to-play"; status: number; outcome: string; error: string | null; sent: unknown };
+type Step = { what: "minimum" | "spots-ladder" | "spots-roster" | "more-to-play" | "players-see"; status: number; outcome: string; error: string | null; sent: unknown };
 
 const SOURCE = "Staff app · Adjust";
 const ladderOf = (m: Row): Ladder => Object.fromEntries(RUNG_KEYS.map((k) => [k, Number(m[k] ?? 0)]));
@@ -82,11 +92,15 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
     if (!cityAllowed(auth, auth.scopeCityName, typeof city === "string" ? city : null)) {
       return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
     }
-    const needed = appNeeded(await readPlayersNeeded(env, id, m.match));
+    const reading = await readPlayersNeeded(env, id, m.match);
+    const needed = appNeeded(reading), see = appSee(reading);
     return Response.json({
       minPlayerCount: m.minPlayerCount, spotsLeft: m.spotsLeft, spotsLeftHighest: Math.max(0, m.capacity - m.real),
       real: m.real, fakes: m.fakes, capacity: m.capacity, readAt: new Date().toISOString(),
       ...(needed ? { playersNeeded: needed } : {}),
+      ...(see ? { playersSee: see } : {}),
+      // The sheet's manager rows, from the match already read: no further request.
+      managers: sheetManagers(m.match),
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) { return fail(e); }
 }
@@ -101,7 +115,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
   if (!/^\d+$/.test(id)) return Response.json({ error: "match id must be numeric" }, { status: 400 });
 
-  const body = (await req.json().catch(() => null)) as { minPlayerCount?: unknown; spotsLeft?: unknown; moreToPlay?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { minPlayerCount?: unknown; spotsLeft?: unknown; moreToPlay?: unknown; showNow?: unknown; confirmMakesMatch?: unknown } | null;
+  const wantSee = typeof body?.showNow === "boolean" ? body.showNow : null;
+  if (body?.showNow != null && wantSee == null) return Response.json({ error: "showNow must be true or false. Nothing was changed." }, { status: 400 });
+  if (wantSee != null && (body?.minPlayerCount != null || body?.spotsLeft != null || body?.moreToPlay != null)) {
+    return Response.json({ error: "Send showNow by itself. Nothing was changed." }, { status: 400 });
+  }
   const wantMin = body?.minPlayerCount == null ? null : Number(body.minPlayerCount);
   const wantSpots = body?.spotsLeft == null ? null : Number(body.spotsLeft);
   const wantMore = body?.moreToPlay == null ? null : Number(body.moreToPlay);
@@ -110,7 +129,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   if ((wantMin != null && !Number.isInteger(wantMin)) || (wantSpots != null && !Number.isInteger(wantSpots))) {
     return Response.json({ error: "minPlayerCount and spotsLeft must be whole numbers" }, { status: 400 });
   }
-  if (wantMin == null && wantSpots == null && wantMore == null) return Response.json({ error: "nothing to change" }, { status: 400 });
+  if (wantMin == null && wantSpots == null && wantMore == null && wantSee == null) return Response.json({ error: "nothing to change" }, { status: 400 });
 
   try {
     const before = await readLive(env, id);
@@ -125,6 +144,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     if (wrongNumber) {
       const now = appNeeded(needed);
       return Response.json({ error: wrongNumber.error, ...(now ? { playersNeeded: now } : {}) }, { status: wrongNumber.status });
+    }
+    // ASKED FIRST, only of an app that says it can ask (see the head of this file).
+    if (wantMin != null && body && "confirmMakesMatch" in body && body.confirmMakesMatch !== true) {
+      const ask = makesMatchNow(needed.state === "reading" ? needed.reading : null, wantMin);
+      if (ask) return Response.json({ error: ask.question, confirm: { makesMatch: true, players: ask.players, question: ask.question } }, { status: 409 });
     }
     // The same bounds the desktop steppers enforce: minimum 2..capacity, spots 0..capacity - real.
     if (wantMin != null && (wantMin < 2 || wantMin > before.capacity)) {
@@ -148,6 +172,28 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
       steps.push(step);
       return res.ok && step.outcome === "landed";
     };
+
+    /* THE SWITCH: one write, the desktop's, and its own refusal as it worded it. Then the board's verdict on the
+     * match read back, never on the write's answer. */
+    if (wantSee != null) {
+      const ok = await call("players-see", desktopShowNowPut, `/api/matchday/${env}/matches/${id}/show-now`, "PUT", { on: wantSee, matchName: before.match.name ?? null });
+      const after = await readPlayersNeeded(env, id, before.match);
+      const now = appNeeded(after), seeNow = appSee(after);
+      const step = steps[0]!;
+      if (!ok && step.outcome !== "unknown" && step.status >= 400) {
+        return Response.json({ error: step.error ?? "Refused.", steps, ...(now ? { playersNeeded: now } : {}), ...(seeNow ? { playersSee: seeNow } : {}) }, { status: step.status });
+      }
+      clearToday(env);
+      const live = await readLive(env, id);
+      const verdict = showNowVerdict(wantSee, after.state === "reading" ? after.reading : null, live.capacity);
+      return Response.json({
+        saveId, steps, landed: ok && verdict.s === "landed", verdict,
+        readBack: { minPlayerCount: live.minPlayerCount, spotsLeft: live.spotsLeft, real: live.real, fakes: live.fakes, capacity: live.capacity, readAt: new Date().toISOString() },
+        disagreements: verdict.s === "landed" ? [] : [verdict.msg],
+        ...(now ? { playersNeeded: now } : {}),
+        ...(seeNow ? { playersSee: seeNow } : {}),
+      });
+    }
 
     let stopped = false;
     if (wantMin != null && wantMin !== before.minPlayerCount) {
@@ -182,7 +228,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     if (steps.length) clearToday(env);
     // THE READ-BACK. Live, after every write, and compared field by field with what was asked.
     const after = await readLive(env, id);
-    const neededAfter = appNeeded(await readPlayersNeeded(env, id, after.match));
+    const readingAfter = await readPlayersNeeded(env, id, after.match);
+    const neededAfter = appNeeded(readingAfter), seeAfter = appSee(readingAfter);
     const expectFakes = wantSpots != null ? fakesFor(after.capacity, wantSpots, after.real) : null;
     const disagreements: string[] = [];
     if (wantMin != null && after.minPlayerCount !== wantMin) disagreements.push(`Cancels below reads back as ${after.minPlayerCount}, not ${wantMin}.`);
@@ -204,6 +251,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
       readBack: { minPlayerCount: after.minPlayerCount, spotsLeft: after.spotsLeft, real: after.real, fakes: after.fakes, capacity: after.capacity, readAt: new Date().toISOString() },
       disagreements,
       ...(neededAfter ? { playersNeeded: neededAfter } : {}),
+      ...(seeAfter ? { playersSee: seeAfter } : {}),
     });
   } catch (e) { return fail(e); }
 }

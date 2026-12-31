@@ -19,6 +19,7 @@ import { revalidateTag, unstable_cache } from "next/cache";
 import { TODAY_MAX_AGE_MS, TODAY_TTL_S, todayScopeTag, todayTag } from "@/lib/appTodayCache";
 import { readAppRows } from "@/lib/appPillLive";
 import { appCard, waitlistCountMissing } from "@/lib/appPill";
+import { sheetManagers } from "@/lib/appSheet";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -81,7 +82,9 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string }> })
       .slice()
       .sort((a, b) => Date.parse(a.startDateUtc) - Date.parse(b.startDateUtc))
       .map((m) => {
-        const row = todayRow(m, rawById.get(m.id), summaries.get(m.id) ?? null, now);
+        const raw0 = rawById.get(m.id);
+        // The match sheet's manager rows (src/lib/appSheet.ts), from the list row already in hand: no request.
+        const row = { ...todayRow(m, raw0, summaries.get(m.id) ?? null, now), ...(raw0 ? { managers: sheetManagers(raw0) } : {}) };
         const ar = appRowOf(m.id);
         // The words, not the numbers: the board's own functions decide them here. No row, no key.
         return ar ? { ...row, app: appCard(ar) } : row;

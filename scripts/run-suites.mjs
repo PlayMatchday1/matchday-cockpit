@@ -335,6 +335,9 @@ const NODE_SUITES = [
   // The APP pill on a Gameday Ops row: the app's own words from the row the app is sent, and that the player list is
   // read a list at a time by the list routes, never per match.
   "scripts/app-pill-test.ts",
+  // The staff app's match sheet: the Players see switch, the one number and the "makes the match" question as the
+  // board's own functions answer them, the manager rows at Manager Pay's rate, the waitlist popup's read and its guards.
+  "scripts/app-sheet-test.ts",
   // The waitlist card in the match panel: who is waiting in MatchDay's own line order from the staff holds view, the
   // tournament list kept apart, join times on the match's clock, the phone number that is copied, and that only the
   // panel asks for the names, behind the roster's own guard.
