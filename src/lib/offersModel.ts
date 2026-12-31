@@ -89,17 +89,28 @@ export type FieldOpt = { id: number; title: string; cityId: number | null; cover
 export type MatchOpt = {
   id: number; name: string; startLocal: string; fieldId: number | null; fieldTitle: string | null; fieldCover: string | null;
   cityId: number | null; price: number; players: number; maxPlayers: number | null; minPlayers: number; upcoming: boolean;
+  /** The normal price while the match has a discounted price (then `price` is the discounted one); null or
+   *  absent otherwise (src/lib/matchDiscount.ts). */
+  normalPrice?: number | null;
 };
+/* "NORMALLY $X" IS THE NORMAL PRICE (Ryan, 2026-12-31): what the match usually costs, not a discounted price
+ * staff have put on it. `price` stays what a player is charged now, which is what a set price is checked
+ * against (the backend prices an offer on top of the charged price). With no normal price this is `price`. */
+export const normalPriceOf = (m: Pick<MatchOpt, "price" | "normalPrice">): number =>
+  typeof m.normalPrice === "number" && Number.isFinite(m.normalPrice) ? m.normalPrice : m.price;
 // GET /admin/offers/matches, one row (backend docs/offers/M3-ENDPOINTS.md).
 // coverUrl: the match's cover as the app shows it (its chosen cover, else the field's Default), from the backend's
 // own resolver; absent on a backend from before field covers, and then withCovers fills in the field's Default.
 export type ApiOfferMatch = {
   id: number; name: string; startsLocal: string; fieldId: number | null; fieldName: string | null; cityId: number | null;
   price: number; playersIn: number; capacity: number | null; minimum: number; coverUrl?: string | null;
+  /** The normal price while the match has a discounted price. In the contract's Changes (2026-12-31), not yet read on an API. */
+  normalPrice?: number | null;
 };
 export const offerMatchOpt = (m: ApiOfferMatch): MatchOpt => ({
   id: m.id, name: m.name, startLocal: m.startsLocal, fieldId: m.fieldId, fieldTitle: m.fieldName, fieldCover: m.coverUrl ?? null, cityId: m.cityId,
   price: m.price, players: m.playersIn, maxPlayers: m.capacity, minPlayers: m.minimum, upcoming: true,
+  ...(typeof m.normalPrice === "number" ? { normalPrice: m.normalPrice } : {}),
 });
 // Fill in each match's cover from the field list, so the suggested photo is the same whichever read it came from. A
 // match that brought its own resolved cover (coverUrl) keeps it: that is the photo the app shows for it.
@@ -265,7 +276,7 @@ export const matchPicked = (m: MatchOpt) =>
   `${fmt(wallMs(m.startLocal), { weekday: "short" })} ${fmt(wallMs(m.startLocal), { hour: "numeric", minute: "2-digit" })} · ${matchTitle(m)}`;
 // "Normally $9 · 11 of 16 spots taken · needs 3 more · offer ends at kickoff"
 export function matchInfo(m: MatchOpt): string {
-  const parts = [`Normally ${money(m.price)}`, spotsTaken(m)];
+  const parts = [`Normally ${money(normalPriceOf(m))}`, spotsTaken(m)];
   const needs = m.minPlayers - m.players;
   if (needs > 0) parts.push(`needs ${needs} more`);
   parts.push("offer ends at kickoff");
@@ -469,7 +480,7 @@ export function opensText(f: Form, matches: MatchOpt[], fields: FieldOpt[] = [])
   return bm ? `↳ Opens ${matchPicked(bm)}` : "↳ Opens a match (pick one)";
 }
 // The mint note under the button's own match: "Normally $9 · 11 of 16 spots taken. The offer still works on any match."
-export const buttonMatchNote = (m: MatchOpt) => `Normally ${money(m.price)} · ${spotsTaken(m)}. The offer still works on any match.`;
+export const buttonMatchNote = (m: MatchOpt) => `Normally ${money(normalPriceOf(m))} · ${spotsTaken(m)}. The offer still works on any match.`;
 
 // ── THE POPUP TEXT, written from the deal ─────────────────────────────────────────────────────────
 // The app (OfferPopup.tsx) renders exactly these fields. {firstName} in any of them is filled in by
@@ -533,7 +544,7 @@ export function autoCopy(f: Form, matches: MatchOpt[], cities: City[] = [], fiel
     : n === 1 ? "YOUR NEXT MATCH" : `YOUR NEXT ${n} MATCHES`;
   const where = f.cityIds.length ? ` in ${andList(cityNames(f.cityIds, cities))}` : "";
   const body = at.length ? fieldBody(f, at.map((x) => x.title))
-    : m ? `${matchDay(m)}, normally ${money(m.price)}. The discount is already on your account.`
+    : m ? `${matchDay(m)}, normally ${money(normalPriceOf(m))}. The discount is already on your account.`
     : `${n === 1 ? "Any match" : `Any ${n} matches`}${where}. The discount is already on your account.`;
   const eyebrow = f.lastPlayed === "LAPSED" ? `WE MISS YOU, ${FIRST_NAME_TOKEN}` : f.lastPlayed === "NEVER" ? "YOUR FIRST MATCH" : m && m.fieldId !== null && f.fieldIds.includes(m.fieldId) ? "YOUR FIELD" : "JUST FOR YOU";
   const caption = m ? fitCopy(`Your spot at ${m.fieldTitle ?? "the field"} is waiting.`, "Your spot is waiting.") : f.lastPlayed === "LAPSED" ? "Your spot at the field is waiting." : null;
@@ -885,10 +896,13 @@ export function formProblem(f: Form, matches: MatchOpt[], status: CampaignStatus
 // SET PRICE: at least $1, whatever the deal is on. Above the normal price of the one match it is for is
 // refused; on any match the normal price differs match to match, so it is only a warning.
 export const MIN_SET_PRICE = 100;
-export function setPriceProblem(f: Pick<Form, "dealType" | "dealAmount">, m: Pick<MatchOpt, "price"> | null): string | null {
+export function setPriceProblem(f: Pick<Form, "dealType" | "dealAmount">, m: Pick<MatchOpt, "price" | "normalPrice"> | null): string | null {
   if (f.dealType !== "SET_PRICE") return null;
   if (!Number.isInteger(f.dealAmount) || f.dealAmount < MIN_SET_PRICE) return `A set price must be at least ${money(MIN_SET_PRICE)}.`;
-  if (m && f.dealAmount > m.price) return `That is above this match's normal ${money(m.price)}. Set it at or below that.`;
+  // Checked against what the match costs NOW; only called "normal" when that is its normal price.
+  if (m && f.dealAmount > m.price) return ("normalPrice" in m && typeof m.normalPrice === "number" && m.normalPrice !== m.price)
+    ? `That is above this match's price now, ${money(m.price)} (normally ${money(m.normalPrice)}). Set it at or below ${money(m.price)}.`
+    : `That is above this match's normal ${money(m.price)}. Set it at or below that.`;
   return null;
 }
 // Upcoming matches the offer could be used on: in its cities and, with scope FIELD, at its fields.
@@ -968,7 +982,7 @@ export function costCeiling(f: Form, count: Count, matches: MatchOpt[]): { cents
   if (count.mostItCanCost !== null) return { cents: count.mostItCanCost, basis: null };
   const pool = usableMatches(f, matches);
   if (pool.length === 0) return null;
-  const top = Math.max(...pool.map((m) => m.price));
+  const top = Math.max(...pool.map(normalPriceOf));   // the highest NORMAL price, never a discounted one
   let uses = count.players * f.usesPerPlayer;
   if (f.maxRedemptions) uses = Math.min(uses, f.maxRedemptions);
   return { cents: discountOn(top, f.dealType, f.dealAmount) * uses, basis: `at today's top price of ${money(top)}` };

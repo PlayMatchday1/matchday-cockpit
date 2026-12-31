@@ -16,7 +16,8 @@ import { authenticateCapability } from "@/lib/capabilityAuth";
 import { createClient } from "@supabase/supabase-js";
 import type { UseRow } from "@/lib/promoUsesModel";
 import { summarise } from "@/lib/promoUsesModel";
-import { chicagoWallNow, redemptionStats, useKind, type MirrorMatch, type MirrorUse } from "@/lib/promoRedemptions";
+import { chicagoWallNow, listPriceCents, redemptionStats, useKind, type MirrorMatch, type MirrorUse } from "@/lib/promoRedemptions";
+import { NORMAL_PRICE_SELECT } from "@/lib/matchDiscount";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -51,7 +52,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const allMatchIds = [...new Set(allRows.map((r) => r.match_api_id).filter((x): x is number => x != null))];
   const kickoffs = new Map<number, MirrorMatch>();
   for (let i = 0; i < allMatchIds.length; i += 500) {
-    const { data, error: mErr } = await sb.from("mdapi_matches").select("api_id, start_date, is_cancelled, registration_price").in("api_id", allMatchIds.slice(i, i + 500));
+    const { data, error: mErr } = await sb.from("mdapi_matches").select(`api_id, start_date, is_cancelled, registration_price, ${NORMAL_PRICE_SELECT}`).in("api_id", allMatchIds.slice(i, i + 500));
     if (mErr) return Response.json({ error: mErr.message }, { status: 500 });
     for (const m of (data ?? []) as MirrorMatch[]) kickoffs.set(m.api_id, m);
   }
@@ -99,7 +100,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       city: m?.city ?? null,
       // WORTH = the match's LIST price, so the breach's "$ of free spots" and the tiles read the same
       // rule (lib/promoRedemptions); what was paid is $0 on a 100%-off code.
-      amountCents: Number((r.match_api_id != null ? kickoffs.get(r.match_api_id)?.registration_price : null) ?? 0) || 0,
+      amountCents: listPriceCents(r.match_api_id != null ? kickoffs.get(r.match_api_id) : undefined),
       kind: kindOf(r)!,
     };
   });

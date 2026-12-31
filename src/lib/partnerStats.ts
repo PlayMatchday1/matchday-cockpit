@@ -3,6 +3,7 @@
 // numbers reconcile between the old export-to-HTML flow and the live
 // partner page.
 
+import { NORMAL_PRICE_SELECT, usualPriceCents } from "./matchDiscount";
 import { includedLinks } from "./venueLinkFilter";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isRentalModel, type PayoutModel, type RentalProfitShareParams } from "./partnerPayoutModel";
@@ -615,13 +616,23 @@ export async function currentMatchPriceCents(supabase: SupabaseClient, venueId: 
   const wallNow = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   }).format(now).replace(" ", "T");
+  /* THE NORMAL PRICE, NEVER A DISCOUNTED ONE (Ryan, 2026-12-31). While that match has a discount its
+   * registration_price is the discounted price and the normal price is in raw.normalPrice
+   * (matchDiscount.ts); a discount must never change what a partner is owed through this rate. The
+   * match picked is the same one as before (the filter and the order are untouched), and with no
+   * normal price on the row the value is registration_price, to the cent, as before. */
   const { data, error } = await supabase.from("mdapi_matches")
-    .select("start_date, registration_price")
+    .select(`start_date, registration_price, ${NORMAL_PRICE_SELECT}`)
     .in("field_id", ids).gte("start_date", wallNow).gt("registration_price", 0)
     .eq("is_cancelled", false).is("deleted_at", null)
     .order("start_date", { ascending: true }).limit(1);
   if (error || !data?.length) return null;
-  const c = Math.round(Number(data[0].registration_price));
+  return fallbackRateCents(data[0] as { registration_price?: unknown; normal_price?: unknown });
+}
+
+/** The fallback member rate from the next match's row: its usual price in whole cents, or null. */
+export function fallbackRateCents(row: { registration_price?: unknown; normal_price?: unknown }): number | null {
+  const c = Math.round(Number(usualPriceCents(row.registration_price, row.normal_price)));
   return Number.isFinite(c) && c > 0 ? c : null;
 }
 

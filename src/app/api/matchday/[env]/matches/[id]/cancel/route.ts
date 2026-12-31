@@ -23,6 +23,7 @@ import { authenticateCapability } from "@/lib/capabilityAuth";
 import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth"; // GET preview is a Match Ops READ (Part D round 2); POST stays admin + EDIT MATCHES
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, StageHostGuardError, StageConfigError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { rosterRowIsFake, rosterRowCancelled, type RosterRow } from "@/lib/gamedayModel";
+import { cancelCreditCents, type MoneyRosterRow } from "@/lib/creditsModel";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { refreshMatchMirror } from "@/lib/mirrorWriteThrough";
 import { REASON_LABEL, reasonProblem, surfaceOf, type StaffReason } from "@/lib/cancelReasons";
@@ -39,8 +40,12 @@ const isEnv = (x: string): x is MatchdayEnv => x === "staging" || x === "product
 function creditView(match: Record<string, unknown>, playersRaw: unknown[]) {
   const players = (playersRaw ?? []) as RosterRow[];
   const count = players.filter((p) => !rosterRowIsFake(p) && !rosterRowCancelled(p)).length;
-  const perPlayer = Number(match.registrationPrice) || 0; // the match value, in cents — what each is credited
-  return { name: (match.name as string) ?? "", count, perPlayerCents: perPlayer, totalCents: count * perPlayer, alreadyCancelled: match.isCancelled === true };
+  /* THE DOLLARS ARE WHAT THOSE PLAYERS REALLY PAID (creditsModel.ts cancelCreditCents), the sum MatchDay's
+   * cancel credits, not players x the match's price. Null when the roster does not carry the amounts; the
+   * screens then show the number of players alone. perPlayerCents is kept for the staff app, which was built
+   * on it: the price players are charged now. */
+  const perPlayer = Number(match.registrationPrice) || 0;
+  return { name: (match.name as string) ?? "", count, perPlayerCents: perPlayer, totalCents: cancelCreditCents(players as MoneyRosterRow[]), alreadyCancelled: match.isCancelled === true };
 }
 
 async function readLive(env: MatchdayEnv, id: string) {
@@ -120,7 +125,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
         body: { credited_players: view.count, credit_total_cents: view.totalCents, reason, note },
         keys: [], label: (k) => k,
         changes: [
-          { key: "cancel", field: "Cancel match", before: "active", after: `cancelled — ${view.count} player(s) credited ${view.totalCents}¢` },
+          { key: "cancel", field: "Cancel match", before: "active", after: view.totalCents == null ? `cancelled — ${view.count} player(s) credited` : `cancelled — ${view.count} player(s) credited ${view.totalCents}¢` },
           { key: "reason", field: "Cancel reason", before: "", after: note ? `${REASON_LABEL[reason]}: ${note}` : REASON_LABEL[reason] },
         ],
         applied: (_b, a) => (a.match as Record<string, unknown> | undefined)?.isCancelled === true,

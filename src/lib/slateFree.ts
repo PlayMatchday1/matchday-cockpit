@@ -83,6 +83,28 @@ export type SpotRow = {
 export type SpotMatch = { id: number; fieldId: number | null; local: string; listPrice: number; freeForMembers: boolean };
 export type SpotVerdict = { free: false } | { free: true; kind: FreeKind; label: string; offerId?: number };
 
+/* WHAT A HOST'S GUESTS COST, so the rest of the booking's amount is the host's own spot (Ryan, 2026-12-31).
+ * It was guests x the match's price TODAY. A discount set or cleared after the booking made that wrong both
+ * ways: a host and two guests at a discounted $8 ($24) on a match back at $12 left nothing for the host and
+ * read Free; a host free by an offer with one $12 guest on a match now at $8 left $4 and read Paid.
+ * Decided from what was paid. `others` are the match's other known prices: its normal price while a discount
+ * is on, and the discounted and normal prices change_log records for it (matchDiscount.ts).
+ *   the amount fits today's price (host and guests, or guests only)   today's answer, untouched
+ *   no other price is known                                           today's answer, untouched
+ *   it is exactly (1 + guests) x another known price                  everyone paid that price
+ *   it is exactly guests x another known price                        the guests paid, the host did not
+ *   it fits both readings, or neither                                 today's answer: nothing is guessed */
+export function guestsShareCents(amount: number, guests: number, listPrice: number, others: readonly number[] | null | undefined): number {
+  const today = guests * listPrice;
+  if (guests <= 0 || !others || others.length === 0) return today;
+  if (amount === (1 + guests) * listPrice || amount === today) return today;
+  const known = [...new Set(others)].filter((p) => p > 0 && p !== listPrice);
+  const all = known.filter((p) => amount === (1 + guests) * p), guestsOnly = known.filter((p) => amount === guests * p);
+  if (all.length > 0 && guestsOnly.length === 0) return guests * all[0];
+  if (guestsOnly.length > 0 && all.length === 0) return amount;
+  return today;
+}
+
 /** Free or paid, and if free, why. offers null: the campaigns could not be read. */
 export function classifySpot(r: SpotRow, m: SpotMatch, offers: OfferLite[] | null): SpotVerdict {
   if (r.userType !== "PLAYER") return { free: false };               // guests (paid by the host) and additional spots

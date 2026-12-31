@@ -30,7 +30,7 @@ import PhotoPicker from "./PhotoPicker";
 import OfferPreview, { type PreviewTab } from "./OfferPreview";
 import { PushReach, PushSection, SendsTo } from "./OfferPush";
 import { defaultSendLocal, fillPush, pushBodyOf, pushDirty, pushFormOf, pushLocked, pushProblem, pushSuggestion, pushText, type PushForm } from "@/lib/offersPush";
-import { lookupInBatches, MAX_OFFER_PLAYER_IDS, pastedLine, playerLookupBlock } from "@/lib/offersModel";
+import { lookupInBatches, MAX_OFFER_PLAYER_IDS, normalPriceOf, pastedLine, playerLookupBlock } from "@/lib/offersModel";
 import { SHRINK_HINT, TOO_LONG_WARNING, isShrunk, isTooLong, popupHeadlineFit, popupHeadlineParts } from "@/lib/headlineFit";
 import {
   Btn, Card, Chip, ConfirmDialog, Labeled, O, Toggle, VerdictLine, authed, inputCls, inputStyle, outcomeOf, settled, type WriteOutcome,
@@ -767,7 +767,7 @@ export default function OfferPanel({ c, data: loaded, matchRead, onRetryMatch, o
             </div>}
             {!dl && dealWarn && <div data-testid="offers-setprice-block" className="text-[12px] font-medium" style={{ color: O.critInk }}>{dealWarn}</div>}
             {!dl && !dealWarn && m && f.dealType === "SET_PRICE" && f.dealAmount === m.price && (
-              <div className="text-[12px]" style={{ color: O.warnInk }}>That is the same as its normal {amountText("SET_PRICE", m.price)}, so nobody saves anything.</div>
+              <div className="text-[12px]" style={{ color: O.warnInk }}>That is the same as its {normalPriceOf(m) === m.price ? "normal" : "price now,"} {amountText("SET_PRICE", m.price)}, so nobody saves anything.</div>
             )}
             {!dl && !dealWarn && anyWarn && <div data-testid="offers-setprice-warn" className="text-[12px]" style={{ color: O.warnInk }}>{anyWarn}</div>}
           </Card>

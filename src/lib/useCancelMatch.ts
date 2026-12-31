@@ -41,7 +41,8 @@ export type CancelPreview = {
   name: string;
   count: number;
   perPlayerCents: number;
-  totalCents: number;
+  /** What those players really paid, summed: the credits the cancel gives. Null when it cannot be known. */
+  totalCents: number | null;
   alreadyCancelled: boolean;
 };
 
@@ -140,7 +141,7 @@ export function useCancelMatch(opts: {
       // FROM THE RE-READ, never the status code. A reason that did not save is said, not hidden.
       const why = j.landed ? (j.reasonSaved ? ` Reason: ${REASON_LABEL[j.reason as StaffReason]}.` : ` The reason was NOT saved (${j.reasonError ?? "unknown error"}); this cancel will read as Unknown.`) : "";
       setResult(j.landed
-        ? `LANDED — “${j.name}” is cancelled. ${j.count} player(s) credited $${dollars(j.totalCents)} and texted (re-read confirmed).${why}`
+        ? `LANDED — “${j.name}” is cancelled. ${j.count} player(s) credited${j.totalCents == null ? "" : ` $${dollars(j.totalCents)}`} and texted (re-read confirmed).${why}`
         : `NOT APPLIED — the re-read shows the match is NOT cancelled; nothing was credited. Reload and check before retrying.`);
       await onCancelled?.(!!j.landed);
     } catch (e) {

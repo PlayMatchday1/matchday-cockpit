@@ -1512,3 +1512,16 @@ export function evidenceText(row: DisputeRow, ev: DisputeEvidence | null, mf: Ma
     "cancellation_rebuttal", "refund_refusal_explanation", "service_date", "access_activity_log", "uncategorized_text"];
   return order.filter((k) => f[k]).map((k) => `== ${k} ==\n${f[k]}`).join("\n\n");
 }
+
+/* THE "MATCH PRICE" ON A BOOKING'S EVIDENCE LINE IS THE PRICE THAT PLAYER WAS CHARGED (Ryan, 2026-12-31). It was
+ * the match's price today, so a booking made at $12 on a match since discounted to $8 printed "$12.00 charged ·
+ * match price $8.00": a correct charge that reads as an overcharge, in a document sent to a bank. The booking's
+ * own `amount` is the price charged for its spots (credit included, before fees); divided by the spots it
+ * bought, when that divides exactly, it is the price per spot that player was charged. Anything else (no
+ * amount, $0, a guest's own row, an amount that does not divide) cannot be known, and the price is left out. */
+export function chargedSpotPriceCents(amountCents: number | null, userType: string | null, guests: number): number | null {
+  if (amountCents == null || !Number.isFinite(amountCents) || amountCents <= 0) return null;
+  if (userType === "GUEST") return null;
+  const spots = userType === "PLAYER" ? 1 + Math.max(0, guests) : 1;
+  return amountCents % spots === 0 ? amountCents / spots : null;
+}

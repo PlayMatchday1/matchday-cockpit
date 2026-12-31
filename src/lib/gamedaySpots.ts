@@ -23,7 +23,7 @@
  * Every spot lands in exactly one of the three; a row in any other paid status is counted in
  * `unclassified` so the board can say so rather than hide it. Measured 2026-10-09: none. */
 import { rosterRowCounts } from "./gamedayModel";
-import { guestSpotPrice } from "./matchDiscount";
+import { guestSpotPrice, paidAKnownPrice } from "./matchDiscount";
 import { isFakePlayerEmail } from "./mdapiFakePlayer";
 import { isPaidMemberSubscription } from "./membershipStats";
 import { membershipEndIso, STRIPE_END_COLUMNS, type StripeEndForEnd } from "./membershipEnd";
@@ -48,6 +48,8 @@ export type SpotLookups = {
   fakeUsers: Set<number>;
   memberAt: (userId: number, kickoffUtcIso: string) => boolean;
   codeOf: (promocodeId: number) => string;
+  /** The discounted prices a match has had, from change_log (matchDiscount.ts). Absent: none known. */
+  pastPrices?: (matchId: number) => readonly number[] | undefined;
 };
 export type BelowBooking = { matchId: number; bookingId: number; amountCents: number; spots: number; priceCents: number };
 export type MatchSpots = {
@@ -106,7 +108,13 @@ export function classifyMatchSpots(
     else {
       // PAID, or a member's booking carrying guests: the guests are charged like any booking.
       const amount = Number(h.amount ?? 0), credit = Number(h.creditAmount ?? 0), need = price * chargeable;
-      v = price <= 0 || amount >= need || amount + credit >= need ? "paid" : "below";
+      /* A PLAYER WHO PAID A DISCOUNTED PRICE IS A PAID PLAYER, also after the discount is cleared or changed
+       * (Ryan, 2026-12-31). Under today's price, the booking is still paid when what it paid is exactly a
+       * discounted (or normal) price this match is recorded to have had, for every spot it holds. With no
+       * such record the verdict is the one above, unchanged. */
+      const past = L.pastPrices?.(m.id);
+      v = price <= 0 || amount >= need || amount + credit >= need
+        || paidAKnownPrice(amount, chargeable, past) || paidAKnownPrice(amount + credit, chargeable, past) ? "paid" : "below";
     }
     verdict.set(h.id, v);
     if (v === "below") out.belowBookings.push({ matchId: m.id, bookingId: h.id, amountCents: Number(h.amount ?? 0), spots: chargeable, priceCents: price });
@@ -196,12 +204,22 @@ export async function withSpots<T extends { id: number; startDateUtc: string; re
   sb: Parameters<typeof spotLookups>[0],
   trimmed: T[],
   raw: readonly object[],
+  /** Reads the discounted prices matches have had (matchDiscountServer.ts loadDiscountPrices). Asked ONLY for
+   *  matches that have a booking under today's price, so a day with none costs no read. */
+  pastPrices?: (matchIds: number[]) => Promise<{ byMatch: Map<number, number[]>; error: string | null }>,
 ): Promise<{ matches: (T & { spots: MatchSpots | null })[]; spotsError: string | null }> {
   const rosterOf = new Map<number, RosterApiRow[]>();
   for (const r of raw as { id?: unknown; players?: unknown }[]) rosterOf.set(Number(r.id), Array.isArray(r.players) ? (r.players as RosterApiRow[]) : []);
   try {
     const L = await spotLookups(sb, trimmed.flatMap((m) => rosterOf.get(m.id) ?? []));
-    return { matches: trimmed.map((m) => ({ ...m, spots: classifyMatchSpots({ ...m, players: rosterOf.get(m.id) ?? [] }, L) })), spotsError: null };
+    const judged = trimmed.map((m) => ({ ...m, spots: classifyMatchSpots({ ...m, players: rosterOf.get(m.id) ?? [] }, L) }));
+    const below = judged.filter((m) => m.spots.belowBookings.length > 0).map((m) => m.id);
+    if (!pastPrices || below.length === 0) return { matches: judged, spotsError: null };
+    const past = await pastPrices(below);
+    if (past.error) console.warn(`[gameday spots] past discounted prices not read, bookings judged on today's price: ${past.error}`);
+    if (past.byMatch.size === 0) return { matches: judged, spotsError: null };
+    const L2: SpotLookups = { ...L, pastPrices: (id) => past.byMatch.get(id) };
+    return { matches: judged.map((m) => (past.byMatch.has(m.id) ? { ...m, spots: classifyMatchSpots({ ...m, players: rosterOf.get(m.id) ?? [] }, L2) } : m)), spotsError: null };
   } catch (e) {
     return { matches: trimmed.map((m) => ({ ...m, spots: null })), spotsError: e instanceof Error ? e.message : String(e) };
   }

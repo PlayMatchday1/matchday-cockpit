@@ -35,7 +35,7 @@ export type CreditPreview = {
   plan: CreditPlan;
   alreadyCreditedCount: number;
   refused: string | null;
-  cancelCredited: { count: number; totalCents: number } | null;
+  cancelCredited: { count: number; totalCents: number | null } | null;
   notifyAvailable: boolean;
   caps: { maxRunCents: number; maxRunPlayers: number };
   field: string | null; startDate: string | null;

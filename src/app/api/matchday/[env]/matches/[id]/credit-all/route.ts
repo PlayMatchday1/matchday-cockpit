@@ -127,7 +127,7 @@ type View = {
   textRecipients: number;
   plan: CreditPlan; alreadyCreditedCount: number;
   refused: string | null;
-  cancelCredited: { count: number; totalCents: number } | null;
+  cancelCredited: { count: number; totalCents: number | null } | null;
 };
 
 async function buildView(env: MatchdayEnv, id: string): Promise<View> {
@@ -137,9 +137,9 @@ async function buildView(env: MatchdayEnv, id: string): Promise<View> {
   const already = cancelled ? [] : await alreadyCredited(env, matchId);
   const plan = planCreditRun(players, { alreadyCreditedUserIds: already });
   /* WHAT THE CANCEL ALREADY CREDITED, stated on the refusal so the operator knows why the control
-   * is gone rather than guessing. The numbers are the cancel preview's own: the match value times
-   * the players it credits. */
-  const perPlayer = Number(match.registrationPrice) || 0;
+   * is gone rather than guessing. THE NUMBER OF PLAYERS, AND NO DOLLAR FIGURE (Ryan, 2026-12-31): it was
+   * players x the match's price, which is not what they paid, and what a cancelled match's roster rows
+   * still say about the amounts after the cancel has not been read. Nothing is guessed. */
   const creditable = players.filter((p) => !(p.isFakePlayer === true || p.user?.isFakePlayer === true) && !(p.isCancelled === true || p.canceledAt != null)).length;
   const firstOf = (uid: number) => {
     const row = players.find((p) => Number(p.userId ?? p.user?.id) === uid) as (MoneyRosterRow & { user?: { firstName?: string | null } }) | undefined;
@@ -160,9 +160,9 @@ async function buildView(env: MatchdayEnv, id: string): Promise<View> {
     refused: cancelled
       ? (creditable === 0
         ? "Cancelled. Nobody was signed up, so the cancel credited nothing."
-        : `Cancelled. The cancel credited ${creditable} player${creditable === 1 ? "" : "s"} ${fmtUsd(creditable * perPlayer)} and texted them.`)
+        : `Cancelled. The cancel credited ${creditable} player${creditable === 1 ? "" : "s"} what they paid and texted them.`)
       : plan.overCap,
-    cancelCredited: cancelled ? { count: creditable, totalCents: creditable * perPlayer } : null,
+    cancelCredited: cancelled ? { count: creditable, totalCents: null } : null,
   };
 }
 

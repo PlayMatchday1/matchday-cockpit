@@ -6,6 +6,7 @@ import "server-only";
 // aggregated render props (no raw rows / emails) — safe to serialise to the admin
 // client over the preview API.
 
+import { loadDiscountPrices } from "./matchDiscountServer";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PartnerRevenueModelNext } from "./partnerStats";
 import { computePartnerStats, partnerPaymentFor, fetchPartnerBySlug, fetchPartnerRows, fetchPartnerWeeklyPayments, fetchRentalOverrides, rentalParamsOf } from "./partnerStats";
@@ -114,9 +115,15 @@ export async function buildPartnerDashboardData(
       const { data: mm } = ids.length
         ? await supabase.from("mdapi_matches").select("api_id, start_date, start_date_utc, registration_price, is_cancelled").in("api_id", ids)
         : { data: [] as Record<string, unknown>[] };
+      /* The discounted prices these matches have had, from change_log (matchDiscountServer.ts): a player who
+       * paid one is Daily paid, not Promo, also after the discount is cleared. A failed read is logged and the
+       * page is built on today's prices alone, as before discounts. */
+      const past = await loadDiscountPrices(ids);
+      if (past.error) console.warn(`[partner simple page] past discounted prices not read: ${past.error}`);
       const metas: MatchMeta[] = (mm ?? []).map((m) => ({
         apiId: Number(m.api_id), startWall: String(m.start_date ?? ""), startUtc: (m.start_date_utc as string | null) ?? null,
         priceCents: m.registration_price == null ? null : Number(m.registration_price), cancelled: m.is_cancelled === true,
+        ...(past.byMatch.has(Number(m.api_id)) ? { pastPrices: past.byMatch.get(Number(m.api_id)) } : {}),
       }));
       return { kind: "simple", simple: buildSimpleDashboard(partner, (v?.city as string | null) ?? null, rows, payment, grains, now, metas) };
     }

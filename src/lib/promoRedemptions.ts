@@ -17,6 +17,7 @@
 // carry amount 0, so summing what was paid measured nothing (the old "$12.00" was one abandoned
 // checkout). Distinct users and uses per player are over the played bookings too.
 
+import { NORMAL_PRICE_SELECT, usualPriceCents } from "./matchDiscount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { rosterRowCounts } from "./gamedayModel";
 import { wallClockPartsInZone } from "./businessHours";
@@ -29,7 +30,11 @@ export type MirrorUse = {
   paid_status: string | null; is_cancelled: boolean | null; canceled_at: string | null;
   refunded: boolean | null; deleted_at: string | null;
 };
-export type MirrorMatch = { api_id: number; start_date: string | null; is_cancelled: boolean | null; registration_price: number | null };
+export type MirrorMatch = { api_id: number; start_date: string | null; is_cancelled: boolean | null; registration_price: number | null;
+  /** raw.normalPrice: the normal price while the match has a discounted price (matchDiscount.ts). */
+  normal_price?: unknown };
+/** A match's LIST price for the promo tiles: its usual price, never a discounted one (Ryan, 2026-12-31). */
+export const listPriceCents = (m: MirrorMatch | undefined): number => Number(usualPriceCents(m?.registration_price, m?.normal_price) ?? 0) || 0;
 
 /** Chicago's wall clock now, "YYYY-MM-DDTHH:MM" — the same shape as a start_date's first 16 chars. */
 export function chicagoWallNow(now: Date = new Date()): string {
@@ -77,7 +82,7 @@ export function redemptionStats(rows: MirrorUse[], matches: Map<number, MirrorMa
     else if (k === "upcoming") s.upcoming++;
     else if (k === "played") {
       s.played++;
-      s.worthCents += Number(m?.registration_price ?? 0) || 0;
+      s.worthCents += listPriceCents(m);
       // one person = one id, deleted or not (promoUsesModel.keyOf); no id falls back to the row
       const u = r.user_id != null ? `p${r.user_id}` : `r${r.api_id}`;
       perUser.set(u, (perUser.get(u) ?? 0) + 1);
@@ -111,7 +116,7 @@ export async function loadRedemptions(sb: SupabaseClient, promoIds: number[]): P
   const matchIds = [...new Set(rows.map((r) => r.match_api_id).filter((x): x is number => x != null))];
   const matches = new Map<number, MirrorMatch>();
   for (let i = 0; i < matchIds.length; i += 500) {
-    const { data, error } = await sb.from("mdapi_matches").select("api_id, start_date, is_cancelled, registration_price").in("api_id", matchIds.slice(i, i + 500));
+    const { data, error } = await sb.from("mdapi_matches").select(`api_id, start_date, is_cancelled, registration_price, ${NORMAL_PRICE_SELECT}`).in("api_id", matchIds.slice(i, i + 500));
     if (error) throw new Error(`mdapi_matches: ${error.message}`);
     for (const m of (data ?? []) as MirrorMatch[]) matches.set(m.api_id, m);
   }

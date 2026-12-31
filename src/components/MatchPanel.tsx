@@ -2813,7 +2813,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                 <div className="mp-note warn" data-testid="creditall-refused">
                   {creditAll.preview?.refused
                     ?? (creditAll.preview?.cancelCredited
-                      ? `Cancelled — the cancel already credited all ${creditAll.preview.cancelCredited.count} player${creditAll.preview.cancelCredited.count === 1 ? "" : "s"} ${fmtUsd(creditAll.preview.cancelCredited.totalCents)} and texted them. There is nothing to hand back.`
+                      ? `Cancelled — the cancel already credited all ${creditAll.preview.cancelCredited.count} player${creditAll.preview.cancelCredited.count === 1 ? "" : "s"}${creditAll.preview.cancelCredited.totalCents == null ? "" : ` ${fmtUsd(creditAll.preview.cancelCredited.totalCents)}`} and texted them. There is nothing to hand back.`
                       : "Cancelled — the cancel already credited everyone who paid and texted them. There is nothing to hand back.")}
                 </div>
               </>
@@ -2933,7 +2933,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                     symmetry. */}
                 <p className="mp-cancel-line" data-testid="mp-cancel-stakes"><b>{cancelStakes(cancel.preview.count)}</b></p>
                 <p className="mp-cancel-line" data-testid="mp-cancel-line">
-                  <b>{cancel.preview.count} player{cancel.preview.count === 1 ? "" : "s"} will be credited ${centsToDollars(cancel.preview.totalCents)}</b> and texted that “{cancel.preview.name}” is off. Each gets a <b>CREDIT</b> of the match value to their MatchDay account: nothing leaves Stripe and no money returns to a card. This fires once and cannot be undone.
+                  <b>{cancel.preview.count} player{cancel.preview.count === 1 ? "" : "s"} will be credited{cancel.preview.totalCents == null ? "" : ` $${centsToDollars(cancel.preview.totalCents)}`}</b> and texted that “{cancel.preview.name}” is off. Each gets a <b>CREDIT</b> of what they paid to their MatchDay account: nothing leaves Stripe and no money returns to a card. This fires once and cannot be undone.
                 </p>
                 <CancelReasonPicker cancel={cancel} testPrefix="mp-cancel" />
                 {/* YES / NO. The type box is gone — grey placeholder text that reads disabled. */}

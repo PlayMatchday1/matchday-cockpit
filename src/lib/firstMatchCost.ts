@@ -13,6 +13,7 @@
  *
  * Rows are fetched by account_id, never user_id (the view's user_id is an expression no index serves;
  * freeFirstMatchBuild step 4). */
+import { NORMAL_PRICE_SELECT, usualPriceCents } from "./matchDiscount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectAll } from "./supabasePagination";
 import { inChunks } from "./freeFirstMatchBuild";
@@ -54,9 +55,10 @@ export async function firstMatchSpend(sb: SupabaseClient, firsts: readonly { use
   /* DOLLARS ONLY. Warsaw's prices are złoty (raw.currency "pln": 3900 is 39 PLN, read 2026-11-09), so a
    * match whose currency is not USD adds nothing rather than adding złoty as dollars. */
   const price = new Map<number, number>();
-  for (const r of await inChunks(sb, "mdapi_matches", "api_id, registration_price, currency:raw->>currency", "api_id", [...new Set(part.map((p) => num(p.match_api_id)))], "api_id", 500)) {
+  for (const r of await inChunks(sb, "mdapi_matches", `api_id, registration_price, currency:raw->>currency, ${NORMAL_PRICE_SELECT}`, "api_id", [...new Set(part.map((p) => num(p.match_api_id)))], "api_id", 500)) {
     const cur = r.currency == null ? "usd" : String(r.currency).toLowerCase();
-    if (cur === "usd") price.set(num(r.api_id), num(r.registration_price));
+    // The match's USUAL price: its normal price while it has a discounted one (Ryan, 2026-12-31; matchDiscount.ts).
+    if (cur === "usd") price.set(num(r.api_id), num(usualPriceCents(r.registration_price, r.normal_price)));
   }
   for (const p of part) {
     const b = books.get(num(p.player_api_id));

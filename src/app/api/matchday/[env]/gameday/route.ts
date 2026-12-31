@@ -17,6 +17,7 @@ import { apiGet, StageHostGuardError, StageConfigError, type MatchdayEnv } from 
 import { fetchVenueMaxPlayers, trimMatch, withVenueMaxPlayers, type Raw } from "@/lib/gamedayApiShape";
 import { readAppRows } from "@/lib/appPillLive";
 import { withSpots } from "@/lib/gamedaySpots";
+import { loadDiscountPrices } from "@/lib/matchDiscountServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -81,7 +82,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
     const decorated = withVenueMaxPlayers(matches, await fetchVenueMaxPlayers(auth.supabase));
     /* WHO HOLDS EACH SPOT (paid / member / promo), from the rosters these same list rows carry —
      * counts only; the roster is not sent. Also after the scope. See src/lib/gamedaySpots.ts. */
-    const { matches: withCounts, spotsError } = await withSpots(auth.supabase, decorated, out);
+    const { matches: withCounts, spotsError } = await withSpots(auth.supabase, decorated, out, (ids) => loadDiscountPrices(ids, env));
     /* WHAT PLAYERS SEE (the APP pill): the player list's own rows for the matches still to come among the ones this
      * answer already holds, read once for the day after the scope, never per row (src/lib/appPillLive.ts). */
     const nowMs = Date.now();

@@ -33,7 +33,8 @@ import { venueCategory } from "./venueResolver";
 import { resolveSplitRateVenueId } from "./venueGroups";
 import { parseRateDays, rateForYmd } from "./venuePay";
 import { fetchLegacyMatchRegistrations, hasMembershipAtMatchTime, loadMembershipWindowsByUserId } from "./mdapiMatchesRead";
-import { classifySpot, offerLiveIn, offerNoteLine, type OfferLite } from "./slateFree";
+import { classifySpot, guestsShareCents, offerLiveIn, offerNoteLine, type OfferLite } from "./slateFree";
+import { readDiscountPrices } from "./matchDiscountServer";
 import { buildPartnerPayoutsByVenueMonth, fetchAllEnabledPartnerDashboards, modelForPeriod, periodOwed, rentalParamsOf } from "./partnerStats";
 import { reasonsFor, toCancelled } from "./cancelChargeServer";
 import { addDaysYmd as addDays, dowOfYmd as dowOf, rangeLabel, usd, WATCH_MAX, freeByText, mergeFreeBy, sortFreeBy, type CityMoney, type FieldMoney, type FreeCount, type LwCity, type LwReport, type MoneyTrend } from "./lastWeekByCityView";
@@ -124,7 +125,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
 
   /* ── READ ─────────────────────────────────────────────────────────────────────────────────────── */
   const matchRows = await all("mdapi_matches", () => sb.from("mdapi_matches")
-    .select("api_id, field_id, field_title, city_name, start_date, start_date_utc, is_cancelled, auto_canceled, auto_canceled_minutes, min_player_count, max_player_count, player_count, fake_player_count, updated_at, synced_at, deleted_at, manager_first_name, manager_last_name, registration_price, is_free_member")
+    .select("api_id, field_id, field_title, city_name, start_date, start_date_utc, is_cancelled, auto_canceled, auto_canceled_minutes, min_player_count, max_player_count, player_count, fake_player_count, updated_at, synced_at, deleted_at, manager_first_name, manager_last_name, registration_price, is_free_member, normal_price:raw->normalPrice")
     .gte("start_date", `${readFrom}T00:00:00`).lte("start_date", `${readTo}T23:59:59`) as never, "api_id");
 
   type M = { id: number; fieldId: number | null; fieldTitle: string; city: string; day: string; time: string; startUtc: string; cancelled: boolean;
@@ -533,6 +534,16 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
     return (guestTimes.get(`${r.match_api_id}|${r.user_id}`) ?? []).filter((t) => Number.isFinite(at) && Math.abs(t - at) <= GUEST_SAME_CHECKOUT_MS).length;
   };
   const listPrice = new Map(matchRows.map((r) => [Number(r.api_id), Number(r.registration_price ?? 0) || 0]));
+  /* THE OTHER PRICES A MATCH IS KNOWN TO HAVE HAD (slateFree.ts guestsShareCents): its normal price while a
+   * discount is on, and the discounted prices change_log records. Read only for matches where a host bought
+   * guests. A failed read is logged and every booking is split on today's price, as before discounts. */
+  const guestMatchIds = [...new Set([...guestTimes.keys()].map((k) => Number(k.split("|")[0])))];
+  const pastPrices = await readDiscountPrices(sb, guestMatchIds);
+  if (pastPrices.error) console.warn(`[slate review] past discounted prices not read: ${pastPrices.error}`);
+  const otherPrices = (mid: number): number[] => {
+    const n = rawById.get(mid)?.normal_price;
+    return [...(typeof n === "number" ? [n] : []), ...(pastPrices.byMatch.get(mid) ?? [])];
+  };
   for (const r of roster) {
     const mid = Number(r.match_api_id);
     if (!weekMadeIds.has(mid) || !kept(r) || !isReal(r)) continue;
@@ -544,7 +555,7 @@ export async function buildLastWeekByCity(sb: SupabaseClient, weekStart: string,
       amount: Number(r.amount ?? 0) || 0, creditAmount: Number(r.credit_amount ?? 0) || 0,
       promoCode: r.promocode_id == null ? null : promoCode.get(Number(r.promocode_id)) ?? `#${r.promocode_id}`,
       isMember: hasMembershipAtMatchTime(Number(r.user_id), m.startUtc, anyPlanWindows) || payTypeOf.get(`${mid}|${r.user_id}|FREE`) === "MEMBER",
-      guestsTimesPrice: guestsWith(r) * (listPrice.get(mid) ?? 0),
+      guestsTimesPrice: guestsShareCents(Number(r.amount ?? 0) || 0, guestsWith(r), listPrice.get(mid) ?? 0, otherPrices(mid)),
     }, { id: mid, fieldId: m.fieldId, local: `${m.day} ${m.time}`, listPrice: listPrice.get(mid) ?? 0, freeForMembers: rawById.get(mid)?.is_free_member === true }, offers);
     if (!verdict.free) s.paid += 1;
     else {

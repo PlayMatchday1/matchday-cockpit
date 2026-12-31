@@ -11191,3 +11191,37 @@ written before the code", its "Changes" section empty when re-read at the end of
   price too. The contract's "Not part of this" still says `additionalSpotPrice` is not changed by a discount. The
   Clubhouse follows Ryan's rule in the one place it prices a guest spot (`gamedaySpots.ts priceOf`, `guestSpotPrice`).
   What the backend charges a guest on a discounted match is UNKNOWN.
+
+### Discounted price: the rest of the Clubhouse (2026-12-31, second pass)
+
+One rule (Ryan): a page that means the match's usual price uses the normal price (`normalPrice` while a discount is
+on, else `registrationPrice`); a page that means money uses what each player paid. Everything below returns exactly
+what it did before while no normal price exists.
+
+- **Our copy needs no new column.** `mdapi_matches.raw` is the whole API row, so the normal price is read as
+  `normal_price:raw->normalPrice` (`matchDiscount.ts NORMAL_PRICE_SELECT`, `usualPriceCents`). Read on our database
+  2026-12-31: the select works, **0 of 13001 rows carry a normal price**. The match PUT's write-through now also
+  refreshes `raw.normalPrice` (`mirrorWriteThrough.ts RAW_ONLY`), so a discount set here does not wait for a sync.
+  Whether the sync's list rows will carry `normalPrice` is the contract's word, not read.
+- **Partner fallback member rate** (`partnerStats.ts currentMatchPriceCents`, `fallbackRateCents`): the next match's
+  normal price. Read on our database 2026-12-31: for all 47 venues with linked fields the new function returned the
+  same cents as the old formula (22 have a rate).
+- **Cancel preview and its change_log line** (`creditsModel.ts cancelCreditCents`): the sum of `totalAmount +
+  creditAmount` over real bookings with `paidStatus` FREE or PAID, the sum the backend's cancel credits (the "Match we
+  cancelled" entry above). Null, and no dollar figure, when a PAID row carries no `totalAmount`. The count is
+  unchanged (it still counts a WAITING row). `perPlayerCents` is still sent for the staff app.
+- **Credit everyone on an already cancelled match** says how many players the cancel credited and no dollar figure.
+  What a cancelled match's roster rows say about amounts after the cancel is UNKNOWN (not read).
+- **Disputes evidence** (`disputesModel.ts chargedSpotPriceCents`): "match price" is the booking's own `amount` per
+  spot it bought (PLAYER row plus its GUEST rows), left out when it does not divide or there is no amount.
+- **A match keeps only its price now, and a booking does not record the price it was sold at.** The only record of an
+  earlier discounted price is `change_log`: landed PUTs whose `changes` name `discountedPrice` or `normalPrice`
+  (`matchDiscountServer.ts readDiscountPrices`, service client). Read 2026-12-31: 0 such rows; the same filter on
+  `registrationPrice` found 300, and those are never read. A discount changed outside the Clubhouse is not in it.
+  Used by the Gameday paid tile, Slate Review's Free split (guests' share only) and the partner simple page: a booking
+  under today's price is still paid when it paid EXACTLY a recorded discounted or normal price per spot.
+  NOT DECIDABLE: a host with guests whose amount fits both "everyone at an old price" and "guests only at today's
+  price" (host and two guests at $8 on a match back at $12 is $24, also two guests at $12); today's rule stands there.
+- **Contract re-read at the end:** its Changes now say a guest price equal to the normal price follows the discount
+  (agrees with `guestSpotPrice`), and that the offers match picker's rows carry `normalPrice` (passed on by
+  `offerMatchOpt`). It still says the Clubhouse "sends `registrationPrice` with every save"; the code sends the diff.

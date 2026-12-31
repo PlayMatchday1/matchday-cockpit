@@ -3,8 +3,16 @@
  * registrationPrice, a copy must start at the normal price with no discount, and an API without discounts must
  * get exactly the bodies it gets today. The match shapes are the contract's own examples (14301: $10.00 normal,
  * $7.00 discounted). Runtime assertions on what the functions return; nothing here reads the network. */
-import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, checkDiscountWrites, copyPrice, discountBefore, discountError, discountNotLanded,
-  discountOn, discountReadKeys, guestSpotPrice, hasDiscountSupport, priceView, priceWire } from "../src/lib/matchDiscount";
+import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, NORMAL_PRICE_SELECT, checkDiscountWrites, copyPrice, discountBefore, discountError, discountNotLanded,
+  discountOn, discountPricesFromLog, discountReadKeys, guestSpotPrice, hasDiscountSupport, paidAKnownPrice, priceView, priceWire, usualPrice, usualPriceCents } from "../src/lib/matchDiscount";
+import { computeWeeklyPayments, fallbackRateCents, type PartnerRegRow } from "../src/lib/partnerStats";
+import { cancelCreditCents, planCreditRun } from "../src/lib/creditsModel";
+import { chargedSpotPriceCents } from "../src/lib/disputesModel";
+import { buttonMatchNote, costCeiling, matchInfo, normalPriceOf, setPriceProblem } from "../src/lib/offersModel";
+import { classifyMatchSpots } from "../src/lib/gamedaySpots";
+import { guestsShareCents } from "../src/lib/slateFree";
+import { listPriceCents, redemptionStats } from "../src/lib/promoRedemptions";
+import { priceRange } from "../src/lib/publicSite";
 import { buildCopyBody, COPY_FIELDS } from "../src/lib/copyMatch";
 import { EDITABLE_KEYS, diffKeys, pick } from "../src/lib/matchEditModel";
 import { trimMatch } from "../src/lib/gamedayApiShape";
@@ -149,6 +157,164 @@ is("a guest price the same as the normal price, discount on: the discounted pric
 is("a guest price of its own, discount on: left as it is", guestSpotPrice({ ...ON, additionalSpotPrice: 500 }), 500);
 is("a guest price with no discount: left as it is", guestSpotPrice({ ...OFF, additionalSpotPrice: 1000 }), 1000);
 is("a guest price equal to the DISCOUNTED price: left as it is", guestSpotPrice({ ...ON, additionalSpotPrice: 700 }), 700);
+
+/* ── THE REST OF THE CLUBHOUSE (Ryan, 2026-12-31): the usual price where a page means the usual price, what was
+ * paid where it means money. Every block proves the no-discount case is exactly what it was. ── */
+
+console.log("the usual price");
+is("normal price while a discount is on", [usualPriceCents(800, 1200), usualPrice(ON)], [1200, 1000]);
+is("the price itself with none, or on an API without discounts", [usualPriceCents(800, null), usualPriceCents(800, undefined), usualPrice(OFF), usualPrice(OLD)], [800, 800, 1000, 1000]);
+is("no price at all stays no price", [usualPriceCents(null, null), usualPriceCents(undefined, undefined), usualPriceCents("", null)], [null, null, null]);
+is("a free match stays free", usualPriceCents(0, null), 0);
+is("the mirror's select reads the normal price out of the stored API row", NORMAL_PRICE_SELECT, "normal_price:raw->normalPrice");
+
+console.log("partner payouts: the fallback member rate");
+{
+  // The formula as it was before this change, verbatim.
+  const old = (registration_price: unknown) => { const c = Math.round(Number(registration_price)); return Number.isFinite(c) && c > 0 ? c : null; };
+  const prices: unknown[] = [];
+  for (let p = -200; p <= 6000; p += 37) prices.push(p);
+  prices.push(0, 1, 800, 899.5, "1200", null, undefined, "abc", 3900.4);
+  is("with no normal price the rate is the old formula, to the cent, for every price tried",
+    prices.filter((p) => fallbackRateCents({ registration_price: p, normal_price: null }) !== old(p) || fallbackRateCents({ registration_price: p }) !== old(p)).length, 0);
+  is("…and the check is not vacuous: most of those prices give a rate", prices.filter((p) => old(p) !== null).length > 150, true);
+  is("a discounted next match gives the NORMAL price", fallbackRateCents({ registration_price: 800, normal_price: 1200 }), 1200);
+  is("CONTROL: the discounted price is what the old formula would have paid on", old(800), 800);
+
+  // The whole payment, through the period engine, for a period with member spots and no drop-ins.
+  const reg = (over: Partial<PartnerRegRow>): PartnerRegRow => ({
+    user_id: "u1", email: "a@b.com", field: "Hattrick", match_start: "2026-09-10T19:00:00Z", match_canceled: false, player_canceled_at: null,
+    payment_type: "MEMBER", promocode: null, match_price_paid: 0, user_type: "PLAYER", match_api_id: 1, ...over,
+  });
+  const CFG = { revenueSharePct: 50, paymentStartDate: "2026-09-01", paymentDayOfWeek: 0, paymentCadence: "monthly" as const,
+    revenueModel: "flat_percentage" as const, revenueModelNext: "flat_percentage_with_members" as const, revenueModelFrom: "2026-09-01" };
+  const members = [reg({ user_id: "m1" }), reg({ user_id: "m2", match_api_id: 2 }), reg({ user_id: "m3", match_api_id: 3 })];
+  const period = (rate: number | null) => computeWeeklyPayments(members, [], { ...CFG, memberSpotRateCents: rate }, [], new Date("2026-09-30T12:00:00Z"))
+    .weeklyPayments.find((w) => w.weekStartDate === "2026-09-01")!;
+  const usual = period(fallbackRateCents({ registration_price: 1200, normal_price: null }));
+  const discounted = period(fallbackRateCents({ registration_price: 800, normal_price: 1200 }));
+  is("a discounted next match: the member rate is the normal $12.00", [discounted.memberRateCents, discounted.memberRateSource], [1200, { kind: "current" }]);
+  is("…3 member spots are worth $36.00, not $24.00", discounted.memberRevenue, 36);
+  is("…and the whole period is identical to the one with no discount", JSON.stringify(discounted), JSON.stringify(usual));
+  is("CONTROL: paid on the discounted price it would have differed", JSON.stringify(period(800)) === JSON.stringify(usual), false);
+  is("no discount: the period is identical to the old formula's", JSON.stringify(usual), JSON.stringify(period(old(1200))));
+}
+
+console.log("cancel a match: what those players really paid");
+{
+  const rows = [
+    { id: 1, userId: 11, paidStatus: "PAID", amount: 1200, totalAmount: 1299, creditAmount: 0 },      // paid before the discount
+    { id: 2, userId: 12, paidStatus: "PAID", amount: 800, totalAmount: 866, creditAmount: 0 },        // paid the discounted price
+    { id: 3, userId: 13, paidStatus: "PAID", amount: 800, totalAmount: 0, creditAmount: 800 },        // paid it all with credit
+    { id: 4, userId: 14, paidStatus: "FREE", amount: 0, totalAmount: 0, creditAmount: 0 },            // a member
+    { id: 5, userId: 15, paidStatus: "WAITING", amount: 800, totalAmount: 866, creditAmount: 0 },     // never settled
+    { id: 6, userId: 16, paidStatus: "PAID", amount: 800, totalAmount: 866, isCancelled: true },      // already left
+    { id: 7, userId: 17, paidStatus: "FREE", amount: 0, totalAmount: 0, isFakePlayer: true },         // a fake
+  ];
+  is("the sum of what the booked players paid: $12.99 + $8.66 + $8.00 credit", cancelCreditCents(rows), 1299 + 866 + 800);
+  is("CONTROL: players x today's price would have said something else", 5 * 800 === cancelCreditCents(rows), false);
+  is("it is the same sum Credit everyone pays those players", planCreditRun(rows.filter((r) => r.paidStatus !== "WAITING")).totalCents, cancelCreditCents(rows));
+  is("nobody booked: $0", cancelCreditCents([]), 0);
+  is("only members: $0", cancelCreditCents([rows[3]]), 0);
+  is("a PAID row with no amount: not known, so no dollar figure", cancelCreditCents([rows[0], { id: 9, userId: 19, paidStatus: "PAID" }]), null);
+}
+
+console.log("disputes: the price that player was charged");
+is("one spot: its own amount", chargedSpotPriceCents(1200, "PLAYER", 0), 1200);
+is("a host with two guests at $8.00: $8.00 a spot", chargedSpotPriceCents(2400, "PLAYER", 2), 800);
+is("an amount that does not divide by the spots: left out", chargedSpotPriceCents(2500, "PLAYER", 2), null);
+is("no amount, $0, or a guest's own row: left out", [chargedSpotPriceCents(null, "PLAYER", 0), chargedSpotPriceCents(0, "PLAYER", 0), chargedSpotPriceCents(800, "GUEST", 0)], [null, null, null]);
+is("an additional spot: its own amount", chargedSpotPriceCents(800, "ADDITIONAL_SPOT", 3), 800);
+
+console.log("offers: normally, and the cost ceiling");
+{
+  const mo = (x: object) => ({ id: 1, name: "Onion Creek", startLocal: "2027-01-05T19:00", fieldId: 7, fieldTitle: "Onion Creek", fieldCover: null, cityId: 1,
+    price: 1200, players: 11, maxPlayers: 16, minPlayers: 10, upcoming: true, ...x });
+  const plain = mo({}), disc = mo({ price: 800, normalPrice: 1200 }), nullNormal = mo({ normalPrice: null });
+  is("normalPriceOf", [normalPriceOf(plain), normalPriceOf(disc), normalPriceOf(nullNormal)], [1200, 1200, 1200]);
+  is("a discounted match reads Normally $12, not $8", matchInfo(disc).startsWith("Normally $12 "), true);
+  is("no discount: the line is exactly what it was", [matchInfo(plain), matchInfo(nullNormal)], [matchInfo(mo({})), matchInfo(mo({}))]);
+  is("CONTROL: the same line at the discounted price would read $8", matchInfo(mo({ price: 800 })).startsWith("Normally $8 "), true);
+  is("the button note too", [buttonMatchNote(disc).startsWith("Normally $12 "), buttonMatchNote(plain) === buttonMatchNote(nullNormal)], [true, true]);
+  const f = { dealType: "PERCENT_OFF", dealAmount: 50, audienceMode: "PLAYERS", cityIds: [], scope: "ANY", appliesFieldIds: [], usesPerPlayer: 1, maxRedemptions: null } as never;
+  const count = { count: 10, heldBack: 0, players: 10, mostItCanCost: null } as never;
+  is("the ceiling is worked out at the normal price", costCeiling(f, count, [disc as never]), { cents: 600 * 10, basis: "at today's top price of $12" });
+  is("…the same as with no discount", costCeiling(f, count, [disc as never]), costCeiling(f, count, [plain as never]));
+  is("CONTROL: at the discounted price it would have been lower", costCeiling(f, count, [mo({ price: 800 }) as never])?.cents, 400 * 10);
+  is("a set price is still checked against what the match costs now", [setPriceProblem({ dealType: "SET_PRICE", dealAmount: 900 } as never, disc) !== null,
+    setPriceProblem({ dealType: "SET_PRICE", dealAmount: 700 } as never, disc)], [true, null]);
+  is("…and with no discount the message is exactly what it was", setPriceProblem({ dealType: "SET_PRICE", dealAmount: 1300 } as never, plain),
+    "That is above this match's normal $12. Set it at or below that.");
+}
+
+console.log("past discounted prices, from the change log");
+{
+  const log = [
+    { match_id: 14301, changes: [{ key: "discountedPrice", before: null, after: 700 }] },                       // set
+    { match_id: 14301, changes: [{ key: "discountedPrice", before: 700, after: 800 }, { key: "name", before: "a", after: "b" }] }, // changed
+    { match_id: 14301, changes: [{ key: "discountedPrice", before: 800, after: null }, { key: "normalPrice", before: 1000, after: 1200 }] }, // cleared
+    { match_id: 14302, changes: [{ key: "registrationPrice", before: 900, after: 1100 }] },                     // an ordinary price edit
+    { match_id: 14303, changes: [{ key: "minPlayerCount", before: 8, after: 10 }] },
+    { match_id: 14304, changes: "not a list" },
+  ];
+  const past = discountPricesFromLog(log);
+  is("every discounted and normal price the match has had", past.get(14301), [700, 800, 1000, 1200]);
+  is("an ordinary price edit is NOT read: no verdict changes without a discount", [past.has(14302), past.has(14303), past.has(14304)], [false, false, false]);
+  is("paid exactly a known price, per spot", [paidAKnownPrice(700, 1, past.get(14301)), paidAKnownPrice(1600, 2, past.get(14301))], [true, true]);
+  is("an amount in between is not evidence", [paidAKnownPrice(750, 1, past.get(14301)), paidAKnownPrice(1500, 2, past.get(14301))], [false, false]);
+  is("nothing known, nothing paid, no spots: never", [paidAKnownPrice(700, 1, undefined), paidAKnownPrice(700, 1, []), paidAKnownPrice(0, 1, [700]), paidAKnownPrice(700, 0, [700])], [false, false, false, false]);
+}
+
+console.log("Gameday paid spots");
+{
+  const L = { fakeUsers: new Set<number>(), memberAt: () => false, codeOf: () => "" };
+  const players = [
+    { id: 1, userId: 11, paidStatus: "PAID", userType: "PLAYER", amount: 700 },      // paid the discounted $7.00
+    { id: 2, userId: 12, paidStatus: "PAID", userType: "PLAYER", amount: 1000 },     // paid the normal $10.00
+    { id: 3, userId: 13, paidStatus: "PAID", userType: "PLAYER", amount: 500 },      // paid less than any price it had
+    { id: 4, userId: 14, paidStatus: "PAID", userType: "PLAYER", amount: 1400 },     // host and a guest at $7.00 each
+    { id: 5, userId: 14, paidStatus: "PAID", userType: "GUEST", amount: 0 },
+  ];
+  const on = { id: 14301, startDateUtc: "2027-01-06T01:00:00.000Z", registrationPrice: 700, normalPrice: 1000, players };
+  const cleared = { id: 14301, startDateUtc: "2027-01-06T01:00:00.000Z", registrationPrice: 1000, normalPrice: null, players };
+  const tally = (s: { paid: number; below: number }) => [s.paid, s.below];
+  is("while the discount is on: discounted and normal payers are paid", tally(classifyMatchSpots(on, L)), [4, 1]);
+  is("after it is cleared, on today's price alone: they read below (the fault)", tally(classifyMatchSpots(cleared, L)), [1, 4]);
+  const withPast = { ...L, pastPrices: (id: number) => (id === 14301 ? [700, 1000] : undefined) };
+  is("after it is cleared, with the recorded discounted price: paid again", tally(classifyMatchSpots(cleared, withPast)), [4, 1]);
+  is("…and the one who paid less than any price is still below", classifyMatchSpots(cleared, withPast).belowBookings.map((b) => b.bookingId), [3]);
+  is("no record for the match: exactly today's verdicts", JSON.stringify(classifyMatchSpots(cleared, { ...L, pastPrices: () => undefined })), JSON.stringify(classifyMatchSpots(cleared, L)));
+  is("a guest spot at a guest price equal to the normal price, discount on: paid at the discounted price",
+    tally(classifyMatchSpots({ ...on, additionalSpotPrice: 1000, players: [{ id: 9, userId: 19, paidStatus: "PAID", userType: "ADDITIONAL_SPOT", amount: 700 }] }, L)), [1, 0]);
+}
+
+console.log("Slate Review: what a host's guests cost");
+is("no guests: nothing", guestsShareCents(1200, 0, 1200, [800]), 0);
+is("no other price known: today's rule", [guestsShareCents(2400, 2, 1200, []), guestsShareCents(2400, 2, 1200, null), guestsShareCents(999, 2, 1200, undefined)], [2400, 2400, 2400]);
+is("the amount fits today's price: today's rule, whatever else is known", [guestsShareCents(3600, 2, 1200, [800]), guestsShareCents(2400, 2, 1200, [800])], [2400, 2400]);
+is("NOT DECIDABLE: host and two guests at a discounted $8.00 is $24.00, which is also two guests at today's $12.00; today's rule stands and the host reads as not paying",
+  2400 - guestsShareCents(2400, 2, 1200, [800, 1200]), 0);
+is("host and ONE guest at a discounted $8.00, price back at $12.00: the host paid", 1600 - guestsShareCents(1600, 1, 1200, [800]), 800);
+is("CONTROL: on today's price alone that host read as not paying", 1600 - 1 * 1200 > 0, true);
+is("host free by an offer, one guest at $12.00, match now discounted to $8.00: the host did not pay", 1200 - guestsShareCents(1200, 1, 800, [1200]), 0);
+is("CONTROL: on today's price alone that host read as paying $4.00", 1200 - 1 * 800, 400);
+is("an amount that fits both readings of other prices: today's rule", guestsShareCents(1600, 1, 1200, [800, 1600]), 1200);
+is("an amount that fits nothing: today's rule", guestsShareCents(1750, 1, 1200, [800]), 1200);
+
+console.log("Promo Codes: list price");
+{
+  const mm = (reg: number | null, normal?: unknown) => ({ api_id: 1, start_date: "2026-12-01T19:00:00.000Z", is_cancelled: false, registration_price: reg, normal_price: normal });
+  is("a discounted match counts at its normal price", listPriceCents(mm(800, 1200)), 1200);
+  is("no discount: the price, as before", [listPriceCents(mm(800, null)), listPriceCents(mm(800)), listPriceCents(mm(null)), listPriceCents(undefined)], [800, 800, 0, 0]);
+  const use = { api_id: 5, user_id: 9, match_api_id: 1, is_cancelled: false, canceled_at: null, paid_status: "FREE", deleted_at: null } as never;
+  const worth = (m: ReturnType<typeof mm>) => redemptionStats([use], new Map([[1, m]]), "2026-12-31T12:00:00").worthCents;
+  is("the tile's total uses it", [worth(mm(800, 1200)), worth(mm(1200, null))], [1200, 1200]);
+}
+
+console.log("the public website's price range");
+is("a discounted match counts at its normal price", priceRange([{ registration_price: 800, normal_price: 1200 }, { registration_price: 1500 }]), { min: 1200, max: 1500 });
+is("no discount: the range it always was", priceRange([{ registration_price: 800, normal_price: null }, { registration_price: 1500 }]), { min: 800, max: 1500 });
+is("CONTROL: under $5 is still left out", priceRange([{ registration_price: 400 }, { registration_price: 900 }]), { min: 900, max: 900 });
 
 console.log(`\ndiscounted-price: ${pass} passed, ${fails.length} failed`);
 if (fails.length || pass === 0) process.exit(1);

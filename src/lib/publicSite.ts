@@ -33,6 +33,7 @@
 // link joins a linked field of the SAME city at the IDENTICAL coordinates (same place, same pin);
 // otherwise it stands alone under its own title.
 
+import { usualPriceCents } from "./matchDiscount";
 import { venueTown, type TownSource } from "./publicSiteTown";
 import { groupIntoUnits, type VenueLink } from "./venueUnits";
 import { venueCategory } from "./venueResolver";
@@ -58,6 +59,8 @@ export type MatchRow = {
   /** LOCAL WALL CLOCK, like start_date; sliced, never parsed. Null when MatchDay has none. */
   end_date?: string | null;
   registration_price: number | string | null; max_player_count: number | null;
+  /** raw.normalPrice: the normal price while the match has a discounted price (matchDiscount.ts). */
+  normal_price?: unknown;
   /** _count.players from the LIST endpoint: every occupied spot, real and fake, i.e. what a player sees as taken. */
   player_count?: number | null;
   team_count: number | null;
@@ -202,8 +205,11 @@ export function isRegularPlayListing(title: string, countsAsRegularPlay: boolean
   if (countsAsRegularPlay) return true;
   return venueCategory(title) === "regular" && !/\bdiscount(ed)?\b/i.test(title) && !/\bpremier\b/i.test(title);
 }
-export function priceRange(ms: readonly Pick<MatchRow, "registration_price">[]): { min: number; max: number } | null {
-  const ps = ms.map((m) => num(m.registration_price)).filter((p): p is number => p != null && p >= MIN_RANGE_PRICE_CENTS);
+/* THE RANGE IS USUAL PRICES (Ryan, 2026-12-31): a match with a discounted price counts at its normal price,
+ * so one discount does not become a venue's or a city's "from". Each match in next_14_days still carries the
+ * price a player pays now. */
+export function priceRange(ms: readonly Pick<MatchRow, "registration_price" | "normal_price">[]): { min: number; max: number } | null {
+  const ps = ms.map((m) => num(usualPriceCents(num(m.registration_price), m.normal_price))).filter((p): p is number => p != null && p >= MIN_RANGE_PRICE_CENTS);
   return ps.length ? { min: Math.min(...ps), max: Math.max(...ps) } : null;
 }
 

@@ -12,6 +12,7 @@
 // A raw match count gets those wrong in the one city where it matters.
 //
 // Reads mdapi_matches read-only. Reaches the MatchDay API nowhere. Touches no cost path.
+import { NORMAL_PRICE_SELECT, usualPriceCents } from "@/lib/matchDiscount";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { authenticateCapability } from "@/lib/capabilityAuth";
@@ -62,7 +63,7 @@ async function ourSupplyForWindow(
     const out: Record<string, unknown>[] = [];
     for (let off = 0; ; off += 1000) {
       const { data, error } = await sb.from("mdapi_matches")
-        .select("api_id, field_id, max_player_count, registration_price")
+        .select(`api_id, field_id, max_player_count, registration_price, ${NORMAL_PRICE_SELECT}`)
         .eq("is_cancelled", false).is("deleted_at", null)
         .gte("start_date", `${startIso}T00:00:00Z`).lte("start_date", `${endIso}T23:59:59Z`)
         .order("api_id")   // paged: a unique sort, or a page break can skip one row and repeat another
@@ -83,7 +84,8 @@ async function ourSupplyForWindow(
     const cur = byVenue.get(vid) ?? { spots: 0, matches: 0, priceFloorCents: null };
     cur.spots += Number(r.max_player_count) || 0;
     cur.matches += 1;
-    const p = r.registration_price == null ? null : Number(r.registration_price);
+    // Our USUAL price: a one-off discounted match must not become the venue's floor (Ryan, 2026-12-31).
+    const p = usualPriceCents(r.registration_price, (r as { normal_price?: unknown }).normal_price);
     /* THE FLOOR, NOT THE AVERAGE. "Do they undercut us" is a question about the cheapest thing a
      * player can buy from us, which is what a competitor's own floor is compared against. A zero
      * is a free match, not a missing price, so it counts. */

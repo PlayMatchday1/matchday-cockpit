@@ -170,3 +170,56 @@ export function guestSpotPrice(m: Data): number {
   if (discountOn(m) && Number(spot) === Number(m![NORMAL_PRICE_KEY])) return price;
   return Number(spot);
 }
+
+/* ── THE USUAL PRICE, AND WHAT WAS REALLY PAID (Ryan, 2026-12-31) ────────────────────────────────────────
+ * One rule for every page: where a page means the match's USUAL price it uses the normal price (normalPrice
+ * while a discount is on, otherwise registrationPrice); where it means money it uses what each player paid.
+ * Both helpers below return exactly registrationPrice when there is no normal price, so every reader behaves
+ * as it did before discounts until the backend sends one. */
+
+/** The select fragment that brings the normal price out of our copy of a match (mdapi_matches.raw keeps the
+ *  API row; there is no column). Null on a row synced from an API without discounts, and with no discount. */
+export const NORMAL_PRICE_SELECT = "normal_price:raw->normalPrice";
+
+/** The usual price in cents from a mirror row's two values. `normal` is NORMAL_PRICE_SELECT's value. */
+export function usualPriceCents(registration: unknown, normal: unknown): number | null {
+  if (typeof normal === "number" && Number.isFinite(normal)) return normal;
+  if (registration === null || registration === undefined || registration === "") return null;
+  const n = Number(registration);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** The usual price of a match as the API sent it. */
+export function usualPrice(m: Data): number | null {
+  return usualPriceCents(m?.registrationPrice, m?.[NORMAL_PRICE_KEY]);
+}
+
+/* A PLAYER WHO PAID A DISCOUNTED PRICE PAID, ALSO AFTER THE DISCOUNT IS CLEARED OR CHANGED. A match keeps only
+ * its price now, and a booking does not record the price it was sold at. The one record of an earlier
+ * discounted price is our own change_log: every discount set, changed or cleared through the Clubhouse is a
+ * row whose `changes` carry the discounted and the normal price before and after. Those are the prices
+ * below; a price change made anywhere else is not in them, and a match with no such row has none, so its
+ * bookings are judged exactly as before. Only the two discount keys are read, never registrationPrice: an
+ * ordinary price edit must not change any verdict. */
+export type LoggedChange = { key?: unknown; before?: unknown; after?: unknown };
+export function discountPricesFromLog(rows: readonly { match_id?: unknown; changes?: unknown }[]): Map<number, number[]> {
+  const out = new Map<number, Set<number>>();
+  for (const r of rows) {
+    const id = Number(r.match_id);
+    if (!Number.isFinite(id) || !Array.isArray(r.changes)) continue;
+    for (const c of r.changes as LoggedChange[]) {
+      if (c?.key !== DISCOUNTED_PRICE_KEY && c?.key !== NORMAL_PRICE_KEY) continue;
+      for (const v of [c.before, c.after]) {
+        if (typeof v === "number" && Number.isInteger(v) && v > 0) (out.get(id) ?? out.set(id, new Set()).get(id)!).add(v);
+      }
+    }
+  }
+  return new Map([...out].map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
+}
+
+/** `paidCents` for `spots` spots is EXACTLY one of the prices this match is known to have been sold at, per
+ *  spot. Exact, not "at least": an amount in between is not evidence of anything. */
+export function paidAKnownPrice(paidCents: number, spots: number, prices: readonly number[] | null | undefined): boolean {
+  if (!prices || prices.length === 0 || !(spots > 0) || !Number.isFinite(paidCents) || paidCents <= 0) return false;
+  return prices.some((p) => p > 0 && p * spots === Math.round(paidCents));
+}

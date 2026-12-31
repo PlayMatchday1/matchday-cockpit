@@ -32,6 +32,7 @@ import { apiGet, StageHostGuardError, StageConfigError } from "@/lib/matchdaySta
 import { fetchVenueMaxPlayers, trimMatch, withVenueMaxPlayers, apiCityNameOf, type Raw } from "@/lib/gamedayApiShape";
 import { readAppRows } from "@/lib/appPillLive";
 import { withSpots } from "@/lib/gamedaySpots";
+import { loadDiscountPrices } from "@/lib/matchDiscountServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -89,7 +90,7 @@ export async function GET(req: Request) {
     /* AND ONLY THEN the venue join — one query, applied to what the scope already allowed. */
     const decorated = withVenueMaxPlayers(scoped, await fetchVenueMaxPlayers(auth.supabase));
     // Who holds each spot, as on /match-ops/gameday — counts only, after the scope.
-    const { matches: withCounts, spotsError } = await withSpots(auth.supabase, decorated, out);
+    const { matches: withCounts, spotsError } = await withSpots(auth.supabase, decorated, out, (ids) => loadDiscountPrices(ids));
     /* WHAT PLAYERS SEE (the APP pill): the player list's own rows for the matches still to come among the ones this
      * answer already holds, read once for the day after the scope, never per row (src/lib/appPillLive.ts). */
     const nowMs = Date.now();

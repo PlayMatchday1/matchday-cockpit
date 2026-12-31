@@ -29,6 +29,7 @@ import "server-only";
 // Daily paid + Members + Promo = Total spots by construction, and a period's match revenue is
 // checked against the period's revenue; a mismatch is surfaced, never hidden.
 
+import { paidAKnownPrice } from "./matchDiscount";
 import type { PartnerConfig, PartnerPaymentInfo, PartnerRegRow, MemberRateSource } from "./partnerStats";
 import type { PartnerGrains } from "./partnerGrain";
 import { derivePeriodRow } from "./partnerDashboardView";
@@ -42,7 +43,9 @@ const dayText = (ymd: string) => `${MONS[Number(ymd.slice(5, 7)) - 1]} ${Number(
 const chicagoYmd = (instant: Date | string) =>
   new Intl.DateTimeFormat("en-CA", { timeZone: CHI, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(instant));
 
-export type MatchMeta = { apiId: number; startWall: string; startUtc: string | null; priceCents: number | null; cancelled: boolean };
+export type MatchMeta = { apiId: number; startWall: string; startUtc: string | null; priceCents: number | null; cancelled: boolean;
+  /** The discounted and normal prices this match is recorded to have had (matchDiscount.ts). Absent: none known. */
+  pastPrices?: readonly number[] };
 
 export type SimpleMatchRow = {
   apiId: number; periodKey: string;
@@ -115,9 +118,13 @@ function matchRowsFor(rows: PartnerRegRow[], metas: Map<number, MatchMeta>, peri
     const hostOf = new Map<string, PartnerRegRow>();
     for (const r of list) if (r.user_type !== "GUEST") hostOf.set(String(r.user_id), r);
     const spotsBought = (host: PartnerRegRow) => 1 + list.filter((g) => g.user_type === "GUEST" && String(g.user_id) === String(host.user_id) && !isCancelledRow(g)).length;
+    /* ...or exactly a discounted (or normal) price this match is recorded to have had, for every spot: a
+     * player who paid a discounted price is a daily paid player, also after the discount is cleared or
+     * changed (Ryan, 2026-12-31). With no such record this is the test it always was. */
     const fullPrice = (host: PartnerRegRow) =>
       priceCents == null ? (host.match_price_paid ?? 0) > 0
-        : Math.round(((Number(host.match_price_paid ?? 0) * 100) / spotsBought(host))) >= priceCents;
+        : Math.round(((Number(host.match_price_paid ?? 0) * 100) / spotsBought(host))) >= priceCents
+          || paidAKnownPrice(Math.round(Number(host.match_price_paid ?? 0) * 100), spotsBought(host), meta?.pastPrices);
 
     let daily = 0, members = 0, promo = 0;
     for (const r of counted) {

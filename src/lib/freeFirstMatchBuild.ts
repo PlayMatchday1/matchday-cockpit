@@ -10,6 +10,7 @@
  * view's exclusions are applied here instead: fake bookings, WAITING, deleted rows, cancelled or
  * deleted matches, growth_internal_account, and a re-registered player's accounts as one person. */
 
+import { usualPriceCents } from "./matchDiscount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectAll } from "./supabasePagination";
 import { addDays, chicagoYmd, chicagoToday, wallClockYmd } from "./weekBuckets";
@@ -99,7 +100,7 @@ export async function buildFreeFirstMatch(sb: SupabaseClient): Promise<Base> {
   }
 
   // ── 3. THE MATCHES: every live match from the baseline on, upcoming included ─────────────────
-  const matchCols = "api_id, start_date, city_identifier, field_id, field_title, registration_price, is_free_member, max_player_count, player_count, ffe:raw->firstMatchFreeEnabled, currency:raw->>currency, start_utc:raw->>startDateUtc";
+  const matchCols = "api_id, start_date, city_identifier, field_id, field_title, registration_price, is_free_member, max_player_count, player_count, ffe:raw->firstMatchFreeEnabled, normal_price:raw->normalPrice, currency:raw->>currency, start_utc:raw->>startDateUtc";
   const matchRows = await selectAll<Row>(() =>
     sb.from("mdapi_matches").select(matchCols).is("deleted_at", null).eq("is_cancelled", false)
       .gte("start_date", `${matchesFrom}T00:00:00`).order("api_id"));
@@ -117,7 +118,8 @@ export async function buildFreeFirstMatch(sb: SupabaseClient): Promise<Base> {
       booked: num(r.player_count), cap: r.max_player_count == null ? null : num(r.max_player_count),
       fieldMax: fieldId == null ? null : fieldMaxById.get(fieldId) ?? null,
       // DOLLARS ONLY: Warsaw is złoty. A match with no currency in raw is read as dollars.
-      priceCents: r.currency == null || String(r.currency).toLowerCase() === "usd" ? num(r.registration_price) : null,
+      // The match's USUAL price: its normal price while it has a discounted one (Ryan, 2026-12-31; matchDiscount.ts).
+      priceCents: r.currency == null || String(r.currency).toLowerCase() === "usd" ? num(usualPriceCents(r.registration_price, r.normal_price)) : null,
       ffe: typeof r.ffe === "boolean" ? r.ffe : null,
       freeMember: r.is_free_member === true,
     });

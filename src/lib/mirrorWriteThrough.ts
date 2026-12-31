@@ -73,7 +73,10 @@ const COLUMN: Record<string, string> = {
 };
 
 /** Written keys the mirror keeps only inside `raw` (no column). See refreshMatchMirror. */
-const RAW_ONLY: readonly string[] = ["firstMatchFreeEnabled"];
+/* normalPrice (the discounted price, matchDiscount.ts): pages that mean a match's usual price read it from raw,
+ * so a discount set, changed or cleared here must not wait for the next sync. The PUT route passes it in
+ * `keys` whenever a discount key was sent (discountReadKeys). */
+const RAW_ONLY: readonly string[] = ["firstMatchFreeEnabled", "normalPrice"];
 
 /* NOT MIRRORED, AND DELIBERATELY SO — every one of these is a field the app can write for which
  * mdapi_matches has NO column, so there is nothing to go stale:

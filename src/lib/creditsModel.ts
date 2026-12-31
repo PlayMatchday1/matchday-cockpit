@@ -179,6 +179,24 @@ const cents = (v: unknown): number => {
 export const creditOwedCents = (r: MoneyRosterRow): number =>
   Math.max(0, cents(r.totalAmount) + cents(r.creditAmount));
 
+/* WHAT A MATCH CANCEL WILL CREDIT, FROM WHAT THOSE PLAYERS PAID (Ryan, 2026-12-31). MatchDay's cancel credits
+ * every real booking still on the match with paidStatus FREE or PAID its totalAmount + creditAmount
+ * (docs/matchday-api-facts.md, "Match we cancelled"): the same sum as creditOwedCents, over the same rows. It
+ * was stated as players x the match's price, which a discount (or a promo, or a member) makes wrong.
+ * NULL WHEN IT CANNOT BE KNOWN: a PAID row that carries no totalAmount. The screen then gives the number of
+ * players and no dollar figure, never a guess. */
+export function cancelCreditCents(rows: readonly MoneyRosterRow[]): number | null {
+  let total = 0;
+  for (const r of rows ?? []) {
+    if (r.isFakePlayer === true || r.user?.isFakePlayer === true) continue;
+    if (r.isCancelled === true || r.canceledAt != null) continue;
+    if (r.paidStatus !== "PAID" && r.paidStatus !== "FREE") continue;
+    if (r.paidStatus === "PAID" && (r.totalAmount === null || r.totalAmount === undefined || !Number.isFinite(Number(r.totalAmount)))) return null;
+    total += creditOwedCents(r);
+  }
+  return total;
+}
+
 export const rosterUserId = (r: MoneyRosterRow): number | null => {
   const id = r.userId ?? r.user?.id ?? null;
   const n = Number(id);

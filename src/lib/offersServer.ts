@@ -159,6 +159,8 @@ export async function readCampaign(id: number): Promise<Campaign | null> {
 type ApiMatch = {
   id: number; name: string; startDate: string; startDateUtc: string; isCancelled: boolean; fieldId: number | null;
   registrationPrice: number; maxPlayerCount: number; minPlayerCount: number;
+  /** The normal price while a discount is on; null with none; absent on an API without discounts. */
+  normalPrice?: number | null;
   field?: { title: string; cityId: number; cover?: string | null } | null; coverUrl?: string | null; _count?: { players: number };
 };
 export function matchOpt(m: ApiMatch, now = Date.now()): MatchOpt {
@@ -166,6 +168,7 @@ export function matchOpt(m: ApiMatch, now = Date.now()): MatchOpt {
     id: m.id, name: m.name, startLocal: wallFromMatch(m.startDate), fieldId: m.fieldId, fieldTitle: m.field?.title ?? null, fieldCover: m.coverUrl ?? m.field?.cover ?? null,
     cityId: m.field?.cityId ?? null, price: m.registrationPrice, players: m._count?.players ?? 0,
     maxPlayers: m.maxPlayerCount, minPlayers: m.minPlayerCount, upcoming: !m.isCancelled && Date.parse(m.startDateUtc) > now,
+    ...(typeof m.normalPrice === "number" ? { normalPrice: m.normalPrice } : {}),
   };
 }
 // THE MATCH LIST (GET admin/offers/matches): upcoming and not cancelled, soonest first, in the picker's
