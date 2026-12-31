@@ -403,11 +403,11 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
     let retry: string | null = null;
     const result = await runDraft({
       ...deps, threadId, requestedBy: null, regenerate, now: () => now, hasKey: true, repairNote,
-      async afterDraft({ draftId, output, context, msgs: all, linkMiss, guestPass }) {
+      async afterDraft({ draftId, output, context, msgs: all, linkMiss, guestPass, receipts }) {
         decided = true;
         const lastInbound = lastInboundOf(all);
         const windowClosed = whatsappWindowExpired(channel, lastInbound?.sent_at ?? null, now);
-        const d = decideAutoSend(output, { context, guestPass, msgs: all, linkMiss, windowClosed, staffOwns }, effective);
+        const d = decideAutoSend(output, { context, guestPass, receipts, msgs: all, linkMiss, windowClosed, staffOwns }, effective);
         await store(draftId, d);
         if (!live) return;
         if (liveReported) {

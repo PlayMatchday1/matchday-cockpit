@@ -714,6 +714,38 @@ through · fix it to keep your turn".
 **"You weren't booked".** The match filled before the payment went through. That payment is
 refunded to the card in full. This is the only card refund there is for a match.
 
+### 2.12b Receipts and invoices (category receipt)
+
+**What players wrote**
+- "Can I get a receipt for last night's match?"
+- "I need an invoice for my membership for work."
+
+**The rule (Ryan, 2026-12-31).** The bot sends the player their own receipt as a link: the Stripe
+receipt for a match payment, the Stripe invoice for a membership charge. Follow `receipts` in PLAYER
+CONTEXT and nothing else.
+
+- A link goes only to the phone number on the player's own MatchDay account. A phone number or an
+  email typed in the chat is never proof. A chat with no account, or a number on more than one
+  account, sends nothing and goes to a person.
+- A match they name: that match's payment. A month they name: that month's membership charge.
+  Nothing named: the most recent payment. Only recent payments are listed; an older one goes to
+  a person.
+- A spot paid fully with MatchDay credit has no card receipt. Say so: there was no card charge.
+- A spot paid partly with credit: the receipt shows the amount charged to the card. Say that amount.
+- A refund shows on the same receipt.
+- The link expires. Tell the player to open it and save it in the next few days. They can ask
+  again for a fresh one.
+- Never say a receipt was emailed or will be emailed: receipts are not emailed. Don't say we never
+  email anything either: a refund does send an email.
+- The extra amount on a payment is the "service fee", never "tax" (rule 6).
+
+**Suggested answer**
+> Here's your receipt for Tuesday's match at [field], $12.99 on your card: {receipt:R1}. The link
+> expires, so open it and save it in the next few days.
+
+> That spot was paid with MatchDay credit, so there was no card charge and there's no card
+> receipt for it.
+
 ### 2.13 Account and app problems: about 25 requests
 
 Topics: OTP not arriving, a different phone or deleted account, password, delete account, app

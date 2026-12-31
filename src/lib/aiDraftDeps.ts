@@ -26,6 +26,7 @@ import { type CitySource, type CutShort } from "@/lib/aiDraftPolicy";
 import { membershipChargeFromMirror, priorMembershipRefundAny } from "@/lib/membershipRefund";
 import { loadGuestPassFacts } from "@/lib/guestPassLoad";
 import { decideGuestPass } from "@/lib/guestPass";
+import { loadReceiptItems } from "@/lib/receiptsStripe";
 
 const ENV = FULL_EDITOR_ENV;
 const ANTHROPIC_BASE_URL = `https://${ANTHROPIC_HOST}`;
@@ -62,6 +63,16 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       const r = await supabase.from("mdapi_users").select("id", { count: "exact", head: true }).in("phone_number", [threadPhone, ...(national ? [national] : [])]);
       return r.error ? null : r.count ?? null;
     },
+
+    // RECEIPTS: the accounts on the number this chat WRITES FROM. Never a number typed in the chat.
+    async accountsOnThreadPhone() {
+      if (!threadPhone) return [];
+      const national = toNationalDigits(threadPhone);
+      const r = await supabase.from("mdapi_users").select("id").in("phone_number", [threadPhone, ...(national ? [national] : [])]).limit(5);
+      if (r.error) throw new Error(r.error.message);
+      return (r.data ?? []) as { id: number }[];
+    },
+    loadReceipts: (playerId) => loadReceiptItems(supabase, playerId),
 
     async draftFlags(draftId) {
       const r = await supabase.from("crm_ai_drafts").select("staff_notes").eq("id", draftId).eq("thread_id", threadId).maybeSingle();

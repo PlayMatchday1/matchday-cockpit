@@ -33,6 +33,7 @@ import {
 } from "@/lib/aiDraftPolicy";
 import { CITY_SCOPES } from "@/lib/cityScope";
 import { guestCodeToFill, type GuestPassAnswer } from "@/lib/guestPass";
+import { asksForReceipt, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
 import { staffConfirmedMembership } from "@/lib/aiDraftAction";
 
 export const RELINKED_NOTE = "Relinked: the question didn't fit the old account, and the player sent this one's details.";
@@ -154,6 +155,10 @@ export type DraftDeps = {
   repairNote?: string | null;
   /** Called ONLY for a confirmed thread: an unconfirmed one sends no account data at all. */
   loadContext: (thread: { player_id: number | null; match_ambiguous: boolean }) => Promise<{ ctx: DraftContextIn; keys: string[] } | { forbidden: true }>;
+  /** Every account whose phone is the number this chat writes from (never a typed one). Throws when unreadable. */
+  accountsOnThreadPhone?: () => Promise<{ id: number }[]>;
+  /** The player's receipt list, read from Stripe now (src/lib/receiptsStripe). Throws when it can't be read. */
+  loadReceipts?: (playerId: number) => Promise<ReceiptItem[]>;
   /** When players in a city are charged, from its upcoming matches in our copy. Optional: without it the rule is unknown. */
   loadPaymentRule?: (cityCode: string) => Promise<PaymentRule>;
   /** Every non-deleted match whose WALL CLOCK start_date is in [fromWall, toWall), all cities. */
@@ -174,7 +179,7 @@ export type DraftDeps = {
   /** The guest pass answer for a confirmed account (src/lib/guestPassLoad). Absent = guest passes go to a person. */
   loadGuestPass?: (a: { playerId: number; membership: DraftContextIn["membership"]; staffConfirmed: boolean }) => Promise<GuestPassAnswer>;
   /** Called with what the decision needs, after a guarded draft is stored. The auto-send tick uses it. */
-  afterDraft?: (d: { draftId: string; output: DraftOutput; context: DraftContext; msgs: DraftMsg[]; linkMiss: LinkSuggestion | null; guestPass: GuestPassAnswer | null }) => Promise<void>;
+  afterDraft?: (d: { draftId: string; output: DraftOutput; context: DraftContext; msgs: DraftMsg[]; linkMiss: LinkSuggestion | null; guestPass: GuestPassAnswer | null; receipts?: ReceiptAnswer | null }) => Promise<void>;
 };
 
 // What makes a guest pass check worth reading: our database only, so a wide net costs nothing at MatchDay.
@@ -338,6 +343,26 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     keys = [...keys, `guest_pass:${ctxIn.guestPass.kind}`];
   }
 
+  // RECEIPTS (Ryan, 2026-12-31): worked out here so the model only reads the answer, and never a link. Stripe
+  // is read only when a player asks AND the number they write from is the phone on the linked account.
+  if (asksForReceipt(elig.pending.map((m) => m.body ?? "").join("\n"))) {
+    const accounts = deps.accountsOnThreadPhone ? await deps.accountsOnThreadPhone().catch(() => null) : null;
+    const access = receiptAccess({ linkedPlayerId: thread.player_id, accountsOnThreadPhone: accounts });
+    if (!access.ok) ctxIn.receipts = { kind: "person", reason: access.reason };
+    else if (!accountConfirmed({ ...flags, confirmed: ctxIn.confirmed })) ctxIn.receipts = { kind: "person", reason: RECEIPT_MANY_ACCOUNTS };
+    else if (!deps.loadReceipts) ctxIn.receipts = { kind: "person", reason: RECEIPT_NOT_RUN };
+    else {
+      ctxIn.receipts = await deps.loadReceipts(access.playerId)
+        .then((items): ReceiptAnswer => ({ kind: "ready", items }))
+        .catch((e: unknown): ReceiptAnswer => {
+          // The error's class only: a Stripe message can carry an id, and nothing about the key is ever logged.
+          console.error("[ai-draft] receipts unreadable", e instanceof Error ? e.name : "unknown");
+          return { kind: "person", reason: RECEIPT_UNREADABLE };
+        });
+    }
+    keys = [...keys, `receipts:${ctxIn.receipts.kind === "ready" ? ctxIn.receipts.items.length : "person"}`];
+  }
+
   // THE CLOCK AND THE SCHEDULE. The player's city sets the zone (Central when unknown). The
   // schedule window starts on the day the player wrote; a field named in what they wrote picks the
   // field, otherwise a day word ("tonight", "Saturday") picks their city.
@@ -417,8 +442,9 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     imagesAttached: images.length > 0,
     appliedActions: await deps.appliedActions().catch(() => [{ kind: "credit" }, { kind: "issue_guest_code" }]),
     veryLate: clock.reply_is_very_late,
-    allowedTimeSources: [...schedule.entries.map((e) => e.when_local), ...msgs.map((m) => m.body ?? ""), playbook.text],
+    allowedTimeSources: [...schedule.entries.map((e) => e.when_local), ...msgs.map((m) => m.body ?? ""), playbook.text, ...(context.receipts?.payments ?? []).map((p) => ("kickoff_local" in p ? p.kickoff_local ?? "" : ""))],
     guestPass: ctxIn.guestPass ?? null,
+    receipts: ctxIn.receipts ?? null,
     nearKickoff: schedule.nearKickoff,
   });
   if (!guarded.ok) return fail(guarded.error, reply);
@@ -426,7 +452,19 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   // A code the member already holds is filled in now: there is nothing to write. A new one waits for its
   // write to land (applyDraftAction fills {code} then).
   const fill = guarded.output.category === "guest_pass" ? guestCodeToFill(ctxIn.guestPass) : null;
-  const filled = fill ? { ...guarded.output, reply: guarded.output.reply.split("{code}").join(fill) } : guarded.output;
+  const coded = fill ? { ...guarded.output, reply: guarded.output.reply.split("{code}").join(fill) } : guarded.output;
+  // THE RECEIPT LINKS GO IN NOW, after every check, from this run's list and nowhere else. The staff note names
+  // the payments, never the links.
+  const usedRefs = receiptRefsIn(coded.reply);
+  let filled = coded;
+  try {
+    filled = { ...coded, reply: fillReceiptLinks(coded.reply, ctxIn.receipts) };
+  } catch {
+    return fail("A receipt link couldn't be filled in. Not shown.", reply);
+  }
+  const rNote = receiptNote(ctxIn.receipts, usedRefs);
+  if (rNote) filled = { ...filled, staff_notes: [rNote, ...filled.staff_notes] };
+  if (ctxIn.receipts?.kind === "person") filled = { ...filled, staff_notes: [ctxIn.receipts.reason, ...filled.staff_notes] };
   const out = imageMissing ? { ...filled, image_unreadable: true } : filled;
   // AT MOST 3 BULLETS. The reason an account is unconfirmed is stated in code, first, not left to
   // the model; a model clause that restates it is cut (finalStaffNotes).
@@ -450,7 +488,7 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     const next = nextThreadCity({ code: thread.city_code ?? null, source: thread.city_source ?? null }, { account: accountCity, field: schedule.fieldCity, inferred: out.city_guess || null }, known);
     if (next) await deps.setThreadCity(next.code, next.source).catch((e: unknown) => console.error("[ai-draft] city not saved", e instanceof Error ? e.message.slice(0, 160) : e));
   }
-  await deps.afterDraft?.({ draftId: row.id, output: out, context, msgs, linkMiss, guestPass: ctxIn.guestPass ?? null });
+  await deps.afterDraft?.({ draftId: row.id, output: out, context, msgs, linkMiss, guestPass: ctxIn.guestPass ?? null, receipts: ctxIn.receipts ?? null });
   return withLink({
     status: "ok", reused: false,
     draft: {
