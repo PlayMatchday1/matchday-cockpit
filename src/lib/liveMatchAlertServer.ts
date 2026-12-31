@@ -16,8 +16,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendAppPush, PUSH_TEST_ONLY_EMAILS } from "./appPush";
 import { PUSH_LAUNCH_ISO } from "./appPushHumanRules";
 import {
-  alertPushText, alertStages, firstNameOf, liveAudienceOf, liveKindOf, liveMatchFor, nextAlertAction, wallTime, RYAN_EMAIL,
-  type AlertStaff, type LiveKind, type LiveMatch, type SentPush, type Stage,
+  alertPushText, emergencyRoute, firstNameOf, HOSTING_WITHIN_MS, liveAudienceOf, liveKindOf, liveMatchFor, nextAlertAction, openedPushText, ryanCopiesOf, wallTime, RYAN_EMAIL,
+  type AlertStaff, type LiveKind, type LiveMatch, type RyanCopies, type SentPush,
 } from "./liveMatchAlert";
 
 const SCAN_MS = 15 * 60e3;
@@ -52,14 +52,21 @@ export async function playerLiveMatches(sb: SupabaseClient, playerId: number, no
 }
 
 /** The alert for a match, made if there is none. Null before 0296. */
-async function alertFor(sb: SupabaseClient, m: LiveMatch, kind: LiveKind): Promise<string | null> {
+async function alertFor(sb: SupabaseClient, m: LiveMatch, kind: LiveKind, nowMs: number): Promise<string | null> {
   const row = { env: "production", match_id: m.matchId, field_title: m.fieldTitle, city_code: m.cityCode, starts_at: new Date(m.startsAtMs).toISOString(), ends_at: new Date(m.endsAtMs).toISOString(), start_wall: m.startWall, kind };
   const ins = await sb.from("crm_live_alerts").insert(row).select("id").maybeSingle();
   if (!ins.error && ins.data) return ins.data.id as string;
   if (ins.error && ins.error.code !== "23505") throw new Error(ins.error.message);
-  const cur = await sb.from("crm_live_alerts").select("id").eq("env", "production").eq("match_id", m.matchId).maybeSingle();
+  const cur = await sb.from("crm_live_alerts").select("id, closed_at").eq("env", "production").eq("match_id", m.matchId).maybeSingle();
   if (cur.error) throw new Error(cur.error.message);
-  return (cur.data?.id as string | undefined) ?? null;
+  if (!cur.data) return null;
+  // A NEW MESSAGE ON A CLOSED ITEM OPENS IT AGAIN, as a new item (Ryan, 2026-12-31): the match is still live
+  // (this is only reached for a live match), so it starts over: nothing sent yet, nothing opened, not handled.
+  if (cur.data.closed_at) {
+    const re = await sb.from("crm_live_alerts").update({ closed_at: null, closed_reason: null, pushes: [], created_at: new Date(nowMs).toISOString(), kind }).eq("id", cur.data.id);
+    if (re.error) throw new Error(re.error.message);
+  }
+  return cur.data.id as string;
 }
 
 export async function findLiveReports(sb: SupabaseClient, d: Deps): Promise<LivePassResult> {
@@ -87,7 +94,7 @@ export async function findLiveReports(sb: SupabaseClient, d: Deps): Promise<Live
     // The window is judged at the moment the player wrote, so a tick that runs late still files it.
     const match = liveMatchFor(matchesOf.get(pid)!, Date.parse(h.sent_at));
     if (!match) continue;
-    const alertId = await alertFor(sb, match, h.kind);
+    const alertId = await alertFor(sb, match, h.kind, d.now);
     if (!alertId) continue;
     const ins = await sb.from("crm_live_alert_reports").insert({ alert_id: alertId, thread_id: h.thread_id, message_id: h.id, kind: h.kind });
     if (ins.error) { if (ins.error.code === "23505") continue; throw new Error(ins.error.message); }
@@ -114,7 +121,14 @@ export async function loadAlertStaff(sb: SupabaseClient): Promise<AlertStaff[]> 
   }));
 }
 
-type AlertRow = { id: string; match_id: number; field_title: string | null; city_code: string | null; ends_at: string; start_wall: string; kind: LiveKind; created_at: string; push_count: number; pushes: SentPush[] | null };
+type AlertRow = { id: string; match_id: number; field_title: string | null; city_code: string | null; ends_at: string; start_wall: string; kind: LiveKind; created_at: string; push_count: number; pushes: (Partial<SentPush> & { at: string })[] | null };
+
+/** The live alert setting and Ryan's copies, read together. A failed read is Ryan only with every copy on. */
+export async function loadPushSettings(sb: SupabaseClient): Promise<{ ryanOnly: boolean; copies: RyanCopies }> {
+  const cfg = await sb.from("crm_auto_send_config").select("*").maybeSingle();
+  const row = (cfg.error ? null : cfg.data) as Record<string, unknown> | null;
+  return { ryanOnly: liveAudienceOf(row?.live_alert_audience) === "ryan", copies: ryanCopiesOf(row) };
+}
 
 export async function runLiveAlerts(sb: SupabaseClient, d: Deps): Promise<LivePassResult> {
   const open = await sb.from("crm_live_alerts").select("id, match_id, field_title, city_code, ends_at, start_wall, kind, created_at, push_count, pushes").is("closed_at", null).limit(200);
@@ -123,16 +137,14 @@ export async function runLiveAlerts(sb: SupabaseClient, d: Deps): Promise<LivePa
   const out: LivePassResult = { alerts: alerts.length, pushes: 0, closed: 0 };
   if (!alerts.length) return out;
   const staff = await loadAlertStaff(sb);
-  // RYAN ONLY until he switches it (liveAudienceOf). A failed read is Ryan only too.
-  const cfg = await sb.from("crm_auto_send_config").select("*").maybeSingle();
-  const ryanOnly = liveAudienceOf((cfg.data as Record<string, unknown> | null)?.live_alert_audience) === "ryan";
+  const { ryanOnly, copies } = await loadPushSettings(sb);
   const ryanId = staff.find((s) => s.email.toLowerCase() === RYAN_EMAIL && s.is_service_account !== true)?.id ?? null;
   const nameOf = new Map(staff.map((s) => [s.id, firstNameOf(s)]));
   const gate = d.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : d.onlyEmails;
   const allowed = gate ? new Set(staff.filter((s) => gate.includes(s.email.toLowerCase())).map((s) => s.id)) : null;
+  const keep = (ids: string[]) => (allowed ? ids.filter((id) => allowed.has(id)) : ids);
 
   for (const a of alerts) {
-    const createdMs = Date.parse(a.created_at);
     const rep = await sb.from("crm_live_alert_reports").select("thread_id, message_id, created_at").eq("alert_id", a.id).order("created_at", { ascending: true });
     if (rep.error) throw new Error(rep.error.message);
     const reports = (rep.data ?? []) as { thread_id: string; message_id: string; created_at: string }[];
@@ -146,13 +158,13 @@ export async function runLiveAlerts(sb: SupabaseClient, d: Deps): Promise<LivePa
     ]);
     if (reads.error || replies.error || closes.error) throw new Error(reads.error?.message ?? replies.error?.message ?? closes.error?.message);
     const read = reads.data?.[0];
-    const stages = alertStages(staff, a.city_code);
-    const pushes = a.pushes ?? [];
+    // Rows written before 2026-12-31 carry no kind: each was an alert push.
+    const pushes: SentPush[] = (a.pushes ?? []).map((p) => ({ kind: p.kind === "opened" ? "opened" : "alert", at: p.at, to: p.to ?? [], names: p.names ?? [], ok: p.ok !== false }));
     const act = nextAlertAction({
-      createdAtMs: createdMs, endsAtMs: Date.parse(a.ends_at), pushes,
-      lastOpen: read ? { atMs: Date.parse(read.last_read_at as string), firstName: nameOf.get(String(read.user_id)) ?? "Someone" } : null,
+      endsAtMs: Date.parse(a.ends_at), pushes,
+      lastOpen: read ? { atMs: Date.parse(read.last_read_at as string), userId: String(read.user_id), firstName: nameOf.get(String(read.user_id)) ?? "Someone" } : null,
       handled: (replies.data ?? []).length > 0 || (closes.data ?? []).length > 0,
-    }, stages, d.now);
+    }, d.now);
 
     if (act.do === "close") {
       const c = await sb.from("crm_live_alerts").update({ closed_at: new Date(d.now).toISOString(), closed_reason: act.reason }).eq("id", a.id).is("closed_at", null);
@@ -160,39 +172,44 @@ export async function runLiveAlerts(sb: SupabaseClient, d: Deps): Promise<LivePa
       out.closed!++;
       continue;
     }
-    if (act.do !== "push") continue;
-    const stage: Stage = stages[act.stage];
+    if (act.do === "wait") continue;
     // THE CLAIM: only the tick that moves push_count on sends this step.
     const claim = await sb.from("crm_live_alerts").update({ push_count: a.push_count + 1 }).eq("id", a.id).eq("push_count", a.push_count).is("closed_at", null).select("id");
     if (claim.error) throw new Error(claim.error.message);
     if ((claim.data ?? []).length !== 1) continue;
 
-    // What the latest player said, read from the message itself and never stored again.
+    const route = emergencyRoute(staff, a.city_code, copies.live);
     const latest = reports[reports.length - 1];
-    const [msg, th] = await Promise.all([
-      sb.from("crm_messages").select("body").eq("id", latest.message_id).maybeSingle(),
-      sb.from("crm_threads").select("player_id").eq("id", latest.thread_id).maybeSingle(),
-    ]);
-    let playerFirst: string | null = null;
-    if (th.data?.player_id != null) {
-      const p = await sb.from("mdapi_users").select("first_name").eq("id", th.data.player_id).maybeSingle();
-      playerFirst = (p.data?.first_name as string | null)?.trim() || null;
-    }
-    const text = alertPushText({
-      stage, kind: a.kind, fieldTitle: a.field_title, startWall: a.start_wall,
-      said: msg.data?.body ? { firstName: playerFirst, text: String(msg.data.body) } : null,
-      players: threadIds.length, note: act.note,
-    });
-    const keep = (ids: string[]) => (allowed ? ids.filter((id) => allowed.has(id)) : ids);
     const subject = `live:${a.id}:${a.push_count + 1}`;
     const data = { kind: "player_chat", threadId: latest.thread_id, matchId: a.match_id, liveAlertId: a.id };
-    const reason = `Live match alert: ${a.kind} at match ${a.match_id}, step ${a.push_count + 1}`;
-    // Ryan only: the same words, the owner's name still first, to Ryan's phone and nobody else's. No copy.
-    const toOwners = keep(ryanOnly ? (ryanId ? [ryanId] : []) : stage.owners.map((o) => o.id));
-    const r = toOwners.length ? await sendAppPush(sb, { event: "player_chat", subject, recipientIds: toOwners, ...text, reason: ryanOnly ? `${reason} (Ryan only)` : reason, data }) : null;
-    const cc = ryanOnly ? [] : keep(stage.cc.map((o) => o.id));
-    if (cc.length) await sendAppPush(sb, { event: "player_chat", subject: `${subject}:cc`, recipientIds: cc, ...text, reason: `${reason} (copy)`, data });
-    const sent: SentPush = { stage: act.stage, at: new Date(d.now).toISOString(), to: stage.owners.map((o) => o.id), names: stage.owners.map((o) => o.firstName), ok: !!r && r.ok > 0 };
+    let text: { title: string; body: string }, to: string[], reason: string;
+    if (act.do === "opened") {
+      // The others are told once who has it. The opener is not told what they just did.
+      text = openedPushText({ owners: route.owners, kind: a.kind, fieldTitle: a.field_title, openerFirstName: act.by.firstName, openedAtMs: act.by.atMs });
+      to = route.to.filter((id) => id !== act.by.userId);
+      reason = `Live match alert: opened, match ${a.match_id}`;
+    } else {
+      // What the latest player said, read from the message itself and never stored again.
+      const [msg, th] = await Promise.all([
+        sb.from("crm_messages").select("body").eq("id", latest.message_id).maybeSingle(),
+        sb.from("crm_threads").select("player_id").eq("id", latest.thread_id).maybeSingle(),
+      ]);
+      let playerFirst: string | null = null;
+      if (th.data?.player_id != null) {
+        const p = await sb.from("mdapi_users").select("first_name").eq("id", th.data.player_id).maybeSingle();
+        playerFirst = (p.data?.first_name as string | null)?.trim() || null;
+      }
+      text = alertPushText({
+        owners: route.owners, kind: a.kind, fieldTitle: a.field_title, startWall: a.start_wall,
+        said: msg.data?.body ? { firstName: playerFirst, text: String(msg.data.body) } : null, players: threadIds.length, note: act.note,
+      });
+      to = route.to;
+      reason = `Live match alert: ${a.kind} at match ${a.match_id}, push ${a.push_count + 1}`;
+    }
+    // Ryan only: the same words, the owner's name still first, to Ryan's phone and nobody else's.
+    const recipients = keep(ryanOnly ? (ryanId ? [ryanId] : []) : to);
+    const r = recipients.length ? await sendAppPush(sb, { event: "player_chat", subject, recipientIds: recipients, ...text, reason: ryanOnly ? `${reason} (Ryan only)` : reason, data }) : null;
+    const sent: SentPush = { kind: act.do === "opened" ? "opened" : "alert", at: new Date(d.now).toISOString(), to, names: route.owners.map((o) => o.firstName), ok: !!r && r.ok > 0 };
     const w = await sb.from("crm_live_alerts").update({ pushes: [...pushes, sent] }).eq("id", a.id);
     if (w.error) throw new Error(w.error.message);
     out.pushes!++;
@@ -214,4 +231,31 @@ export async function isLiveReported(sb: SupabaseClient, messageIds: readonly st
   if (!messageIds.length) return false;
   const r = await sb.from("crm_live_alert_reports").select("id").in("message_id", [...messageIds]).limit(1);
   return !r.error && (r.data ?? []).length > 0;
+}
+
+/** The match a hosting complaint is about: the latest one the player held a spot in that has ended, within
+ *  72 hours before they wrote, not cancelled and NOT marked cut short (a marked match is credited, not an
+ *  item for a person). Null when there is none. From our copy. */
+export async function recentPlayedMatch(sb: SupabaseClient, playerId: number, writtenAtMs: number): Promise<LiveMatch | null> {
+  const regs = await sb.from("mdapi_match_players").select("match_api_id, is_cancelled, paid_status").eq("user_id", playerId).is("deleted_at", null);
+  if (regs.error) throw new Error(regs.error.message);
+  const ids = [...new Set((regs.data ?? []).filter((r) => r.is_cancelled !== true && r.paid_status !== "WAITING").map((r) => Number(r.match_api_id)).filter(Number.isFinite))];
+  if (!ids.length) return null;
+  const found: LiveMatch[] = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const ms = await sb.from("mdapi_matches").select("api_id, field_title, city_identifier, start_date, start_date_utc, end_date_utc, is_cancelled")
+      .in("api_id", ids.slice(i, i + 200)).gte("start_date_utc", new Date(writtenAtMs - HOSTING_WITHIN_MS - 3 * 3600e3).toISOString()).lte("start_date_utc", new Date(writtenAtMs).toISOString());
+    if (ms.error) throw new Error(ms.error.message);
+    for (const m of ms.data ?? []) {
+      const start = Date.parse(String(m.start_date_utc)), end = Date.parse(String(m.end_date_utc ?? ""));
+      const endsAtMs = Number.isFinite(end) && end > start ? end : start + 3600e3;
+      if (m.is_cancelled === true || endsAtMs > writtenAtMs || writtenAtMs - endsAtMs > HOSTING_WITHIN_MS) continue;
+      found.push({ matchId: Number(m.api_id), fieldTitle: (m.field_title as string | null) ?? null, cityCode: (m.city_identifier as string | null) ?? null, startsAtMs: start, endsAtMs, startWall: wallTime(m.start_date as string | null), cancelled: false });
+    }
+  }
+  const latest = found.sort((a, b) => b.endsAtMs - a.endsAtMs)[0] ?? null;
+  if (!latest) return null;
+  const cut = await sb.from("match_cut_short").select("match_id").eq("env", "production").eq("match_id", latest.matchId).limit(1);
+  if (cut.error) throw new Error(cut.error.message);
+  return (cut.data ?? []).length ? null : latest;
 }

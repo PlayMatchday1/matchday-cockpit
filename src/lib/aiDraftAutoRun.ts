@@ -37,7 +37,6 @@ import { isAwaitingReply } from "@/lib/awaitingReply";
 import { humanPushDue, humanPushPath, HUMAN_PUSH_WITHIN_MS } from "@/lib/crmAttention";
 import { notifyAppNeedsHuman } from "@/lib/appPushHuman";
 import { syncAppBadges } from "@/lib/appPush";
-import { humanRecipients } from "@/lib/appPushHumanRules";
 import { loadAttention, strikeHoldingThreadIds } from "@/lib/crmAttentionLoad";
 import { escalateAtMs, questionToSave, applySameAs, canExpire, type GroupRow } from "@/lib/botQuestions";
 import { sortQuestions } from "@/lib/botTeach";
@@ -45,11 +44,11 @@ import { playerLiveMatches } from "@/lib/liveMatchAlertServer";
 import { isWithinBusinessHours } from "@/lib/businessHours";
 import { botHandbackPath } from "@/lib/botHandback";
 import { writeThreadStatusLog } from "@/lib/crmThreadStatus";
-import { finalRecipients, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "@/lib/appPush";
-import { withRyan, arrivedAfterLaunch } from "@/lib/appPushHumanRules";
+import { finalRecipients, sendAppPush, logPushSkip, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "@/lib/appPush";
+import { arrivedAfterLaunch, PUSH_LAUNCH_ISO } from "@/lib/appPushHumanRules";
 import { POST as sendPOST } from "@/app/api/crm/send/route";
-import { LIVE_PLAYER_LINE, chatOwnerName, withOwner } from "@/lib/liveMatchAlert";
-import { findLiveReports, runLiveAlerts, isLiveReported } from "@/lib/liveMatchAlertServer";
+import { LIVE_PLAYER_LINE, withOwner, ownerNameOf, chatRoute, botQuestionRoute, BOT_QUESTION_AGAIN_MS } from "@/lib/liveMatchAlert";
+import { findLiveReports, runLiveAlerts, isLiveReported, loadAlertStaff, loadPushSettings } from "@/lib/liveMatchAlertServer";
 import { pendingSinceOurs } from "@/lib/crmAutoCloseModel";
 
 const ENV = FULL_EDITOR_ENV;
@@ -337,16 +336,15 @@ async function notifyNeedsHuman(sb: SupabaseClient, now: number): Promise<number
       supabaseLogStore(),
     );
     if (!logged.logged) { console.error("[auto-send] push marker not written, not pushing", t.id); continue; }
-    // The same people as the staff app's push: the assignee, else the thread's city's chat staff when
-    // it has any, else every unconfined chat staff member (humanRecipients). Admins join at 20 minutes
-    // through the staff app's escalation (appPushHuman).
-    const staff = await sb.from("app_users").select("*");
-    if (staff.error) throw new Error(staff.error.message);
-    const recipients = humanRecipients((staff.data ?? []) as Parameters<typeof humanRecipients>[0], t.assigned_to_user_id, t.city_code);
+    // The same people as the staff app's first push (Ryan, 2026-12-31): the assignee, else Deonna, with Ryan
+    // copied unless he turned that off. City managers are not pushed an ordinary chat.
+    const people = await loadAlertStaff(sb);
+    const route = chatRoute(people, t.assigned_to_user_id, (await loadPushSettings(sb)).copies.chat);
+    const recipients = route.to;
     const subs = recipients.length ? await sb.from("push_subscriptions").select("user_id, endpoint, p256dh, auth").in("user_id", recipients) : null;
     if (subs?.data?.length) {
       await sendPushNotificationToMany(subs.data as StoredSubscription[], {
-        title: withOwner(chatOwnerName((staff.data ?? []) as Parameters<typeof chatOwnerName>[0], t.assigned_to_user_id, t.city_code), "Needs a human"), body: a.reason ?? "A player is waiting.", tag: `human-${t.id}`,
+        title: withOwner(ownerNameOf(route), "Needs a human"), body: a.reason ?? "A player is waiting.", tag: `human-${t.id}`,
         data: { thread_id: t.id, route: `/match-ops/player-chats?threadId=${encodeURIComponent(t.id)}` },
       }).catch((e: unknown) => console.error("[auto-send] push failed", e instanceof Error ? e.message : e));
       sent++;
@@ -580,14 +578,12 @@ async function openBotQuestion(sb: SupabaseClient, a: OpenArgs): Promise<void> {
 
 // THE PUSH (frame 22234:339): "Bot question · Dana Kim, Houston" / "Can a guest use the free first match?
 // Tap to answer." To Ryan only, through the same staff app push (his own switch, the kill switch).
-async function pushBotQuestion(sb: SupabaseClient, threadId: string, question: string): Promise<void> {
-  const [staff, t] = await Promise.all([
-    sb.from("app_users").select("id, email, is_admin, can_access_chats, can_access_matchops, is_city_manager, is_service_account, city_identifier"),
-    sb.from("crm_threads").select("player_id, phone_number").eq("id", threadId).maybeSingle(),
-  ]);
-  if (staff.error || t.error) throw new Error(staff.error?.message ?? t.error?.message);
-  const rows = (staff.data ?? []) as StaffRow[];
-  const ids = finalRecipients(withRyan([], rows), rows, null, PUSH_TEST_ONLY_EMAILS);
+// Ryan and Deonna (Ryan, 2026-12-31). `again`: the question is still open 3 hours on, and Ryan alone is reminded.
+export async function pushBotQuestion(sb: SupabaseClient, threadId: string, question: string, again = false, questionId: string = threadId): Promise<void> {
+  const [people, t] = await Promise.all([loadAlertStaff(sb), sb.from("crm_threads").select("player_id, phone_number").eq("id", threadId).maybeSingle()]);
+  if (t.error) throw new Error(t.error.message);
+  const rows = people.map((u) => ({ id: u.id, email: u.email })) as StaffRow[];
+  const ids = finalRecipients(botQuestionRoute(people, again).to, rows, null, PUSH_TEST_ONLY_EMAILS);
   let name = `Number ending ${String(t.data?.phone_number ?? "").replace(/\D/g, "").slice(-4)}`, city = "";
   if (t.data?.player_id != null) {
     const p = await sb.from("mdapi_users").select("first_name, last_name, preferable_city_normalized").eq("id", t.data.player_id).maybeSingle();
@@ -596,11 +592,14 @@ async function pushBotQuestion(sb: SupabaseClient, threadId: string, question: s
     city = (p.data?.preferable_city_normalized as string | null)?.trim() ?? "";
   }
   const q = question.trim();
-  await sendAppPush(sb, {
-    event: "player_chat", subject: `${threadId}:bot-question`, recipientIds: ids,
-    title: `Ryan: bot question · ${name}${city ? `, ${city}` : ""}`, body: `${q}${/[?.!]$/.test(q) ? "" : "."} Tap to answer.`,
-    reason: `Bot question: ${q.slice(0, 120)}`, data: { kind: "player_chat", threadId },
+  const subject = again ? `${questionId}:bot-question:again` : `${threadId}:bot-question`;
+  const sent = await sendAppPush(sb, {
+    event: "player_chat", subject, recipientIds: ids,
+    title: `Ryan: bot question${again ? " still open" : ""} · ${name}${city ? `, ${city}` : ""}`, body: `${q}${/[?.!]$/.test(q) ? "" : "."} ${again ? "Open for 3 hours. Tap to answer." : "Tap to answer."}`,
+    reason: `Bot question${again ? ", still open after 3 hours" : ""}: ${q.slice(0, 120)}`, data: { kind: "player_chat", threadId },
   });
+  // A reminder that reached no device is still recorded, so it is not tried again every minute.
+  if (again && sent.skipped) await logPushSkip(sb, "player_chat", subject, sent.skipped);
 }
 
 // EVERY TICK: a question a person has replied to is marked answered (not saved: only the tick box saves).
@@ -620,8 +619,14 @@ async function processBotQuestions(sb: SupabaseClient): Promise<Record<string, n
     if (u.error) throw new Error(u.error.message);
     tally.answered_in_chat = (tally.answered_in_chat ?? 0) + 1;
   }
-  // 0296 from here on. Before it is applied these reads fail on a missing column and the pass stops quietly.
   const now = Date.now();
+  // STILL OPEN AFTER 3 HOURS: Ryan is pushed once more (Ryan, 2026-12-31). Never for a question from before
+  // launch, and once per question: the push log under its subject is the record.
+  for (const q of await stillOpenAfter3h(sb, now)) {
+    await pushBotQuestion(sb, q.thread_id, q.question, true, q.id).catch((e: unknown) => console.error("[auto-send] bot question reminder failed", e instanceof Error ? e.message.slice(0, 160) : e));
+    tally.reminded = (tally.reminded ?? 0) + 1;
+  }
+  // 0296 from here on. Before it is applied these reads fail on a missing column and the pass stops quietly.
   // EXPIRED: a question about one match, once that match is over. Kept, listed apart, never deleted.
   const exp = await sb.from("crm_bot_questions").update({ status: "expired", closed_at: new Date(now).toISOString() }).eq("status", "open").not("match_ends_at", "is", null).lt("match_ends_at", new Date(now).toISOString()).select("id");
   if (exp.error) return tally;
@@ -660,4 +665,18 @@ async function processBotQuestions(sb: SupabaseClient): Promise<Record<string, n
     tally.one_match = (tally.one_match ?? 0) + 1;
   }
   return tally;
+}
+
+/** Open bot questions asked after launch, at least 3 hours ago, that Ryan has not been reminded of yet. */
+export async function stillOpenAfter3h(sb: SupabaseClient, now: number, launchMs: number = Date.parse(PUSH_LAUNCH_ISO)): Promise<{ id: string; thread_id: string; question: string }[]> {
+  const r = await sb.from("crm_bot_questions").select("id, thread_id, question, created_at").eq("status", "open")
+    .gte("created_at", new Date(launchMs).toISOString()).lte("created_at", new Date(now - BOT_QUESTION_AGAIN_MS).toISOString()).limit(50);
+  if (r.error) throw new Error(r.error.message);
+  const out: { id: string; thread_id: string; question: string }[] = [];
+  for (const q of (r.data ?? []) as { id: string; thread_id: string; question: string }[]) {
+    const seen = await sb.from("app_push_log").select("id").eq("subject", `${q.id}:bot-question:again`).limit(1);
+    if (seen.error) throw new Error(seen.error.message);
+    if (!(seen.data ?? []).length) out.push(q);
+  }
+  return out;
 }

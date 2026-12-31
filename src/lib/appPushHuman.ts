@@ -12,10 +12,11 @@
 //             start a new one. The claim is a row in app_push_chat_waits; the insert is the claim.
 //   NEVER     Auto-sending or Answered, nothing owed. A strike dispute owed a person is Needs a human
 //             and pushes.
-//   TO        the assignee, or with nobody assigned every chat staff member (admin or Player Chats, not
-//             a service account) whom the inbox would show the thread to: a city-confined account is
-//             never shown an unassigned thread (crmScope), so it is not pushed one either. Then each
-//             person's own player chat switch, the admin kill switch and their devices (sendAppPush).
+//   TO        (Ryan, 2026-12-31) the assignee, else Deonna; Miguel after 10 minutes with no reply from a
+//             person; Deonna and Miguel once when the wait goes overdue. Ryan is copied unless he turned that
+//             kind off. City managers are not pushed an ordinary chat. A hosting complaint about a played
+//             match is one item per match for the city's manager, Deonna, Miguel and Ryan. Whoever has opened
+//             the chat since the player last wrote gets no reminder for it (liveMatchAlert.ts has the rules).
 //   SAYS      "Bryan O. · ATX · Category other always goes to a person." Tapping opens the thread.
 //   LOGGED    every send and every skip, with the reason, in app_push_log.
 
@@ -24,13 +25,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { isAwaitingReply } from "./awaitingReply";
 import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { HUMAN_PUSH_WITHIN_MS, NO_DRAFT_YET } from "./crmAttention";
-import { finalRecipients, logPushSkip, sendAppPush, PUSH_TEST_ONLY_EMAILS, type StaffRow } from "./appPush";
-import { humanPushText, humanRecipients, settledHuman, waitStartOf, withRyan, overdueRecipients, overdueStep, overduePath, overduePushText, OVERDUE_PUSH_FOR_MS, arrivedAfterLaunch, PUSH_LAUNCH_ISO, type WaitMsg } from "./appPushHumanRules";
+import { logPushSkip, sendAppPush, PUSH_TEST_ONLY_EMAILS } from "./appPush";
+import { humanPushText, settledHuman, waitStartOf, overduePushText, OVERDUE_PUSH_FOR_MS, arrivedAfterLaunch, PUSH_LAUNCH_ISO, type WaitMsg } from "./appPushHumanRules";
 import { overdueAtMs } from "./awaitingReply";
-import { recordWrite, supabaseLogStore } from "./changeLog";
-import { randomUUID } from "node:crypto";
-import { chatOwnerName, withOwner } from "./liveMatchAlert";
-import { liveAlertThreadIds } from "./liveMatchAlertServer";
+import { chatRoute, chatSecondRoute, emergencyRoute, hostingPushText, isHostingComplaint, ownerNameOf, unansweredRoute, withOwner, withoutOpeners, CHAT_SECOND_MS, RYAN_EMAIL, type AlertStaff } from "./liveMatchAlert";
+import { liveAlertThreadIds, loadAlertStaff, loadPushSettings, recentPlayedMatch } from "./liveMatchAlertServer";
+import { NOT_MARKED_CUT_SHORT } from "./aiDraftPolicy";
 
 export * from "./appPushHumanRules";
 
@@ -77,7 +77,8 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
 
   // A chat covered by an open live match alert is pushed by that alert, once per match, not here per player.
   const liveThreads = await liveAlertThreadIds(sb).catch(() => new Set<string>());
-  let staff: (StaffRow & { full_name?: string | null })[] | null = null;
+  let staff: AlertStaff[] | null = null;
+  let settings: Awaited<ReturnType<typeof loadPushSettings>> | null = null;
   for (const t of rows) {
     const a = attention.get(t.id) ?? null;
     if (!a || a.section !== "human") { out.push({ thread_id: t.id, wait_started_at: null, action: "not_human", reason: a ? "Auto-sending" : "Answered, nothing owed" }); continue; }
@@ -85,21 +86,24 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
     if (!arrivedAfterLaunch(a.entered_at, opts.launchMs ?? Date.parse(PUSH_LAUNCH_ISO))) { out.push({ thread_id: t.id, wait_started_at: null, action: "skipped", reason: "From before launch: in Needs a person, no push." }); continue; }
     if (liveThreads.has(t.id)) { out.push({ thread_id: t.id, wait_started_at: null, action: "skipped", reason: "A live match alert covers this chat." }); continue; }
 
-    const m = await sb.from("crm_messages").select("direction, sent_at, sent_by_user_id, media_kind").eq("thread_id", t.id).order("sent_at", { ascending: true }).limit(1000);
+    const m = await sb.from("crm_messages").select("direction, sent_at, sent_by_user_id, media_kind, body").eq("thread_id", t.id).order("sent_at", { ascending: true }).limit(1000);
     if (m.error) throw new Error(m.error.message);
     const waitStart = waitStartOf((m.data ?? []) as WaitMsg[]);
     if (!waitStart) { out.push({ thread_id: t.id, wait_started_at: null, action: "skipped", reason: "No player message since the last staff reply." }); continue; }
     const reason = a.reason ?? "Needs a person";
+    // What the player has said since a person last replied.
+    const all = (m.data ?? []) as (WaitMsg & { body: string | null })[];
+    let lastStaff = -1;
+    all.forEach((x, i) => { if (x.direction === "outbound" && x.sent_by_user_id) lastStaff = i; });
+    const pending = all.slice(lastStaff + 1).filter((x) => x.direction === "inbound" && x.media_kind !== "reaction");
     if (!settledHuman(a, now, opts.hasModelKey)) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "pending", reason: `${NO_DRAFT_YET}: waiting for the draft.` }); continue; }
 
-    if (!staff) {
-      const s = await sb.from("app_users").select("id, email, full_name, is_admin, can_access_chats, can_access_matchops, is_city_manager, is_service_account, city_identifier");
-      if (s.error) throw new Error(s.error.message);
-      staff = (s.data ?? []) as (StaffRow & { full_name?: string | null })[];
-    }
-    // EVERY PUSH THAT NEEDS A PERSON STARTS WITH WHOSE IT IS (Ryan, 2026-12-30): the assignee, else the city's
-    // manager, else Deonna, else Ryan.
-    const ownerName = chatOwnerName(staff, t.assigned_to_user_id, t.city_code);
+    if (!staff) { staff = await loadAlertStaff(sb); settings = await loadPushSettings(sb); }
+    const { ryanOnly, copies } = settings!;
+    const gate = opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails;
+    const allowed = gate ? new Set(staff.filter((u) => gate.includes(u.email.toLowerCase())).map((u) => u.id)) : null;
+    const keep = (ids: string[]) => (allowed ? ids.filter((id) => allowed.has(id)) : ids);
+    const ryanId = staff.find((u) => u.email.toLowerCase() === RYAN_EMAIL && u.is_service_account !== true)?.id ?? null;
     let player: { first_name: string | null; last_name: string | null; preferable_city_normalized: string | null } | null = null;
     const loadPlayer = async () => {
       if (player || t.player_id == null) return player;
@@ -107,41 +111,53 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
       player = (p.data as typeof player) ?? null;
       return player;
     };
-    // OVERDUE (Ryan, 2026-11-29, replacing the 20-minute admin push): at the overdue time Ryan and the
-    // admins, then Ryan alone every 2 hours until a person replies. One push per step: the change_log
-    // marker is written first. Only the step due now is sent, so an outage doesn't release a burst.
-    const step = a.inbound_id ? overdueStep(overdueAtMs(Date.parse(waitStart)), now) : null;
-    if (step != null && now - Date.parse(waitStart) <= OVERDUE_PUSH_FOR_MS && !opts.dryRun) {
-      const path = overduePath(a.inbound_id!, step);
-      const seen = await sb.from("change_log").select("id").eq("endpoint", path).limit(1);
-      if (seen.error) throw new Error(seen.error.message);
-      if (!(seen.data ?? []).length) {
-        const at = new Date(now).toISOString();
-        // Step 0: Ryan and every unconfined admin (the people the old 20-minute push reached). Then Ryan alone.
-        // ASSIGNED (Ryan, 2026-11-29): the assignee and Ryan only, every step. Unassigned keeps the rule above.
-        const admins = staff.filter((u) => u.is_admin === true && !(u.city_identifier ?? "").trim() && u.is_service_account !== true).map((u) => u.id);
-        const to = overdueRecipients(staff, t.assigned_to_user_id, step, admins);
-        const logged = await recordWrite(
-          {
-            env: "production", source: "crm-human-push", actorName: "auto-send", actorEmail: null, saveId: randomUUID(), matchId: null, matchName: null,
-            method: "POST", path, body: { thread_id: t.id, to: step === 0 ? "ryan and admins" : "ryan", step, city: t.city_code }, keys: [], label: (k) => k, applied: () => true,
-            changes: [{ key: "push", field: "Needs a person, overdue", before: "", after: a.reason ?? "" }],
-          },
-          { readResource: async () => ({}), write: async () => ({}), now: () => at },
-          supabaseLogStore(),
-        );
-        if (logged.logged) {
-          const ids = finalRecipients(to, staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
-          const text = overduePushText(await loadPlayer(), t.phone_number, reason, now - Date.parse(waitStart));
-          text.title = withOwner(ownerName, text.title);
-          await sendAppPush(sb, { event: "player_chat", subject: `${t.id}:overdue:${step}`, recipientIds: ids, ...text, reason: `Needs a person, overdue: ${a.reason ?? ""}`, data: { kind: "player_chat", threadId: t.id } })
-            .catch((e: unknown) => console.error("[app-push] overdue push failed", e instanceof Error ? e.message : e));
-        }
+    // ONE PUSH PER STEP: a step that is in app_push_log under its subject, sent or skipped, is done.
+    const done = async (subject: string) => {
+      const r = await sb.from("app_push_log").select("id").eq("subject", subject).limit(1);
+      if (r.error) throw new Error(r.error.message);
+      return (r.data ?? []).length > 0;
+    };
+    const send = async (subject: string, to: string[], text: { title: string; body: string }, why: string) => {
+      const r = await sendAppPush(sb, { event: "player_chat", subject, recipientIds: keep(to), ...text, reason: why, data: { kind: "player_chat", threadId: t.id } });
+      if (r.skipped) await logPushSkip(sb, "player_chat", subject, `${r.skipped} (${why})`);
+      return r;
+    };
+    // OPENING A CHAT CLEARS IT FOR THAT PERSON ONLY: whoever has read it since the player's latest message gets
+    // no reminder for it. Everyone else is unaffected.
+    const rd = await sb.from("crm_thread_reads").select("user_id, last_read_at").eq("thread_id", t.id).gte("last_read_at", a.entered_at);
+    if (rd.error) throw new Error(rd.error.message);
+    const openedBy = new Set((rd.data ?? []).map((r) => String(r.user_id)));
+
+    // A HOSTING COMPLAINT about a played match not marked cut short is one item per match (kind 2), not an
+    // ordinary chat. Whether this is one is settled before any reminder.
+    const said = pending.map((x) => x.body ?? "").filter(Boolean).join(" \n ");
+    const hostingMatch = (isHostingComplaint(said) || reason === NOT_MARKED_CUT_SHORT) && t.player_id != null
+      ? await recentPlayedMatch(sb, t.player_id, Date.parse(a.entered_at)).catch(() => null) : null;
+
+    // 4. A CHAT NOBODY HAS ANSWERED: Deonna and Miguel, once, at the overdue time. No admins, no two-hourly push.
+    if (a.inbound_id && now >= overdueAtMs(Date.parse(waitStart)) && now - Date.parse(waitStart) <= OVERDUE_PUSH_FOR_MS && !opts.dryRun) {
+      const subject = `${t.id}:unanswered:${a.inbound_id}`;
+      if (!(await done(subject))) {
+        const route = unansweredRoute(staff, t.assigned_to_user_id, copies.unanswered);
+        const text = overduePushText(await loadPlayer(), t.phone_number, reason, now - Date.parse(waitStart));
+        text.title = withOwner(ownerNameOf(route), text.title);
+        await send(subject, withoutOpeners(route.to, openedBy), text, `Nobody has answered: ${reason}`);
       }
     }
 
     // THE FIRST PUSH only within 2 hours of the wait starting (see the scan above).
-    if (now - Date.parse(waitStart) > HUMAN_PUSH_WITHIN_MS) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: step != null ? "already" : "skipped", reason: "Past the first push window." }); continue; }
+    if (now - Date.parse(waitStart) > HUMAN_PUSH_WITHIN_MS) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "skipped", reason: "Past the first push window." }); continue; }
+
+    // 3, TEN MINUTES ON with no reply from a person: Miguel. Not for a hosting item (he already has it).
+    if (!hostingMatch && a.inbound_id && now - Date.parse(waitStart) >= CHAT_SECOND_MS && !opts.dryRun) {
+      const subject = `${t.id}:second:${a.inbound_id}`;
+      if (!(await done(subject))) {
+        const route = chatSecondRoute(staff, t.assigned_to_user_id);
+        const text = humanPushText(await loadPlayer(), t.phone_number, reason);
+        text.title = withOwner(ownerNameOf(route), "Still needs a person");
+        await send(subject, withoutOpeners(route.to, openedBy), text, `No reply in 10 minutes: ${reason}`);
+      }
+    }
 
     if (!opts.dryRun) {
       const claim = await sb.from("app_push_chat_waits").insert({ thread_id: t.id, wait_started_at: waitStart, inbound_id: a.inbound_id });
@@ -152,19 +168,29 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
       }
     }
 
-    // City staff as before, and Ryan directly for every real handoff (2026-11-29).
-    const recipientIds = finalRecipients(withRyan(humanRecipients(staff, t.assigned_to_user_id, t.city_code), staff), staff, null, opts.onlyEmails === undefined ? PUSH_TEST_ONLY_EMAILS : opts.onlyEmails);
-    const text = humanPushText(await loadPlayer(), t.phone_number, reason);
-    text.title = withOwner(ownerName, text.title);
-    if (opts.dryRun) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "sent", reason: `dry run: ${text.body}`, recipients: recipientIds.length }); continue; }
-
-    const r = await sendAppPush(sb, { event: "player_chat", subject: t.id, recipientIds, ...text, reason: `Needs a human: ${reason}`, data: { kind: "player_chat", threadId: t.id } });
-    if (r.skipped) {
-      await logPushSkip(sb, "player_chat", t.id, `${r.skipped} (Needs a human: ${reason})`);
-      out.push({ thread_id: t.id, wait_started_at: waitStart, action: "skipped", reason: r.skipped, recipients: r.recipients });
-    } else {
-      out.push({ thread_id: t.id, wait_started_at: waitStart, action: "sent", reason, recipients: r.recipients, ok: r.ok });
+    // 2. THE HOSTING ITEM: the city's manager, Deonna, Miguel and Ryan, once per match. A later complaint about
+    // the same match joins it and pushes nobody.
+    if (hostingMatch) {
+      const subject = `hosting:${hostingMatch.matchId}`;
+      if (opts.dryRun) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "sent", reason: `dry run: hosting item for match ${hostingMatch.matchId}` }); continue; }
+      if (await done(subject)) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "skipped", reason: "Joins the hosting item for this match." }); continue; }
+      const route = emergencyRoute(staff, hostingMatch.cityCode ?? t.city_code, copies.hosting);
+      const p = await loadPlayer();
+      const text = hostingPushText({ owners: route.owners, fieldTitle: hostingMatch.fieldTitle, startWall: hostingMatch.startWall, said: said ? { firstName: p?.first_name ?? null, text: said } : null });
+      // The live alert setting covers this kind too: Ryan only until he switches it, the owner's name still first.
+      const r = await send(subject, ryanOnly ? (ryanId ? [ryanId] : []) : route.to, text, `Hosting complaint, match ${hostingMatch.matchId}${ryanOnly ? " (Ryan only)" : ""}`);
+      out.push({ thread_id: t.id, wait_started_at: waitStart, action: r.skipped ? "skipped" : "sent", reason: r.skipped ?? "Hosting item", recipients: r.recipients, ok: r.ok });
+      continue;
     }
+
+    // 3. AN ORDINARY CHAT: Deonna (the assignee when it has one). City managers are not pushed these.
+    const route = chatRoute(staff, t.assigned_to_user_id, copies.chat);
+    const text = humanPushText(await loadPlayer(), t.phone_number, reason);
+    text.title = withOwner(ownerNameOf(route), text.title);
+    if (opts.dryRun) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "sent", reason: `dry run: ${text.title} / ${text.body}`, recipients: keep(route.to).length }); continue; }
+    const r = await send(t.id, route.to, text, `Needs a human: ${reason}`);
+    out.push(r.skipped ? { thread_id: t.id, wait_started_at: waitStart, action: "skipped", reason: r.skipped, recipients: r.recipients }
+      : { thread_id: t.id, wait_started_at: waitStart, action: "sent", reason, recipients: r.recipients, ok: r.ok });
   }
   return out;
 }

@@ -15,7 +15,8 @@ import { isAwaitingReply } from "./awaitingReply";
 import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { confinedCity, isConfined, type ConfinableRow } from "./cityConfinement";
 
-export type HumanThread = { id: string; city_code: string | null };
+/** last_message_at: when the player last wrote, for "has this person opened it since". Absent = not known. */
+export type HumanThread = { id: string; city_code: string | null; last_message_at?: string | null };
 /** exact false: the sections could not be read, so `threads` is everyone waiting (never a false zero). */
 export type NeedsHuman = { threads: HumanThread[]; exact: boolean };
 
@@ -42,11 +43,11 @@ export async function loadNeedsHuman(sb: SupabaseClient, now: number = Date.now(
       ...waiting.map((r) => ({ id: r.id, awaiting: true, last_message_at: r.last_message_at ?? "" })),
       ...heldRows.map((r) => ({ id: r.id, awaiting: false, last_message_at: r.last_message_at })),
     ]);
-    const all: HumanThread[] = [...waiting, ...heldRows].map((r) => ({ id: r.id, city_code: r.city_code ?? null }));
+    const all: HumanThread[] = [...waiting, ...heldRows].map((r) => ({ id: r.id, city_code: r.city_code ?? null, last_message_at: r.last_message_at ?? null }));
     return { threads: all.filter((t) => attention.get(t.id)?.section === "human"), exact: true };
   } catch (e) {
     console.error("[needs-human] sections unreadable, counting everyone waiting", e);
-    return { threads: waiting.map((r) => ({ id: r.id, city_code: r.city_code ?? null })), exact: false };
+    return { threads: waiting.map((r) => ({ id: r.id, city_code: r.city_code ?? null, last_message_at: r.last_message_at ?? null })), exact: false };
   }
 }
 
@@ -59,13 +60,29 @@ export type BadgeStaff = ConfinableRow & { id: string; is_admin?: boolean | null
 
 /** PURE. Each person's icon badge: the count their Chats screen shows. No Player Chats, a service account
  *  or a city that cannot be resolved: 0. */
-export function badgeCounts(staff: readonly BadgeStaff[], threads: readonly HumanThread[], ids: readonly string[]): Map<string, number> {
+/** OPENING A CHAT CLEARS IT FOR THAT PERSON ONLY (Ryan, 2026-12-31): a chat they have opened since the player's
+ *  latest message is off THEIR icon and nobody else's. `opened` holds "userId|threadId" for those. The count on
+ *  the Chats screen is unchanged: the chat still needs a person. A new message from the player puts it back. */
+export function badgeCounts(staff: readonly BadgeStaff[], threads: readonly HumanThread[], ids: readonly string[], opened: ReadonlySet<string> = new Set()): Map<string, number> {
   const out = new Map<string, number>();
   for (const id of ids) {
     const u = staff.find((s) => s.id === id);
     const reads = !!u && u.is_service_account !== true && (u.is_admin === true || u.can_access_chats === true);
     const city = u ? confinedCity(u) : null;
-    out.set(id, !reads || (isConfined(u) && !city) ? 0 : needsHumanCount(threads, city));
+    out.set(id, !reads || (isConfined(u) && !city) ? 0 : needsHumanCount(threads.filter((t) => !opened.has(`${id}|${t.id}`)), city));
+  }
+  return out;
+}
+/** Which of these people have opened which Needs a human chat since its player last wrote. */
+export async function openedSince(sb: SupabaseClient, threads: readonly HumanThread[], ids: readonly string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!threads.length || !ids.length) return out;
+  const last = new Map(threads.map((t) => [t.id, t.last_message_at ?? null]));
+  const r = await sb.from("crm_thread_reads").select("thread_id, user_id, last_read_at").in("user_id", [...ids]).in("thread_id", threads.map((t) => t.id));
+  if (r.error) throw new Error(r.error.message);
+  for (const x of r.data ?? []) {
+    const at = last.get(String(x.thread_id));
+    if (at && Date.parse(String(x.last_read_at)) >= Date.parse(at)) out.add(`${x.user_id}|${x.thread_id}`);
   }
   return out;
 }

@@ -15,7 +15,7 @@ import type { ScheduleRow } from "@/lib/aiDraftClock";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { loadPlaybook } from "@/lib/aiDraftPlaybook";
 import { loadDraftImage } from "@/lib/aiDraftImage";
-import { assertAnthropicHost, phoneShapes, priorCourtesyFromLog, toApiRequest, ANTHROPIC_HOST, type CreditLogRow, type DraftContextIn, type DraftMsg, type PastMsg } from "@/lib/aiDraftModel";
+import { assertAnthropicHost, phoneShapes, priorCourtesyFromLog, toApiRequest, paymentRuleOf, ANTHROPIC_HOST, type CreditLogRow, type DraftContextIn, type DraftMsg, type PastMsg } from "@/lib/aiDraftModel";
 import { toNationalDigits } from "@/lib/phone";
 import type { DraftDeps, StoredDraft } from "@/lib/aiDraftRun";
 import { buildRecordedFields, CAMERA_LOOKAHEAD_DAYS, CAMERA_LOOKBACK_DAYS, type CameraRow } from "@/lib/aiDraftCamera";
@@ -217,10 +217,18 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
             const cs = await supabase.from("match_cut_short").select("match_id, reason, minutes_played").eq("env", "production").in("match_id", ids);
             if (!cs.error) for (const r of cs.data ?? []) cut.set(Number(r.match_id), { reason: r.reason as CutShort["reason"], minutes_played: Number(r.minutes_played) });
           }
+          // THE REASON STAFF RECORDED for a cancel (match_cancel_reasons). A failed read records nothing, so the
+          // reply gives no reason.
+          const why = new Map<number, string>();
+          if (ids.length) {
+            const cr = await supabase.from("match_cancel_reasons").select("match_id, reason").eq("env", "production").in("match_id", ids);
+            if (!cr.error) for (const r of cr.data ?? []) why.set(Number(r.match_id), String(r.reason));
+          }
           ctxIn.matches = p.matches.map((m) => ({
             name: m.name, startDate: m.startDate, startDateUtc: m.startDateUtc, state: m.state,
             price: m.price, charged: m.charged, creditUsed: m.credit ?? null, playerCancelledAt: m.playerCancelledAt,
             matchId: m.matchId ?? null, cutShort: m.matchId != null ? cut.get(m.matchId) ?? null : null,
+            cancelReason: m.matchId != null ? why.get(m.matchId) ?? null : null,
           }));
           keys.push("credits", "matches_played", "strikes", "membership", "matches");
         } catch (e) {
@@ -315,6 +323,15 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
     },
 
     playbook: () => loadPlaybook(),
+
+    // WHEN A CITY'S PLAYERS ARE CHARGED: each upcoming match's own stamp, from our copy (raw.holdRules,
+    // raw.useHolds). Read every time, so the answer follows the setting the day it changes.
+    async loadPaymentRule(cityCode) {
+      const r = await supabase.from("mdapi_matches").select("hold_rules:raw->holdRules, use_holds:raw->useHolds")
+        .eq("city_identifier", cityCode).eq("is_cancelled", false).is("deleted_at", null).gt("start_date_utc", new Date().toISOString()).limit(1000);
+      if (r.error) throw new Error(r.error.message);
+      return paymentRuleOf(((r.data ?? []) as { hold_rules: unknown; use_holds: unknown }[]).map((x) => ({ holdRules: x.hold_rules, useHolds: x.use_holds })));
+    },
 
     loadImage: (messageId, storagePath) => loadDraftImage(supabase, messageId, storagePath),
 

@@ -40,8 +40,17 @@ numbers or codes appear.
 3. **Veo video.** Videos post within **24 to 48 hours**. Set that expectation without
    apologising. Sometimes the camera has to get back to the city team before it can be
    uploaded.
-4. **Cancellations.** A cancel **more than 24 hours before kickoff** gets a credit, never a
-   refund. Members have a **6 hour** match cancel window.
+4. **Paying and cancelling (Ryan, 2026-12-31).** A player who joins a match with open spots is
+   **charged when they join**, whether or not the match has reached its minimum. **Never say "you
+   only pay if the match makes" or anything like it.** The only joins not charged at the join are
+   the full match waitlist and a tournament that is still building: those charge when the player
+   gets a spot. A cancel **more than 24 hours before kickoff** gets the match price back as
+   MatchDay credit, never to the card. The app shows the exact time: "Cancel by {time} for
+   MatchDay credit". Members can cancel their own member spot until **6 hours** before kickoff. A
+   guest spot a member paid for follows the 24 hour rule. The context gives `payment_rule` for the
+   player's city. `at_join` is everything above. If it reads `when_match_makes`, card holds are on
+   in that city: use the "card holds" answers in 2.2 instead. If it reads `unknown`, say neither:
+   "The Match Review screen shows what you pay and when, before you confirm."
 5. **Late cancels (inside 24 hours).** **One courtesy credit per account, lifetime.** A player
    who has never had a courtesy credit is eligible once, whether or not they have played before.
    After that, no: they get the 24 hour rule, kindly. Members pay nothing per match, so there is
@@ -49,9 +58,9 @@ numbers or codes appear.
    If it says no, the draft does not offer one. The record starts on 2026-08-14 and shows only
    credits made in Clubhouse: for a player who joined before August, staff should check Retool
    history before pressing a courtesy credit.
-6. **Credit amount: the match price only, not tax or fees.** Why: a booking paid with credits
-   is not taxed and carries no card fee, so a credit equal to the match price covers the
-   player's whole next game. A player who sees, say, $12 credited against $12.99 paid has not
+6. **Credit amount: the match price only, not the service fee.** Say "service fee", never "tax".
+   Why: a booking paid with credits carries no service fee, so a credit equal to the match price
+   covers the player's whole next game. A player who sees, say, $12 credited against $12.99 paid has not
    lost anything, and the draft can explain it that way.
 7. **Never refund a match.** If a player pushes back on a credit, **escalate to staff.** Don't argue,
    don't promise anything, and don't use the word "refund" for a credit. The one refund there is,
@@ -137,8 +146,10 @@ numbers or codes appear.
     account, the thread is linked to it automatically (logged "Auto-linked from typed number") and
     the reply answers their real question with the account in hand. Several accounts or none: a
     person links it.
-26. Never tell a player why a match was cancelled unless a reason is recorded for that match. Never
-    say it was low turnout.
+26. Never tell a player why a match was cancelled unless a reason is recorded for that match
+    (`cancel_reason` on that match in the context). Say the match did not reach its minimum **only**
+    when the recorded reason is "not enough players". With no recorded reason, say the match was
+    canceled and give no reason.
 27. **Escalation is the last resort (Ryan, 2026-12-10).** Escalate ONLY for what staff must do by
     hand: (1) a **refund** (money back to where they paid, or a credit we owe that can't be proposed
     as an action), (2) **removing a strike** or a suspension, (3) a **membership change** the player
@@ -261,7 +272,7 @@ $1 intro, cancelled, and still got charged the full price on the 1st."
   - $1 intro covers the rest of the signup month
   - mid-month joins are prorated
   - "cancel on the 1st to the 5th and there's no next charge"
-  - Houston is $66.50 + tax ($71.99); "$49 in other cities"
+  - Houston is $66.50 + service fee ($71.99); "$49 in other cities"
   - "worth it at 6 matches a month"
   - the expiry date the app shows is sometimes wrong ("that's just a bug")
 - Pushback often ended in a refund, an immediate removal, or a $1 month. This happened most
@@ -320,15 +331,33 @@ produced 9 requests.
 - Credits were often added by hand. Common reasons: the match was never cancelled in the
   system, the player had cancelled first, or the auto credit was short.
 - Facts staff repeated:
-  - a low turnout match is called about 75 minutes before kickoff, with a text and email
   - "we play in the rain, and only cancel for lightning or if the facility closes"
+
+**What is true now (1.93)**
+- A match short of its minimum is called **60 minutes before kickoff**. Each match carries its own
+  number, so say "about an hour before kickoff" unless the context gives the time.
+- Players are told in the app, by push, by email and by text (a text only to a verified number
+  that hasn't replied STOP).
+- A player who paid gets the **match price back as MatchDay credit**, automatically. The service
+  fee is not returned. Nothing goes back to the card.
+- A member's free spot has nothing to credit.
+- A free first match is given back: their next booking at a match marked Free is free again.
+- Give a reason only under rule 26.
 - Partial credits appeared several times (50% for lightning partway through a match).
 
 **Suggested answer (MatchDay cancelled, auto credit visible)**
-> Hey {first name}, sorry about tonight! Since we cancelled the match, {match price} went back
-> to your account as credit. You'll see it on your Profile tab, and it applies automatically
-> next time you book. Credit bookings don't get tax or card fees added, so it covers your whole
-> next game.
+> Hey {first name}, sorry about tonight! The match was canceled, so {match price} went back
+> to your account as MatchDay credit. You'll see it on your Profile tab, and it applies
+> automatically next time you book. Credit bookings don't get a service fee added, so it covers
+> your whole next game.
+
+**Only when `cancel_reason` is "not enough players" (rule 26)**
+> Hey {first name}, sorry about tonight! The match didn't reach its minimum, so it was canceled
+> and {match price} went back to your account as MatchDay credit. It applies automatically next
+> time you book.
+
+**Card holds (only when `payment_rule` is `when_match_makes`)**
+> You weren't charged. Any pending amount will be removed.
 
 **Suggested answer (member, MatchDay cancelled)**
 > Hey {first name}, so sorry we had to cancel that one! Since your membership covers unlimited
@@ -363,7 +392,7 @@ lost items, schedule changes.
 
 **How the team answered:** consistent facts.
 - We play in rain, but not with lightning, and the call is made at game time.
-- Cancellations go out by text and email.
+- Cancellations go out in the app, by push, by email and by text.
 - The 4 team format runs two fields: 30 minutes, then winners play winners.
 - Keeper rotates by spot number every 5 to 6 minutes.
 - Turf shoes or cleats. Shin guards are optional.
@@ -375,8 +404,8 @@ lost items, schedule changes.
 
 **Suggested answer (rain)**
 > We play in the rain! We only call it for lightning or if the facility closes, and that's
-> usually a game time decision. If we do cancel, you'll get a text and an email and your spot
-> goes back to you as credit automatically.
+> usually a game time decision. If we do cancel, you'll get a notification, a text and an email,
+> and what you paid for your spot goes back to you as MatchDay credit automatically.
 
 On site problems (locked gate, no host, injury, safety) are not draftable. Mark them **urgent**
 for staff.
@@ -395,13 +424,47 @@ guest spot.
 - Moves were done by hand. That has stopped: players swap their own spot now (rule 28).
 - Adding spots got a canned text plus image: "Home tab → My Upcoming Matches → tap BOOK MORE
   SPOTS on your match card."
-- There is no waitlist yet.
+- A full match has a waitlist (see below).
 - A single spot can't be cancelled out of a multi-spot booking. A person removes it and credits
   it, so that one escalates (rule 27).
 
-**Suggested answer (add spots)**
-> You can add spots from the Home tab: go to My Upcoming Matches and tap Book More Spots on
-> your match card.
+**Suggested answer (add spots or guests)**
+> You can bring guests when you join: on the Match Review screen, raise Spots before you pay.
+> Already in? Open your match and tap Guest, or Book More Spots on your match card. Update the
+> app if you don't see it.
+
+**The full match waitlist**
+- A full match shows "WAITLIST" and the button is JOIN WAITLIST. The line under it is "Pay only if
+  you get a spot".
+- Joining saves the card and charges nothing.
+- Spots are offered in order. The player gets a push and a text, the match page reads "A SPOT
+  OPENED", and they have **5 minutes** to tap CLAIM SPOT. Miss it and it goes to the next person;
+  they keep their place in line.
+- With "Auto-confirm a spot until {time}" switched on, they are added and charged automatically.
+- From the time the app shows (70 minutes before kickoff: always say the clock time the app
+  shows, never "70 minutes"), any open spot goes to whoever claims it first. Everyone waiting is
+  notified.
+- A player waiting with guests only moves in when there is room for all of them.
+- No spot by kickoff: nothing is charged. They can leave the waitlist any time for free.
+- No promo code and no free first match on a waitlist place. Up to 4 spots: the player plus 3
+  guests.
+
+**Suggested answer (full match)**
+> That one's full, but you can tap Join Waitlist. Your card is saved and you're only charged if
+> you get a spot. If one opens we'll send a notification and a text, and you'll have 5 minutes to
+> claim it.
+
+**Tournaments**
+- A full regular match can build into a tournament. The match page reads "{N} MORE FOR A
+  TOURNAMENT" with "Cutoff {time}" (90 minutes before kickoff).
+- Joining then is "Pay only if you get a spot": the card is saved and charged only if they get in.
+- If enough players join by the cutoff, they are in the tournament. If not, it stays a regular
+  match and they are first in line: any spot that opens before the time the app shows (70 minutes
+  before kickoff) is theirs automatically. After that, the first to claim it gets it.
+- "No spot? You won't be charged."
+- A tournament is 4 teams and two 30 minute games back to back: winners play for the title. The
+  price is the regular match price.
+- No promo code, no guests and no free first match on a tournament place.
 
 **Suggested answer (another team or spot in the same match)**
 > You can switch yourself: open the match, tap View Teams, tap your spot and pick another one.
@@ -431,7 +494,7 @@ Never say staff will move them (rule 28). Spot counts follow rule 29.
 **Suggested answer (more than 24 hours out, credit visible)**
 > Hey {first name}! Since you cancelled more than 24 hours before kickoff, {match price} went
 > back to your account as credit. It's on your Profile tab and applies automatically to your
-> next booking, with no tax or fees on top.
+> next booking, with no service fee on top.
 
 **Suggested answer (inside 24 hours, no courtesy credit yet)**
 > We've added a one-time credit of {match price} to your account, it'll apply to your next booking.
@@ -445,7 +508,8 @@ match price and set `offers_courtesy_credit`. The reply without the action:
 > eligible for a credit. If you just need a different team in the same match, you can swap
 > your spot yourself from View Teams.
 
-No courtesy credit (rule 5). If they push back, escalate.
+No courtesy credit (rule 5). If they push back, escalate. After the cutoff the app itself says
+"Free cancellation has ended for this match."
 
 **Suggested answer (member)**
 > No worries! Members can cancel up to 6 hours before kickoff with no strike, so you're all
@@ -562,23 +626,41 @@ Not a request type of its own. It appears in 2.5 and 2.7.
 - A **premium field** charges members a fee. Some venues (Parmer) accept no membership and no
   promo codes.
 
-### 2.10 Other promo codes (first match free, ad codes): about 40 requests
+### 2.10 Free first match, promo codes and referral codes: about 40 requests
 
 **What players wrote**
 - "My first match free code isn't working."
 - "It says I already used it, but this is my first time on the app."
 - "Any chance I can get a free code for tonight?"
 
-**How the team answered**
-- First-match codes: "matchday" in lowercase, or MATCHDAY. They are for new players only and
-  single use. A code is tied to a booking that was later cancelled.
-- A duplicate or deleted account breaks the code.
-- When nothing worked, staff added the player to the match by hand or added a credit.
-- Some venues block codes.
+**Free first match (Ryan, 2026-12-31): no code**
+- A new player's first match is free **only at matches marked Free in the app**. Not every match
+  is. No code is needed: the price reads "Free" on the match and on the Match Review screen.
+- It covers their own spot only. Guests pay as normal.
+- It does not apply on a waitlist place or a tournament place.
+- Any earlier booking uses it up, including one they cancelled themselves.
+- If they cancel their free match it is used up, whenever they cancel. The app warns them:
+  "Cancelling uses up your free first match. Your next booking will be full price."
+- If we cancel it, or it is canceled, it comes back: their next booking at a match marked Free is
+  free again.
+- **There is no first match free code.** Never give a player a first match free code and never
+  tell them to type one for a free first match.
 
-**Suggested answer**
-> The first match code is for brand new accounts, and it can only be used once. If you made an
-> account before, or cancelled the match you first used it on, that would explain it.
+**Suggested answer (free first match)**
+> Your first match is free at any match marked Free in the app, no code needed. If a match shows
+> a price, that one isn't part of it.
+
+**Promo codes and referral codes still exist.** Never say codes don't exist or no longer work.
+- Where: when joining, on the Match Review screen, tap "Have a promo code?", type it in the PROMO
+  CODE box and tap APPLY. There is one box for both kinds.
+- A promo code takes its discount off the player's own spot, shown as a "Promo code" line. It
+  never discounts guests.
+- A referral code is a code a member or a friend shares. It goes in the same box and makes the
+  new player's own spot free. Guest passes from members follow 2.8.
+- If the app says "THIS PROMOCODE IS INVALID OR EXPIRED" the code has ended or isn't for that
+  match. "USER EXCEEDED NUMBER OF PROMOCODE USES" means they've used it as many times as it allows.
+- No promo code on a waitlist place or a tournament place.
+- Never write a code in a reply, and never promise one (rule 12 covers guest codes).
 
 If none of that fits and they still can't book, say what you can see and post a bot question. Escalate
 (rule 27) only if it's a refund or they can't get into their account.
@@ -599,8 +681,8 @@ credits." See section 4.
 
 **Suggested answer (first ask)**
 > Cancels more than 24 hours out go back to your MatchDay account as credit, so the money's
-> there for you right away. It applies automatically the next time you book, with no tax or
-> card fees on top.
+> there for you right away. It applies automatically the next time you book, with no service
+> fee on top.
 
 Lead with where the money goes and how they use it (rule 21). Don't escalate on the first ask.
 
@@ -624,6 +706,13 @@ Staff attached a screenshot of the pending payment and suggested Apple Pay over 
 
 Only use this when the data shows a `WAITING` booking and no `PAID` row for the same match.
 Otherwise escalate as a refund (rule 27).
+
+**Card problem.** The match page reads "Card problem": the card didn't go through. They have until
+the time shown to tap FIX CARD, or the spot is released. On the waitlist it reads "Card didn't go
+through · fix it to keep your turn".
+
+**"You weren't booked".** The match filled before the payment went through. That payment is
+refunded to the card in full. This is the only card refund there is for a match.
 
 ### 2.13 Account and app problems: about 25 requests
 
@@ -715,6 +804,41 @@ Set `city_guess` from the field or city they name, so the chat lands with that c
 
 ---
 
+### 2.19 Leaderboard and Invierno '27
+
+- **Invierno '27** starts Monday January 4, 2027 and runs 12 weeks, to Sunday March 28, then an
+  awards week. Two competitions.
+- **THE MD CUP:** best Win %. A player needs **8 matches** to win it. To show on the board the
+  minimum starts at 1 and climbs by one each week until it reaches 8 in week 9. Ties go to more
+  wins, then more matches played. The prize is a trophy for 1st, 2nd and 3rd. **Never call it a
+  plate.**
+- **THE CLIMB:** play at least one match every week. Badges: Green at 6 weeks, Ivory at 9, Gold
+  for all 12 (a Perfect Season). **Say "badge", never "patch".**
+- **Records:** a win or a loss counts. A draw does not hurt Win %. A tournament counts as 1 match:
+  1st is 2 wins, 2nd and 3rd are 1 win and 1 loss, 4th is 1 loss. Guests add nothing to the
+  booker's record. A no-show gets nothing.
+- **ALL TIME** shows Career Win % ("Since January 4") and Active Streaks. Old streaks carry over.
+- On their Player Card a player sets who sees their season: EVERYONE, ONLY ME or HIDDEN. Only Me
+  and Hidden both take them off the leaderboard. Their weeks, Win % and awards still count.
+
+### 2.20 What each screen says
+
+Use the app's own words. "Tap next" is the button the player has.
+
+- "{N} MORE TO PLAY", "Min. by {time}": the match needs N more players to run. Tap JOIN MATCH.
+- "GAME ON", "{in} in · {left} spots left": it has its minimum. Tap JOIN MATCH.
+- "WAITLIST", "Full at {n} · join the waitlist": full. Tap JOIN WAITLIST.
+- "#{n} ON THE WAITLIST" or "YOU'RE NEXT": their place in line. Wait, or LEAVE WAITLIST.
+- "A SPOT OPENED", a countdown and "to claim your spot": their 5 minute turn. Tap CLAIM SPOT.
+- "SPOT TAKEN", "Someone claimed it first. Nothing was charged.": tap VIEW WAITLIST.
+- "{N} MORE FOR A TOURNAMENT", "Cutoff {time}": a tournament is building. Tap JOIN MATCH.
+- "ON THE TOURNAMENT LIST", "YOU'RE IN IF {N} MORE JOIN BY {time}": waiting for it to fill.
+- "Card problem": the card didn't go through. Tap FIX CARD.
+- "MATCH CANCELED": tap FIND A MATCH.
+- Joined: CHANGE TEAM or CANCEL SPOT.
+- The "Pay only if you get a spot · How it works" sheets (waitlist and tournament) say what 2.4
+  says. There is no "How it works" sheet for the match page itself.
+
 ## 3. Facts the team states consistently
 
 These are fit for drafts:
@@ -727,16 +851,18 @@ These are fit for drafts:
   - can pay for a guest spot
   - can't pay for a membership
 - **Cancellations by MatchDay:**
-  - a low turnout match is called 75 minutes before kickoff
-  - players get a text and an email
+  - a match short of its minimum is called about an hour before kickoff (60 minutes on most
+    matches)
+  - players get a notification in the app, a push, a text and an email
   - weather calls are made at game time, and only for lightning or a facility closure
 - **Strikes:** members only. 1 for a cancel inside 6 hours, 2 for a no-show. 4 means a 1 week
   suspension or a fine.
 - **Disputes:** filing a bank dispute closes the account until the player reverses it.
 - **Recording:** a camera icon by the field name means the match is recorded. Camera coverage is
   per field and changes. The draft reads it from `recorded_fields`, never from memory.
-- **Minimum players:** typically 12 to run a match, but it depends on the field. Players often join
-  late. The call is made 75 minutes before kickoff.
+- **Minimum players:** it depends on the field. The app shows how many more a match needs ("{N}
+  MORE TO PLAY", "Min. by {time}") and reads "GAME ON" once it has enough. The call is made about
+  an hour before kickoff.
 - **Languages:** reply in Spanish when the player writes in Spanish.
 
 ---
