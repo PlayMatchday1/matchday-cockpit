@@ -27,7 +27,7 @@ import {
 } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { matchdayMessage } from "@/lib/matchdayMessage";
-import { pickPlayersNeeded } from "@/lib/playersNeeded";
+import { neededLanded, neededStored, pickPlayersNeeded } from "@/lib/playersNeeded";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -87,7 +87,8 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
         saveId: b?.saveId || randomUUID(), matchId: Number(id), matchName: b?.matchName ?? null,
         method: "PUT", path: `/admin/matches/${id}/players-needed-now`, body: { needed }, keys: [], label: (k) => k,
         changes: [{ key: "neededNow", field: "Spots to make now", before: before.neededNow, after: needed }],
-        applied: (_b, after) => pickPlayersNeeded(after)?.neededNow === needed,
+        // What MatchDay stored, not only the step in force: with none in force the steps are where it landed.
+        applied: (_b, after) => neededLanded(after, needed),
       },
       {
         readResource: read,
@@ -97,10 +98,11 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
       supabaseLogStore(),
     );
     if (error) return errToResponse(error);
-    const after = pickPlayersNeeded(await read().catch(() => null));
+    const afterRaw = await read().catch(() => null);
+    const after = pickPlayersNeeded(afterRaw);
     const answer = (result ?? {}) as Record<string, unknown>;
     return Response.json({
-      ok: true, outcome, logRecorded: logged, sent: needed,
+      ok: true, outcome, logRecorded: logged, sent: needed, stored: neededStored(afterRaw),
       added: typeof answer.added === "number" ? answer.added : null,
       removed: typeof answer.removed === "number" ? answer.removed : null,
       ...(after ? { present: true, ...after } : { present: false }),

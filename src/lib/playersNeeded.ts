@@ -62,10 +62,20 @@ export function pickPlayersNeeded(raw: unknown): PlayersNeeded | null {
  * While the switch is on Spots left for a waiting match the backend answers waitingForMinimum FALSE (the Spots
  * to make ladder is not acting), so every question here is asked of the reading as a whole, never of
  * waitingForMinimum alone. Nothing is worked out that the server has not said. */
-type SeeBits = Pick<PlayersNeeded, "waitingForMinimum" | "showNow" | "showNowInForce" | "showNowRefused">;
+type SeeBits = Pick<PlayersNeeded, "waitingForMinimum" | "showNow" | "showNowInForce" | "showNowRefused"> & Partial<Pick<PlayersNeeded, "markInForce">>;
 /** "sel": the position players are on. "tap": can be chosen. "locked": drawn greyed, does nothing, `why` says why. */
 export type SegState = "sel" | "tap" | "locked";
-export type PlayersSee = { toPlay: SegState; spotsLeft: SegState; why: string | null };
+export type PlayersSee = { toPlay: SegState; spotsLeft: SegState; why: string | null; /** Neither side of the switch can be tapped (noStepInForce). The To play number is not locked. */ frozen?: true };
+
+/* NO STEP IN FORCE YET (Ryan, 2026-12-31). Further out than 36 hours a waiting match has no "spots to make" step
+ * acting on it, and its roster is empty of fake players. Turning Spots left on and off again then leaves the roster
+ * filled to the step's number (production 22359, 2026-12-31: 0 fake and 10 more to play before, 8 fake and 2 more
+ * to play after, and nothing takes it back). So THE SWITCH is locked until a step is in force, and until the
+ * backend's fix for turning it off is live (Ryan will say when; then this lock comes off).
+ * "To play now" is NOT locked there (Ryan, 2026-12-31): saving it with no step in force takes effect at once, by
+ * design. Neither is "Cancels below". */
+export const noStepInForce = (p: SeeBits | null | undefined): boolean =>
+  !!p && (p.waitingForMinimum || p.showNowInForce) && p.markInForce === null;
 
 export const NO_SHOW_NOW_HERE = "This MatchDay API cannot show spots left before a match is made yet.";
 export const MADE_IS_MADE = "This match is made. Taking a made match back to waiting is not available yet.";
@@ -80,6 +90,8 @@ export const canGoBackToWaiting = (_p: SeeBits): boolean => false;
  *  without 1.93). */
 export function playersSee(p: SeeBits | null | undefined): PlayersSee | null {
   if (!p) return null;
+  // Locked both ways, the position players are on still shown, and no reason given (Ryan: no explanatory text).
+  if (noStepInForce(p)) return { toPlay: p.showNowInForce ? "locked" : "sel", spotsLeft: p.showNowInForce ? "sel" : "locked", why: null, frozen: true };
   if (p.showNowInForce) return { toPlay: "tap", spotsLeft: "sel", why: null };
   if (p.waitingForMinimum) {
     return p.showNow === null ? { toPlay: "sel", spotsLeft: "locked", why: NO_SHOW_NOW_HERE } : { toPlay: "sel", spotsLeft: "tap", why: null };
@@ -144,6 +156,28 @@ export function showNowVerdict(on: boolean, after: PlayersNeeded | null, capacit
   if (after.showNow || after.showNowInForce) return { s: "failed", msg: "NOT APPLIED: MatchDay answered, but players still see spots left." };
   if (!after.waitingForMinimum) return { s: "landed", msg: `LANDED: this match is not waiting for players any more, so players see spots left${fk}` };
   return { s: "landed", msg: `LANDED: players now see ${after.moreToPlay ?? "\u2013"} more to play${fk}` };
+}
+
+/* WHAT MATCHDAY STORED after a To play write (Ryan, 2026-12-31). The write sets the step in force and every later
+ * one. Its answer's `neededNow` is the step in force, which is NOTHING when no step is in force yet, though the
+ * steps were written; judged on `neededNow` alone such a write read as not applied when it had landed. So the
+ * stored steps are read too (`ladder`, the five fakeNeeded values as sent). */
+export type NeededStored = { neededNow: number | null; steps: (number | null)[] | null };
+export function neededStored(raw: unknown): NeededStored {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const l = r.ladder && typeof r.ladder === "object" ? (r.ladder as Record<string, unknown>) : null;
+  return { neededNow: num(r.neededNow), steps: l ? FAKE_NEEDED_MARKS.map((h) => num(l[`fakeNeeded${h}h`])) : null };
+}
+/** The write landed: the step in force is the number sent, or with none in force every step holds it. */
+export function neededLanded(raw: unknown, needed: number): boolean {
+  const s = neededStored(raw);
+  if (s.neededNow != null) return s.neededNow === needed;
+  return pickPlayersNeeded(raw)?.markInForce == null && !!s.steps && s.steps.length > 0 && s.steps.every((x) => x === needed);
+}
+/** What it stored, in words for the row's line: "3", or with no step in force "steps 3, 3, 3, 3, 3", or "nothing". */
+export function storedWords(s: NeededStored | null | undefined): string {
+  if (s?.neededNow != null) return String(s.neededNow);
+  return s?.steps && s.steps.some((x) => x != null) ? `steps ${s.steps.map((x) => x ?? "none").join(", ")}` : "nothing";
 }
 
 /** The lowest value the "Spots to make now" stepper offers. The backend refuses 0. */
