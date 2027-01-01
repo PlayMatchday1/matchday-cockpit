@@ -32,6 +32,14 @@ export const RECEIPT_MANY_ACCOUNTS = `${RECEIPT_PERSON_LEAD} this number is on m
 export const RECEIPT_UNREADABLE = `${RECEIPT_PERSON_LEAD} Stripe couldn't be read. A person sends it.`;
 export const RECEIPT_NOT_RUN = `${RECEIPT_PERSON_LEAD} the receipt check didn't run. A person sends it.`;
 
+/* A QUESTION ABOUT A TAX LINE GOES TO A PERSON (Ryan, 2027-01-01). Stripe's membership receipt and invoice both print
+ * "Total excluding tax" and the service fee on a line named after the Stripe tax rate (seen on staging test links:
+ * the hosted invoice page AND the payment receipt behind it). We call that charge a service fee. The bot never
+ * explains the line and never says whether it is or isn't a tax: nothing goes out, a person answers. */
+const TAX_ASK_RX = /\btax(?:es|ed)?\b|\bexcluding tax\b|\bvat\b|\bimpuestos?\b|\biva\b/i;
+export const asksAboutTax = (text: string) => TAX_ASK_RX.test(text);
+export const TAX_QUESTION_REASON = `${RECEIPT_PERSON_LEAD} the player asks about a tax line. A person answers; the bot never explains it.`;
+
 /** How many of each kind the model is offered: the newest. An older one goes to a person. */
 export const RECEIPT_MATCH_CAP = 8;
 export const RECEIPT_MEMBERSHIP_CAP = 6;

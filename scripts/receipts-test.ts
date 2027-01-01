@@ -11,7 +11,7 @@ import {
   asksForReceipt, receiptAccess, matchReceiptCharges, membershipReceiptInvoices, buildReceiptItems, receiptsForModel,
   receiptReplyProblem, fillReceiptLinks, receiptRefsIn, receiptNote, isStripeLink,
   RECEIPT_NOT_OWN_PHONE, RECEIPT_NO_ACCOUNT, RECEIPT_MANY_ACCOUNTS, RECEIPT_UNREADABLE, RECEIPT_NOT_RUN, RECEIPT_MATCH_CAP, RECEIPT_MEMBERSHIP_CAP,
-  RECEIPT_OPEN_SOON, RECEIPT_CATEGORY, type ChargeIn, type InvoiceIn, type ReceiptAnswer, type ReceiptItem,
+  RECEIPT_OPEN_SOON, RECEIPT_CATEGORY, asksAboutTax, TAX_QUESTION_REASON, type ChargeIn, type InvoiceIn, type ReceiptAnswer, type ReceiptItem,
 } from "../src/lib/receipts";
 import {
   buildDraftContext, buildDraftRequest, guardDraft, decideAutoSend, handoffPlan, toApiRequest, AUTO_CATEGORIES, DRAFT_INSTRUCTIONS, wordCount, REPLY_WORD_LIMIT,
@@ -177,6 +177,15 @@ console.log("\nTHE DECISION: SENT ON ITS OWN ONLY WHEN THE PHONE IS THE ACCOUNT'
     eq(`a person: ${reason.slice(9, 60)}`, [d.decision, d.reason], ["human", reason]);
     eq("  nothing goes out, not the escalation line, not a bot question", handoffPlan(draft, d, { windowClosed: false, staffOwns: false, agentOff: false })?.kind, "silent");
   }
+  // A QUESTION ABOUT A TAX LINE goes to a person, whatever the model drafted and whatever category it chose.
+  const taxMsgs = (body: string): DraftMsg[] => [{ id: "t1", direction: "inbound", body, sent_at: new Date(NOW - H).toISOString() }];
+  for (const q of ["Why does my receipt say Total excluding tax?", "What is the VAT - TX line on my invoice?", "Is that extra $3.75 a tax?", "por que me cobran impuestos?"]) {
+    const d = decideAutoSend({ ...draft, category: "payment", request_kind: "question", reply: "That line is our service fee." }, dctx({ receipts: null, msgs: taxMsgs(q) }), on);
+    eq(`a tax question goes to a person: "${q.slice(0, 40)}"`, [d.decision, d.reason], ["human", TAX_QUESTION_REASON]);
+    eq("  and nothing goes out", handoffPlan({ ...draft, category: "payment" }, d, { windowClosed: false, staffOwns: false, agentOff: false })?.kind, "silent");
+  }
+  eq("POSITIVE CONTROL: the same receipt ask with no tax in it still sends", decideAutoSend(draft, dctx({ msgs: taxMsgs("Can I get my receipt for last night?") }), on).decision, "auto_send");
+  eq("\"taxi\" and \"text\" are not tax", [asksAboutTax("I took a taxi there"), asksAboutTax("text me the details"), asksAboutTax("is there sales tax?")], [false, false, true]);
   const other = decideAutoSend({ ...draft, category: "booking", reply: "What's the phone number on your MatchDay account?" }, dctx({ receipts: { kind: "person", reason: RECEIPT_NO_ACCOUNT } }), on);
   eq("A RECEIPT ASK THE MODEL FILED UNDER ANOTHER CATEGORY still sends nothing (no asking for a phone number)", other.decision, "human");
   eq("a receipt draft with no receipt check behind it: a person", decideAutoSend(draft, dctx({ receipts: null }), on).reason, RECEIPT_NOT_RUN);
@@ -312,6 +321,8 @@ async function main() {
     ok("  the link expires and the player is told", /The link expires/.test(sec));
     ok("  never \"emailed\", and never \"we never email anything\"", /Never say a receipt was emailed/.test(sec) && /refund does send an email/.test(sec));
     ok("  no example answer in it says a receipt was emailed", !sec.split("\n").filter((l) => l.startsWith(">")).some((l) => /e-?mail/i.test(l)));
+    ok("  a tax line question goes to a person, and a company-name invoice is never promised", /asks about a tax line[\s\S]{0,80}goes to\s+a person/.test(sec) && /Never promise one/.test(sec));
+    ok("the instructions say the same about a tax line", /A TAX LINE:/.test(DRAFT_INSTRUCTIONS) && /never say whether it is or isn't a tax/.test(DRAFT_INSTRUCTIONS));
     ok("  no example answer in it says tax", !sec.split("\n").filter((l) => l.startsWith(">")).some((l) => /\btax/i.test(l)));
     ok("the instructions tell the model the link is only ever a placeholder", /\{receipt:REF\}/.test(DRAFT_INSTRUCTIONS) && /Never write a link yourself/.test(DRAFT_INSTRUCTIONS));
   }

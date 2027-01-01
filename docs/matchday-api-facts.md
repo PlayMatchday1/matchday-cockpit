@@ -11419,3 +11419,19 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   escalated 4 of 4 after that. (2) The playbook's own suggested waitlist answer said "we'll send a notification",
   which `stallPhrase` reads as a holding reply, so the right answer went to a person; it now says "you'll get a
   notification" and sends.
+
+## Receipts: the tax line, and which link (2027-01-01)
+
+- **A match payment receipt has no tax line.** Staging test link opened 2027-01-01 (an unrefunded $7.58 charge whose
+  metadata reads baseAmount 700, serviceFee 58): "Receipt from MatchDay", amount paid, date, card last 4, one line
+  with the match name and $7.58, "Amount paid $7.58". No service fee line, no "tax".
+- **For a membership, BOTH links print it.** The hosted invoice page and the payment receipt behind the same invoice
+  (`pay.stripe.com/receipts/invoices/...`, the charge's `receipt_url`) each read Subtotal, "Total excluding tax",
+  and the fee on a line named after the Stripe tax rate ("VAT - TX (6.25%)" on staging; production's name UNKNOWN).
+  So there is no cleaner link to send for a membership; the bot still sends the invoice link. Nothing in Stripe was
+  changed.
+- **A question about a tax line goes to a person** (`receipts.ts asksAboutTax`, checked first in `decideAutoSend` on
+  what the player wrote): nothing goes out, whatever the model drafted. The instructions and playbook 2.12b say never
+  to explain the line or say whether it is a tax.
+- **Ryan's own number is on two accounts** (`mdapi_users` 1849 and 3193, read 2027-01-01), so the receipt check sends
+  his chat to a person by design: the number must be on exactly one account.

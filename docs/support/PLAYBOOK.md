@@ -768,6 +768,10 @@ CONTEXT and nothing else.
 - Never say a receipt was emailed or will be emailed: receipts are not emailed. Don't say we never
   email anything either: a refund does send an email.
 - The extra amount on a payment is the "service fee", never "tax" (rule 6).
+- We say "service fee", never "tax": a player who asks about a tax line, "Total excluding tax",
+  or whether a charge is one, goes to a person. Never explain that line or say what it is.
+- A company that needs an invoice made out in its own name goes to a person. Never promise one.
+  The receipt for the payment itself can still be sent.
 
 **Suggested answer**
 > Here's your receipt for Tuesday's match at [field], $12.99 on your card: {receipt:R1}. The link
