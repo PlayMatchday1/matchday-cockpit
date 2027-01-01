@@ -11435,3 +11435,13 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   to explain the line or say whether it is a tax.
 - **Ryan's own number is on two accounts** (`mdapi_users` 1849 and 3193, read 2027-01-01), so the receipt check sends
   his chat to a person by design: the number must be on exactly one account.
+- **Match payments only since 2027-01-01 (Ryan).** The bot sends links for match payments and nothing else. A receipt
+  ask that names a membership, the monthly charge or a subscription (`receipts.ts asksForMembershipReceipt`) goes to a
+  person before Stripe is read and again in `decideAutoSend`, whatever the model drafted; a reply carrying an invoice
+  link never sends. `receiptsStripe.ts` no longer reads invoices: one ask is one Stripe read per customer.
+- **The production tax line's name is UNKNOWN from here.** The backend stores only the rate's id and percent per city
+  (`cities.stripe_tax_rate`, `stripe_tax_rate_value`); the display name lives in Stripe, and no Stripe key is on this
+  machine. Our database copies of invoices carry no line names.
+- **Who can test a receipt** (read 2027-01-01, `mdapi_users` by staff email): Garrett's account 7870 is the only one of
+  four with a phone on exactly one account and card-paid matches (3, newest 2026-06-26). Miguel's phone is on 6
+  accounts; Abraham's two accounts have no card-paid match; no account was found for Deonna by staff email or name.

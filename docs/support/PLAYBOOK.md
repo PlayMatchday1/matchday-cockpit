@@ -748,18 +748,20 @@ refunded to the card in full. This is the only card refund there is for a match.
 
 **What players wrote**
 - "Can I get a receipt for last night's match?"
-- "I need an invoice for my membership for work."
+- "I need an invoice for my membership for work." (a person answers this one)
 
-**The rule (Ryan, 2026-12-31).** The bot sends the player their own receipt as a link: the Stripe
-receipt for a match payment, the Stripe invoice for a membership charge. Follow `receipts` in PLAYER
-CONTEXT and nothing else.
+**The rule (Ryan, 2026-12-31; match payments only since 2027-01-01).** The bot sends the player
+their own receipt as a link, for a **match payment** only: the Stripe receipt for that payment.
+Follow `receipts` in PLAYER CONTEXT and nothing else.
 
+- **A membership receipt or invoice goes to a person.** If a player asks for a receipt for their
+  membership, the monthly charge or a subscription, escalate. Never send a link for it, never
+  promise one and never say it is on its way.
 - A link goes only to the phone number on the player's own MatchDay account. A phone number or an
   email typed in the chat is never proof. A chat with no account, or a number on more than one
   account, sends nothing and goes to a person.
-- A match they name: that match's payment. A month they name: that month's membership charge.
-  Nothing named: the most recent payment. Only recent payments are listed; an older one goes to
-  a person.
+- A match they name: that match's payment. Nothing named: the most recent match payment. Only
+  recent payments are listed; an older one goes to a person.
 - A spot paid fully with MatchDay credit has no card receipt. Say so: there was no card charge.
 - A spot paid partly with credit: the receipt shows the amount charged to the card. Say that amount.
 - A refund shows on the same receipt.

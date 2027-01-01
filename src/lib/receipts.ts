@@ -40,6 +40,14 @@ const TAX_ASK_RX = /\btax(?:es|ed)?\b|\bexcluding tax\b|\bvat\b|\bimpuestos?\b|\
 export const asksAboutTax = (text: string) => TAX_ASK_RX.test(text);
 export const TAX_QUESTION_REASON = `${RECEIPT_PERSON_LEAD} the player asks about a tax line. A person answers; the bot never explains it.`;
 
+/* MEMBERSHIP RECEIPTS STAY WITH A PERSON (Ryan, 2027-01-01). Stripe's membership receipt and invoice both print
+ * "Total excluding tax", so the bot sends links for MATCH PAYMENTS ONLY. A player who asks for a receipt and
+ * names their membership (or the monthly charge, the subscription) gets nothing from the bot, whatever it drafted:
+ * a person answers, and the bot never promises one. No membership invoice is read from Stripe at all. */
+const MEMBERSHIP_WORDS_RX = /\bmemberships?\b|\bmonthly\b|\bsubscriptions?\b|\bmembres[ií]as?\b|\bmensual(?:idad)?\b|\bsuscripci[oó]n\b/i;
+export const asksForMembershipReceipt = (text: string) => asksForReceipt(text) && MEMBERSHIP_WORDS_RX.test(text);
+export const MEMBERSHIP_RECEIPT_REASON = `${RECEIPT_PERSON_LEAD} a membership receipt is sent by a person. The bot sends links for match payments only.`;
+
 /** How many of each kind the model is offered: the newest. An older one goes to a person. */
 export const RECEIPT_MATCH_CAP = 8;
 export const RECEIPT_MEMBERSHIP_CAP = 6;
@@ -172,9 +180,9 @@ export function receiptsForModel(a: ReceiptAnswer | null | undefined) {
   }
   return {
     say:
-      "These are this player's card payments, newest first. To send one, write the placeholder {receipt:REF} in the reply where the link goes (for example {receipt:R1}); the server puts the link in. " +
-      "A match the player names: that match's payment. A month they name: that month's membership charge. Nothing named: the newest payment of the kind they ask about, or the newest of all. " +
-      `At most ${RECEIPT_LINKS_PER_REPLY} links. Say what each link is (the match and date, or the month) and the amount on it. Tell them: "${RECEIPT_OPEN_SOON}" ` +
+      "These are this player's card payments FOR MATCHES, newest first. Membership charges are not here: a receipt or invoice for a membership is sent by a person, so if that is what they want, next_step escalate, reply \"\", and never promise one. To send one, write the placeholder {receipt:REF} in the reply where the link goes (for example {receipt:R1}); the server puts the link in. " +
+      "A match the player names: that match's payment. Nothing named: the newest match payment. " +
+      `At most ${RECEIPT_LINKS_PER_REPLY} links. Say what each link is (the match and date) and the amount on it. Tell them: "${RECEIPT_OPEN_SOON}" ` +
       "If the payment they want is not in this list, do not guess: when recent_matches shows that spot paid $0.00 by card it was paid with credit, so say there is no card receipt for it because it was paid with MatchDay credit; otherwise next_step escalate. " +
       "A payment partly covered by credit: the receipt shows only the amount charged to the card, so say that amount. A refunded amount is shown on the same receipt.",
     payments: a.items.map((i) => ({

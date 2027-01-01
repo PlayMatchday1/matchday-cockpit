@@ -33,7 +33,7 @@ import {
 } from "@/lib/aiDraftPolicy";
 import { CITY_SCOPES } from "@/lib/cityScope";
 import { guestCodeToFill, type GuestPassAnswer } from "@/lib/guestPass";
-import { asksForReceipt, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
+import { asksForReceipt, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
 import { staffConfirmedMembership } from "@/lib/aiDraftAction";
 
 export const SCHEMA_FAILED_STOP = "schema_enforcement_failed";
@@ -352,7 +352,9 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   if (asksForReceipt(elig.pending.map((m) => m.body ?? "").join("\n"))) {
     const accounts = deps.accountsOnThreadPhone ? await deps.accountsOnThreadPhone().catch(() => null) : null;
     const access = receiptAccess({ linkedPlayerId: thread.player_id, accountsOnThreadPhone: accounts });
-    if (!access.ok) ctxIn.receipts = { kind: "person", reason: access.reason };
+    // A MEMBERSHIP RECEIPT is a person's to send: Stripe is not read, and the phone check doesn't matter.
+    if (asksForMembershipReceipt(elig.pending.map((m) => m.body ?? "").join("\n"))) ctxIn.receipts = { kind: "person", reason: MEMBERSHIP_RECEIPT_REASON };
+    else if (!access.ok) ctxIn.receipts = { kind: "person", reason: access.reason };
     else if (!accountConfirmed({ ...flags, confirmed: ctxIn.confirmed })) ctxIn.receipts = { kind: "person", reason: RECEIPT_MANY_ACCOUNTS };
     else if (!deps.loadReceipts) ctxIn.receipts = { kind: "person", reason: RECEIPT_NOT_RUN };
     else {

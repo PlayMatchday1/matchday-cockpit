@@ -11,7 +11,7 @@ import {
   asksForReceipt, receiptAccess, matchReceiptCharges, membershipReceiptInvoices, buildReceiptItems, receiptsForModel,
   receiptReplyProblem, fillReceiptLinks, receiptRefsIn, receiptNote, isStripeLink,
   RECEIPT_NOT_OWN_PHONE, RECEIPT_NO_ACCOUNT, RECEIPT_MANY_ACCOUNTS, RECEIPT_UNREADABLE, RECEIPT_NOT_RUN, RECEIPT_MATCH_CAP, RECEIPT_MEMBERSHIP_CAP,
-  RECEIPT_OPEN_SOON, RECEIPT_CATEGORY, asksAboutTax, TAX_QUESTION_REASON, type ChargeIn, type InvoiceIn, type ReceiptAnswer, type ReceiptItem,
+  RECEIPT_OPEN_SOON, RECEIPT_CATEGORY, asksAboutTax, TAX_QUESTION_REASON, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, type ChargeIn, type InvoiceIn, type ReceiptAnswer, type ReceiptItem,
 } from "../src/lib/receipts";
 import {
   buildDraftContext, buildDraftRequest, guardDraft, decideAutoSend, handoffPlan, toApiRequest, AUTO_CATEGORIES, DRAFT_INSTRUCTIONS, wordCount, REPLY_WORD_LIMIT,
@@ -177,6 +177,17 @@ console.log("\nTHE DECISION: SENT ON ITS OWN ONLY WHEN THE PHONE IS THE ACCOUNT'
     eq(`a person: ${reason.slice(9, 60)}`, [d.decision, d.reason], ["human", reason]);
     eq("  nothing goes out, not the escalation line, not a bot question", handoffPlan(draft, d, { windowClosed: false, staffOwns: false, agentOff: false })?.kind, "silent");
   }
+  // A MEMBERSHIP RECEIPT is a person's to send (Ryan, 2027-01-01): links are for match payments only.
+  for (const q of ["Can I get a receipt for my membership?", "I need an invoice for the monthly charge for work", "receipt for my subscription please", "necesito el recibo de mi membresía"]) {
+    eq(`a membership receipt ask: "${q.slice(0, 36)}"`, asksForMembershipReceipt(q), true);
+    const d = decideAutoSend(draft, dctx({ msgs: [{ id: "m9", direction: "inbound", body: q, sent_at: new Date(NOW - H).toISOString() }] }), on);
+    eq("  goes to a person whatever the bot drafted (here: a reply carrying a link)", [d.decision, d.reason], ["human", MEMBERSHIP_RECEIPT_REASON]);
+    eq("  and nothing goes out", handoffPlan(draft, d, { windowClosed: false, staffOwns: false, agentOff: false })?.kind, "silent");
+  }
+  eq("POSITIVE CONTROL: a match receipt ask is not one, even from a member", [asksForMembershipReceipt("Can I get a receipt for last night's match?"), asksForMembershipReceipt("I'm a member, can I get the receipt for Tuesday's match?"), asksForMembershipReceipt("how much is a membership?")], [false, false, false]);
+  const invoiceReply = { ...draft, reply: `Here it is: ${LINK_INV}` };
+  eq("a reply carrying an invoice link never sends, however it got there", decideAutoSend(invoiceReply, dctx(), on).reason, MEMBERSHIP_RECEIPT_REASON);
+  eq("  nor one carrying the invoice-style receipt link", decideAutoSend({ ...draft, reply: "Here: https://pay.stripe.com/receipts/invoices/TEST_X?s=ap" }, dctx(), on).reason, MEMBERSHIP_RECEIPT_REASON);
   // A QUESTION ABOUT A TAX LINE goes to a person, whatever the model drafted and whatever category it chose.
   const taxMsgs = (body: string): DraftMsg[] => [{ id: "t1", direction: "inbound", body, sent_at: new Date(NOW - H).toISOString() }];
   for (const q of ["Why does my receipt say Total excluding tax?", "What is the VAT - TX line on my invoice?", "Is that extra $3.75 a tax?", "por que me cobran impuestos?"]) {
@@ -285,6 +296,12 @@ async function main() {
     await runDraft(down.deps);
     eq("Stripe unreadable: a person sends it, nothing is retried", down.calls.after[0]?.receipts, { kind: "person", reason: RECEIPT_UNREADABLE });
 
+    const member = fake({ ask: "Can I get a receipt for my membership charge this month?", modelReply: "", nextStep: "escalate" });
+    await runDraft(member.deps);
+    eq("A MEMBERSHIP RECEIPT ASK: Stripe is never read, even from the account's own phone", member.calls.stripe, []);
+    eq("  a person sends it", member.calls.after[0]?.receipts, { kind: "person", reason: MEMBERSHIP_RECEIPT_REASON });
+    ok("  the model was given no payments", !JSON.stringify(toApiRequest(member.calls.model[0])).includes("Westlake 8v8"));
+
     const noAsk = fake({ ask: "What time is the match tonight?", modelReply: "It starts tonight, check the app for the time.", category: "logistics" });
     await runDraft(noAsk.deps);
     eq("NOT A RECEIPT ASK: no phone check and no Stripe read at all", [noAsk.calls.phone, noAsk.calls.stripe.length], [0, 0]);
@@ -321,6 +338,10 @@ async function main() {
     ok("  the link expires and the player is told", /The link expires/.test(sec));
     ok("  never \"emailed\", and never \"we never email anything\"", /Never say a receipt was emailed/.test(sec) && /refund does send an email/.test(sec));
     ok("  no example answer in it says a receipt was emailed", !sec.split("\n").filter((l) => l.startsWith(">")).some((l) => /e-?mail/i.test(l)));
+    ok("  a membership receipt goes to a person and is never promised", /A membership receipt or invoice goes to a person/.test(sec) && /never\s+promise one/.test(sec));
+    ok("  and nothing in it still says the bot sends a membership invoice", !/Stripe invoice for a membership charge/.test(sec) && !/that month's membership charge/.test(sec));
+    ok("the instructions say match payments only", /RECEIPTS are for MATCH PAYMENTS ONLY/.test(DRAFT_INSTRUCTIONS));
+    ok("what the model reads about receipts says membership goes to a person", /Membership charges are not here/.test(receiptsForModel(READY)!.say));
     ok("  a tax line question goes to a person, and a company-name invoice is never promised", /asks about a tax line[\s\S]{0,80}goes to\s+a person/.test(sec) && /Never promise one/.test(sec));
     ok("the instructions say the same about a tax line", /A TAX LINE:/.test(DRAFT_INSTRUCTIONS) && /never say whether it is or isn't a tax/.test(DRAFT_INSTRUCTIONS));
     ok("  no example answer in it says tax", !sec.split("\n").filter((l) => l.startsWith(">")).some((l) => /\btax/i.test(l)));
