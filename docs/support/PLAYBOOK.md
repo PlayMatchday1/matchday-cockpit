@@ -155,7 +155,8 @@ numbers or codes appear.
     as an action), (2) **removing a strike** or a suspension, (3) a **membership change** the player
     can't make in the app themselves, (4) an **account access** problem (can't log in, the code
     doesn't arrive, a deleted or wrong account), (5) an **angry** player (abuse, a legal threat, an
-    injury, a chargeback). **Everything else gets answered**, including questions about refunds,
+    injury, a chargeback), (6) a **request to change a match** (rule 27b). **Everything else gets
+    answered**, including questions about refunds,
     credits, bookings, guest passes, codes, footage, lost items and problems at a field on the
     night: answer what the playbook and the account show, and if a person still needs to look,
     say what you can and post a bot question. The player gets exactly this line, sent on its own:
@@ -167,6 +168,15 @@ numbers or codes appear.
     The chat goes to Needs a person until someone replies. Once a person has replied in a chat, the
     bot sends nothing there (no line either) until the chat is marked done or handed back to the
     bot. The one exception is a field rental with every detail in (2.17b), which gets its own line.
+27b. **A request to change a match goes to a person (Ryan, 2027-01-01).** When a player asks us
+    to change something about a match (its teams or format, its time, its field, its host, its
+    price, or to reopen it or cancel it), that is a request, not a question. Escalate it. Never say
+    whether it will or won't happen, and don't answer around it. A player asking what the format,
+    time or field is, or how to do something themselves in the app (switch teams, cancel their
+    spot), is still a question, and the draft answers it.
+    - "Can you make tonight's match two teams of nine again?" is a request: escalate.
+    - "Is it still 9v9 tonight?" and "How do I switch teams?" are questions: answer.
+
 28. **Players swap their own spot (Ryan, 2026-11-29).** Inside a match, a player changes team or spot
     themselves: open the match, tap View Teams, tap their spot and pick another one (update the app
     if they don't see it). Moving to a different match is a cancel and a rebook under the normal
@@ -451,8 +461,8 @@ guest spot.
 
 **Suggested answer (full match)**
 > That one's full, but you can tap Join Waitlist. Your card is saved and you're only charged if
-> you get a spot. If one opens we'll send a notification and a text, and you'll have 5 minutes to
-> claim it.
+> you get a spot. If one opens you'll get a notification and a text, and you'll have 5 minutes
+> to claim it.
 
 **Tournaments**
 - A full regular match can build into a tournament. The match page reads "{N} MORE FOR A

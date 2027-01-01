@@ -132,7 +132,9 @@ console.log("\nTHE REQUEST BODY SENT TO THE API:");
   ok("the last name from the profile is NOT in the context (only first_name is built)", !JSON.stringify(ctx).includes("Realname"));
   ok("staff are labelled, never named", req.messages[0].content.includes("MatchDay staff:") && !body.includes("staff-1"));
   ok("no card, Stripe, member-number or password field names in the body", !/card|last4|stripe|payment_intent|subscription_id|member_number|password/i.test(body));
-  eq("model is claude-opus-5-5 at medium effort", [req.model, req.output_config.effort], ["claude-opus-5-5", "medium"]);
+  // CHANGED 2027-01-01 (Ryan): the bot moved from claude-opus-5-5 to claude-opus-5-6. To go back, change AI_DRAFT_MODEL and this line.
+  eq("model is claude-opus-5-6 at medium effort", [req.model, req.output_config.effort], ["claude-opus-5-6", "medium"]);
+  eq("  max_tokens leaves room for thinking plus the reply, and the system blocks are still cached for an hour", [req.max_tokens, req.system.every((b) => b.cache_control?.ttl === "1h")], [6000, true]);
   eq("scrubPii keeps short numbers (a $12 price, a 9pm time)", scrubPii("It was $12 at 9pm, team 4"), "It was $12 at 9pm, team 4");
 }
 
@@ -410,6 +412,22 @@ console.log("\nORCHESTRATION (no draft, reuse, guards):");
   eq("the teaching calls read JSON only from a finished reply", jsonFromReply<{ ok: boolean }>({ stop_reason: "end_turn", content: [{ type: "thinking" }, { type: "text", text: '{"ok":true}' }] }), { ok: true });
   let sfThrew = false; try { jsonFromReply({ stop_reason: SCHEMA_FAILED_STOP, content: [{ type: "text", text: '{"ok":true}' }] }); } catch { sfThrew = true; }
   ok("  and throw on schema_enforcement_failed, whatever the text says", sfThrew);
+  // A REQUEST TO CHANGE A MATCH goes to a person (Ryan, 2027-01-01): the sixth escalation kind.
+  ok("the model can say match_change", (DRAFT_OUTPUT_SCHEMA.properties.needs_person.enum as readonly string[]).includes("match_change"));
+  {
+    const ask = { reply: "", category: "logistics", flags: ["escalate"], action: null, image_unreadable: false, next_step: "escalate" as const, bot_question: null, request_kind: "action" as const, needs_person: "match_change" as const };
+    const dc = decideAutoSend(ask, { context: buildDraftContext(lateCancel(0)), windowClosed: false, staffOwns: false }, { auto_categories: ["logistics"], action_categories: [], credit_cap_cents: 1500, hold_minutes: 3, enabled: true, shadow: false });
+    eq("a match change request is never sent on its own", dc.decision, "human");
+    const plan = handoffPlan(ask, dc, { windowClosed: false, staffOwns: false, agentOff: false });
+    ok("  the player gets the escalation line and nothing else, and a person takes the chat", plan?.kind === "escalate" && plan.line === ESCALATION_LINE);
+    ok("  it survives parsing", parseDraftOutput(JSON.stringify({ reply: "", staff_notes: [], category: "logistics", flags: [], offers_courtesy_credit: false, next_step: "escalate", needs_person: "match_change" }))?.needs_person === "match_change");
+    ok("the instructions carry the rule, and keep questions as questions", /A REQUEST TO CHANGE A MATCH/.test(DRAFT_INSTRUCTIONS) && /Never say whether it will or won't happen/.test(DRAFT_INSTRUCTIONS) && /is still a question: answer it/.test(DRAFT_INSTRUCTIONS));
+    ok("  and so does at-the-field-now", /AT THE FIELD NOW/.test(DRAFT_INSTRUCTIONS));
+    const pbm = playbookForModel(readFileSync("docs/support/PLAYBOOK.md", "utf8"));
+    ok("the playbook carries rule 27b with both examples", /27b\. \*\*A request to change a match goes to a person/.test(pbm) && /is a request: escalate/.test(pbm) && /are questions: answer/.test(pbm));
+    ok("the playbook's own waitlist answer doesn't trip the holding-reply check", stallPhrase("If one opens you'll get a notification and a text, and you'll have 5 minutes to claim it.") == null);
+    ok("POSITIVE CONTROL: the old wording did", stallPhrase("If one opens we'll send a notification and a text, and you'll have 5 minutes to claim it.") != null);
+  }
   const nokey = fake({ hasKey: false });
   ok("no ANTHROPIC_API_KEY → not_configured, no call", (await runDraft(nokey.deps)).status === "not_configured" && nokey.calls.model.length === 0);
   let threw = false; try { assertAnthropicHost("https://api.anthropic.com.evil.com/v1"); } catch { threw = true; }

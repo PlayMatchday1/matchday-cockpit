@@ -11374,7 +11374,8 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
 
 ## Opus 5.5 versus Opus 5.6 for the support bot (2027-01-01)
 
-- **Not switched.** `AI_DRAFT_MODEL` (`aiDraftModel.ts`) is still `claude-opus-5-5`, and it is the only place a model is
+- **SWITCHED to `claude-opus-5-6` later the same day (see the next section).** At the time of this comparison:
+  `AI_DRAFT_MODEL` (`aiDraftModel.ts`) was still `claude-opus-5-5`, and it is the only place a model is
   named: the drafts (`aiDraftDeps.callModel`) and the two teaching calls (`botTeach.ts` findConflicts, sortQuestions)
   read it. Going to 5.6 is that one line.
 - **Our key can use 5.6.** One test call, 2027-01-01: HTTP 200, `stop_reason end_turn`, no data retention error (the
@@ -11400,3 +11401,21 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   raised). That last one is why it was not switched without Ryan.
 - **Not covered:** no real waitlist chat exists yet (no inbound message says waitlist in 120 days), and the two
   receipt chats ran without Stripe (no key on the machine), so both models got "a person sends it".
+
+## The switch to Opus 5.6, and the match change rule (2027-01-01)
+
+- **`AI_DRAFT_MODEL` is `claude-opus-5-6`.** To go back: set it to `"claude-opus-5-5"` in `src/lib/aiDraftModel.ts`
+  (and the one assertion in `scripts/ai-draft-test.ts` that names the model).
+- **A request to change a match goes to a person** (instructions and playbook rule 27b): teams or format, time, field,
+  host, price, reopening or cancelling. It is a sixth escalation kind, `needs_person: "match_change"`, so the player
+  gets the fixed escalation line and nothing about whether it will happen.
+- **Tested on 5.6 before the switch, nothing stored or sent ($1.88):** the real "two teams of nine" chat went to a
+  person 6 of 6 runs; 5 made-up change requests (time, field, host, reopen, price) 5 of 5, and one again after the
+  second edit; 6 look-alike questions were answered and would send; 8 made-up questions on the waitlist, the
+  tournament waitlist, when a card is charged and the leaderboard matched playbook 2.4, rule 4 and 2.19.
+- **Two things found and fixed on the way.** (1) A player at the field asking "is it canceled? nobody is here and the
+  lights are off" drew a drafted answer from 5.6 in 6 of 6 runs (our cut-short guard stopped each one, so nothing was
+  sent); the instructions now say a player AT THE FIELD NOW escalates even when it is put as a question, and it
+  escalated 4 of 4 after that. (2) The playbook's own suggested waitlist answer said "we'll send a notification",
+  which `stallPhrase` reads as a holding reply, so the right answer went to a person; it now says "you'll get a
+  notification" and sends.
