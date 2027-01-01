@@ -18,6 +18,7 @@ import { findLiveReports, runLiveAlerts, liveAlertThreadIds, isLiveReported } fr
 import { pushBotQuestion, stillOpenAfter3h } from "../src/lib/aiDraftAutoRun";
 import { badgeCounts, doneThreads, humanSource, openedSince, waitingFor, waitingOn, type BadgeStaff } from "../src/lib/crmNeedsHuman";
 import { syncAppBadges } from "../src/lib/appPush";
+import { sentAlertOf, unreadAlerts, zeroHeld } from "../src/lib/unreadAlerts";
 import { readFileSync } from "node:fs";
 import { isHandoffLine } from "../src/lib/aiDraftModel";
 
@@ -707,6 +708,81 @@ async function scenarios() {
     const route = readFileSync("src/app/api/app/badge/route.ts", "utf8"), push = readFileSync("src/lib/appPush.ts", "utf8");
     yes("the app's route and the push count with the same function", route.includes("waitingFor(auth.supabase, [auth.appUserId])") && push.includes("waitingFor(sb, ids, source)"));
     yes("the route never answers 0 for a count it could not read", route.includes("if (!waiting) return") && !/count: 0/.test(route));
+  }
+
+  /* A 0 NEVER TAKES AN UNREAD ALERT OFF A LOCK SCREEN (Ryan, 2027-01-01). iOS clears all of an app's
+   * notifications when a push sets its badge to 0, and the badge counts chats only. */
+  console.log("\na 0 is held back while an alert that is not a chat is open and unread");
+  const closeChat = (db: FakeDb, id: string) => Object.assign(db.rows("crm_threads").find((t) => t.id === id)!, { status: "closed" });
+  const sync = async (db: FakeDb, at: number) => { clock = at; const n = sentPushes.length; await syncAppBadges(sb(db)); return sentPushes.slice(n).map((p) => `${p.to.slice(4)}:${p.badge}`).sort(); };
+  const held = async (db: FakeDb, ids = ["miguel", "nick"]) => [...await zeroHeld(sb(db), ids)];
+  /** One ordinary chat waiting on everybody, every icon at 1, then lights off at the 7:00 PM match. */
+  const night = async () => {
+    const db = world(); sentPushes.length = 0; chat(db, "c", T - 30 * MIN);
+    await sync(db, T - 20 * MIN);
+    const lights = player(db, 700, 501); says(db, lights, "the lights are off", T + MIN); await tick(db, T + 2 * MIN);
+    return { db, lights };
+  };
+  {
+    const { db, lights } = await night();
+    is("a live alert goes to its four, each still showing the 1 chat", sentPushes.slice(-4).map((p) => [p.to, p.badge]).sort(), ["abraham", "deonna", "miguel", "ryan"].map((x) => [`tok-${x}`, 1]));
+    closeChat(db, "c");
+    is("the chat closes while the alert is unread: Nick, who was not sent it, goes to 0. The others are not touched", await sync(db, T + 4 * MIN), ["nick:0"]);
+    is("  Miguel's count is 0, and his phone is still written down as 1", [await num(db, "miguel"), iconOf(db, "miguel")], [0, 1]);
+    is("  still held a minute later, and nothing is sent twice", await sync(db, T + 5 * MIN), []);
+    Object.assign(db.rows("crm_live_alerts")[0], { closed_at: iso(T + 6 * MIN), closed_reason: "handled" });
+    is("the alert is closed: now their 0 goes, silently, once", [await sync(db, T + 7 * MIN), sentPushes.at(-1)?.keys, await sync(db, T + 8 * MIN)], [["abraham:0", "deonna:0", "miguel:0", "ryan:0"], "badge,to", []]);
+    void lights;
+  }
+  {
+    const { db, lights } = await night(); closeChat(db, "c"); await sync(db, T + 4 * MIN);
+    opens(db, "miguel", lights, T + 5 * MIN);
+    is("Miguel reads the alert: his 0 goes. Deonna and Ryan have not, so theirs is still held", await sync(db, T + 6 * MIN), ["miguel:0"]);
+    db.rows("app_push_log").push({ id: "zz", app_user_id: "miguel", subject: `live:${db.rows("crm_live_alerts")[0].id}:9`, ticket_status: "ok", dry_run: false, created_at: iso(T + 15 * MIN) });
+    is("  a repeat sent after he looked is unread again", await held(db), ["miguel"]);
+    is("  and is not cleared from his lock screen when the app opens", await doneThreads(sb(db), "miguel", [lights, "c"], new Set()), ["c"]);
+  }
+  {
+    const db = world(); sentPushes.length = 0; chat(db, "c", T - 30 * MIN); await sync(db, T); closeChat(db, "c");
+    is("nobody was sent any other alert: everybody with a number goes to 0", await sync(db, T + MIN), ["abraham:0", "deonna:0", "miguel:0", "nick:0", "ryan:0"]);
+    const b = world(); sentPushes.length = 0; const lights = player(b, 701, 501); says(b, lights, "the lights are off", T + MIN); await tick(b, T + 2 * MIN);
+    is("a push with words to somebody with no chats waiting carries no number at all, never a 0", sentPushes.map((p) => p.badge), [undefined, undefined, undefined, undefined]);
+    is("  and nothing is written down as shown", iconOf(b, "miguel") ?? null, null);
+  }
+  {
+    console.log("  hosting complaints and bot questions");
+    const log = (db: FakeDb, subject: string, over: Row = {}) => db.rows("app_push_log").push({ id: `l${++db.seq}`, app_user_id: "miguel", subject, ticket_status: "ok", dry_run: false, created_at: iso(T), reason: null, ...over });
+    is("what a logged push was about", ["live:ab-1:3", "hosting:501", "t1:bot-question", "q1:bot-question:again", "t1", "t1:second:m1", "t1:unanswered:m1"].map((x) => sentAlertOf(x)?.kind ?? null), ["live", "hosting", "question-chat", "question", null, null, null]);
+    const host = world(); host.rows("crm_threads").push({ id: "h", status: "open" }); log(host, "hosting:501", { reason: "Hosting complaint, match 501 · chat h" });
+    is("an unread hosting complaint holds", await held(host), ["miguel"]);
+    host.rows("crm_messages").push({ id: "bot", thread_id: "h", direction: "outbound", sent_by_user_id: null, sent_at: iso(T + MIN) });
+    is("  the bot writing to the player does not release it", await held(host), ["miguel"]);
+    host.rows("crm_messages").push({ id: "rep", thread_id: "h", direction: "outbound", sent_by_user_id: "deonna", sent_at: iso(T + 2 * MIN) });
+    is("  a person's reply does", await held(host), []);
+    const shut = world(); shut.rows("crm_threads").push({ id: "h", status: "closed" }); log(shut, "hosting:501", { reason: "x · chat h" });
+    is("  so does closing the chat", await held(shut), []);
+    const ask = world(); log(ask, "t:bot-question"); log(ask, "q2:bot-question:again"); ask.rows("crm_bot_questions").push({ id: "q1", thread_id: "t", status: "open", answered_at: null }, { id: "q2", thread_id: "t2", status: "open", answered_at: null });
+    is("an open bot question and a reminder hold", [...(await unreadAlerts(sb(ask), ["miguel"])).get("miguel")!].sort(), ["t", "t2"]);
+    Object.assign(ask.rows("crm_bot_questions")[0], { status: "answered", answered_at: iso(T) }); opens(ask, "miguel", "t2", T + MIN);
+    is("  one answered and the other read: released", await held(ask), []);
+    // End to end: the real hosting push records which chat it is about.
+    const real = world(); sentPushes.length = 0; real.rows("mdapi_users").push({ id: 950, first_name: "Zay" }); real.rows("mdapi_match_players").push({ user_id: 950, match_api_id: 502, is_cancelled: false, paid_status: "PAID", deleted_at: null });
+    chat(real, "hc", T + 50 * MIN, "The host was very late and we lost half the match", { player_id: 950 }); clock = T + 53 * MIN;
+    const r = await pass3(real, clock, ["hc"]);
+    is("a hosting push sent for real holds for everyone it reached, until they read that chat", [r[0]?.reason, await held(real)], ["Hosting item", ["miguel"]]);
+    opens(real, "miguel", "hc", clock + MIN); is("  read: released", await held(real), []);
+  }
+  {
+    console.log("  when it cannot be told, the notification is kept");
+    const log = (db: FakeDb, subject: string) => db.rows("app_push_log").push({ id: `l${++db.seq}`, app_user_id: "miguel", subject, ticket_status: "ok", dry_run: false, created_at: iso(T), reason: null });
+    const gone = world(); log(gone, "live:vanished:1"); is("the alert's row is gone: held", await held(gone), ["miguel"]);
+    const nochat = world(); log(nochat, "hosting:501"); is("a hosting push that does not say which chat: held", await held(nochat), ["miguel"]);
+    const sending = world(); sending.rows("crm_live_alerts").push({ id: "s", closed_at: null, push_count: 1, pushes: [] }); is("an alert being sent this moment: everybody is held", await held(sending), ["miguel", "nick"]);
+    const broken = world(); const from = broken.from.bind(broken); (broken as unknown as { from: unknown }).from = (t: string) => { if (t === "app_push_log") throw new Error("down"); return from(t); };
+    is("the log cannot be read: everybody is held", await held(broken), ["miguel", "nick"]);
+    const failed = world(); failed.rows("app_push_log").push({ id: "f", app_user_id: "miguel", subject: "live:x:1", ticket_status: "error", dry_run: false, created_at: iso(T) }); is("a push Expo refused never reached the phone: it holds nothing", await held(failed), []);
+    const route = readFileSync("src/app/api/app/badge/route.ts", "utf8");
+    yes("the app is told to leave its icon alone by the same check", route.includes("const hold = waiting.length === 0 && (await zeroHeld(auth.supabase, [auth.appUserId])).has(auth.appUserId);"));
   }
 
   is("nothing in this suite reached a real host", otherHosts, 0);

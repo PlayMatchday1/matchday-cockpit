@@ -20,6 +20,7 @@ import { confinedCity } from "./cityConfinement";
 import { cityNameFor } from "./cityScope";
 import { appAccess, cityAllowed } from "./appModel";
 import { humanSource, waitingFor, type HumanSource } from "./crmNeedsHuman";
+import { zeroHeld } from "./unreadAlerts";
 
 export type PushEvent = "player_chat" | "match_at_risk" | "sync_stale";
 /* sync_stale (migration 0247) is an alert to Ryan alone from the sync watchdog (lib/syncWatchdog.ts):
@@ -131,7 +132,9 @@ export function badgesToSync(counts: ReadonlyMap<string, number>, phones: readon
 /** Run every minute from the auto-send tick. SILENT: a badge and nothing else, no title, body or sound, so no banner.
  *  Not a notification, so it ignores the personal and admin push switches. Never throws.
  *  iOS takes an app's delivered notifications off the lock screen when a push sets its badge to 0 (seen on the
- *  simulator, 2027-01-01); any other number leaves them for the app to sort out when it opens.
+ *  simulator, 2027-01-01); any other number leaves them for the app to sort out when it opens. SO A 0 IS HELD BACK from
+ *  a person with an alert that is not a chat still open and unread (unreadAlerts.zeroHeld), asked last, right before
+ *  the 0s go. Their phone keeps its number and is asked about again every minute until it is read or closed.
  *  NEVER REPEATED: the number is written down before it is sent, and a send that failed outright is unwritten so the
  *  next minute tries again. If it cannot be written down it is not sent. */
 export async function syncAppBadges(sb: SupabaseClient, source: HumanSource = humanSource(sb)): Promise<{ sent: number; skipped?: string }> {
@@ -143,17 +146,22 @@ export async function syncAppBadges(sb: SupabaseClient, source: HumanSource = hu
     const counts = await badgesFor(sb, [...new Set(rows.map((r) => r.app_user_id))], source);
     if (!counts) return { sent: 0, skipped: "count unreadable" };
     const due = badgesToSync(counts, rows);
+    const zeros = due.filter((d) => d.badge === 0), others = due.filter((d) => d.badge !== 0);
     let sent = 0;
-    for (let i = 0; i < due.length; i += 100) {
-      const batch = due.slice(i, i + 100);
+    const send = async (batch: { token: string; badge: number }[]): Promise<string | null> => {
       const failed = await rememberBadges(sb, batch);
-      if (failed) return { sent, skipped: `not recorded, so not sent: ${failed}` };
-      const undo = () => rememberBadges(sb, batch.map((b) => ({ token: b.token, badge: null })));
+      if (failed) return `not recorded, so not sent: ${failed}`;
       const r = await fetch(EXPO_SEND, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(batch.map((b) => ({ to: b.token, badge: b.badge }))), signal: AbortSignal.timeout(5000) }).catch(() => null);
-      if (!r?.ok) { await undo(); return { sent, skipped: r ? `Expo HTTP ${r.status}` : "Expo unreachable" }; }
-      sent += batch.length;
-    }
-    if (due.length) console.log(`[app-push] badge sync: ${sent} devices`);
+      if (r?.ok) { sent += batch.length; return null; }
+      await rememberBadges(sb, batch.map((b) => ({ token: b.token, badge: null })));
+      return r ? `Expo HTTP ${r.status}` : "Expo unreachable";
+    };
+    for (let i = 0; i < others.length; i += 100) { const why = await send(others.slice(i, i + 100)); if (why) return { sent, skipped: why }; }
+    const personOf = new Map(rows.map((r) => [r.token, r.app_user_id]));
+    const held = await zeroHeld(sb, [...new Set(zeros.map((z) => personOf.get(z.token)!))]);
+    const clear = zeros.filter((z) => !held.has(personOf.get(z.token)!));
+    for (let i = 0; i < clear.length; i += 100) { const why = await send(clear.slice(i, i + 100)); if (why) return { sent, skipped: why }; }
+    if (sent || held.size) console.log(`[app-push] badge sync: ${sent} devices${held.size ? `, 0 held for ${held.size} with an unread alert` : ""}`);
     return { sent };
   } catch (e) {
     console.error(`[app-push] badge sync failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -231,7 +239,9 @@ export async function sendAppPush(sb: SupabaseClient, args: {
     if (rows.length === 0) return { ...res, skipped: "no registered devices" };
     const withToken = await tokenColumn(sb);
     const withReason = await reasonColumns(sb);
-    const badges = await badgesFor(sb, ids, args.human);
+    /* A PUSH WITH WORDS NEVER CARRIES A 0: it would take every earlier notification off the lock screen, an unread
+     * live alert among them. The number is left as it is, and the minute's sync sends the 0 once it is safe. */
+    const badges = new Map([...((await badgesFor(sb, ids, args.human)) ?? [])].filter(([, n]) => n > 0));
 
     for (let i = 0; i < rows.length; i += 100) {
       const batch = rows.slice(i, i + 100);
@@ -240,7 +250,7 @@ export async function sendAppPush(sb: SupabaseClient, args: {
       const messages = batch.map((r) => ({
         to: r.token, title: args.title, body: args.body, data: args.data,
         sound: "default", priority: "high", interruptionLevel: "active",
-        ...(badges?.has(r.app_user_id) ? { badge: badges.get(r.app_user_id) } : {}),
+        ...(badges.has(r.app_user_id) ? { badge: badges.get(r.app_user_id) } : {}),
       }));
       let tickets: Ticket[] = [];
       try {
@@ -265,7 +275,7 @@ export async function sendAppPush(sb: SupabaseClient, args: {
       });
       for (const l of logRows) if (l._dead) { await sb.from("app_push_tokens").delete().eq("token", l._dead); res.removed++; }
       // What each phone that took the push now shows, so the sync does not send the same number again.
-      if (badges && !args.dryRun) await rememberBadges(sb, batch.flatMap((r, k) => (tickets[k]?.status === "ok" && badges.has(r.app_user_id) ? [{ token: r.token, badge: badges.get(r.app_user_id)! }] : [])));
+      if (!args.dryRun) await rememberBadges(sb, batch.flatMap((r, k) => (tickets[k]?.status === "ok" && badges.has(r.app_user_id) ? [{ token: r.token, badge: badges.get(r.app_user_id)! }] : [])));
       const ins = await sb.from("app_push_log").insert(logRows.map(({ _dead, ...rest }) => { void _dead; return rest; }));
       if (ins.error) console.error(`[app-push] log insert failed: ${ins.error.message}`);
     }

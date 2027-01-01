@@ -37,6 +37,7 @@ const must = (cond: unknown, msg: string) => { if (!cond) throw new Error(msg); 
  * PK = primary key, UQ = unique constraint or index, in the migration named. VIEW = the view's
  * GROUP BY or the unique key of the one table it selects from. */
 export const UNIQUE_KEYS: Record<string, string[][]> = {
+  app_push_log: [["id"]], // 0241: id is the primary key
   // MatchDay mirror
   mdapi_matches: [["api_id"]],                                   // PK 0016
   mdapi_match_players: [["api_id"]],                             // PK 0016

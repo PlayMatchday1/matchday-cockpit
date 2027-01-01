@@ -1,9 +1,11 @@
 // Staff app: HOW MANY CHATS ARE WAITING ON ME (Ryan, 2027-01-01). One number for the icon and every red number in
 // the app, and the same function every push counts its badge with (src/lib/crmNeedsHuman.ts waitingFor).
 //
-//   GET  ?threads=<id>,<id>   { count, done }: the count, and which of the asked chats are finished with for this
+//   GET  ?threads=<id>,<id>   { count, done, hold }: the count, which of the asked chats are finished with for this
 //                             person, so the app can clear those delivered notifications. Only ids the phone
-//                             already has are ever answered about: no list of chats leaves here.
+//                             already has are ever answered about: no list of chats leaves here. `hold` is true
+//                             when the count is 0 but an alert that is not a chat is open and unread for them: the
+//                             app then leaves its icon as it is (src/lib/unreadAlerts.ts).
 //   POST { token, badge }     the app set its own icon to this number: written on that phone's row, so the minute
 //                             sync (appPush.syncAppBadges) does not send it again and does send the next change.
 //
@@ -13,6 +15,7 @@ import { authenticateApp } from "@/lib/appAuth";
 import { rememberBadges } from "@/lib/appPush";
 import { doneThreads, waitingFor } from "@/lib/crmNeedsHuman";
 import { reviewMasked } from "@/lib/reviewAccount";
+import { zeroHeld } from "@/lib/unreadAlerts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,7 +32,8 @@ async function getRoute(req: Request) {
     const waiting = (await waitingFor(auth.supabase, [auth.appUserId]))?.get(auth.appUserId);
     if (!waiting) return Response.json({ error: "The count could not be read." }, { status: 503 });
     const done = await doneThreads(auth.supabase, auth.appUserId, asked, new Set(waiting.map((t) => t.id)));
-    return Response.json({ count: waiting.length, done }, { headers: { "Cache-Control": "no-store" } });
+    const hold = waiting.length === 0 && (await zeroHeld(auth.supabase, [auth.appUserId])).has(auth.appUserId);
+    return Response.json({ count: waiting.length, done, hold }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     console.error("[app:badge] failed", e instanceof Error ? e.message : e);
     return Response.json({ error: "The count could not be read." }, { status: 503 });

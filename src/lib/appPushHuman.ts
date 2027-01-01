@@ -27,6 +27,7 @@ import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { HUMAN_PUSH_WITHIN_MS, NO_DRAFT_YET } from "./crmAttention";
 import { logPushSkip, sendAppPush, PUSH_TEST_ONLY_EMAILS } from "./appPush";
 import { humanSource, type HumanSource } from "./crmNeedsHuman";
+import { hostingChatNote } from "./unreadAlerts";
 import { humanPushText, settledHuman, waitStartOf, overduePushText, OVERDUE_PUSH_FOR_MS, arrivedAfterLaunch, PUSH_LAUNCH_ISO, type WaitMsg } from "./appPushHumanRules";
 import { overdueAtMs } from "./awaitingReply";
 import { chatRoute, chatSecondRoute, emergencyRoute, hostingPushText, isHostingComplaint, ownerNameOf, unansweredRoute, withOwner, withoutOpeners, CHAT_SECOND_MS, RYAN_EMAIL, type AlertStaff } from "./liveMatchAlert";
@@ -182,7 +183,7 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
       const p = await loadPlayer();
       const text = hostingPushText({ owners: route.owners, fieldTitle: hostingMatch.fieldTitle, startWall: hostingMatch.startWall, said: said ? { firstName: p?.first_name ?? null, text: said } : null });
       // The live alert setting covers this kind too: Ryan only until he switches it, the owner's name still first.
-      const r = await send(subject, ryanOnly ? (ryanId ? [ryanId] : []) : route.to, text, `Hosting complaint, match ${hostingMatch.matchId}${ryanOnly ? " (Ryan only)" : ""}`);
+      const r = await send(subject, ryanOnly ? (ryanId ? [ryanId] : []) : route.to, text, `Hosting complaint, match ${hostingMatch.matchId}${ryanOnly ? " (Ryan only)" : ""}${hostingChatNote(t.id)}`);
       out.push({ thread_id: t.id, wait_started_at: waitStart, action: r.skipped ? "skipped" : "sent", reason: r.skipped ?? "Hosting item", recipients: r.recipients, ok: r.ok });
       continue;
     }

@@ -20,6 +20,7 @@ import { isAwaitingReply } from "./awaitingReply";
 import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { confinedCity, isConfined, type ConfinableRow } from "./cityConfinement";
 import { withOpsLead } from "./opsLead";
+import { unreadAlerts } from "./unreadAlerts";
 
 /** last_message_at: when the player last wrote, for "has this person opened it since". Absent = not known. */
 export type HumanThread = { id: string; city_code: string | null; last_message_at?: string | null };
@@ -126,13 +127,15 @@ export async function waitingFor(sb: SupabaseClient, ids: readonly string[], sou
 /* WHICH OF THESE DELIVERED NOTIFICATIONS ARE DONE for this person, by chat: answered, closed, or opened by them
  * since the player last wrote. NOT done while the chat is waiting on them, nor while a live match alert or a bot
  * question on it is still open and they have not opened the chat since it was raised: those have their own pushes
- * on the same chat, which may not itself be waiting. */
+ * on the same chat, which may not itself be waiting. Nor while an alert pushed to them is open and unread since its
+ * latest push (unreadAlerts). */
 export async function doneThreads(sb: SupabaseClient, userId: string, asked: readonly string[], waitingIds: ReadonlySet<string>): Promise<string[]> {
   const rest = [...new Set(asked)].filter((id) => !waitingIds.has(id));
   if (!rest.length) return [];
   const raised = new Map<string, number>();
   const raise = (id: string, at: unknown) => raised.set(id, Math.max(raised.get(id) ?? 0, Date.parse(String(at)) || 0));
-  const [reads, questions, alerts] = await Promise.all([
+  const [unread, reads, questions, alerts] = await Promise.all([
+    unreadAlerts(sb, [userId]).then((u) => u.get(userId)!),
     sb.from("crm_thread_reads").select("thread_id, last_read_at").eq("user_id", userId).in("thread_id", rest),
     sb.from("crm_bot_questions").select("thread_id, created_at").in("status", ["open", "escalated"]).is("answered_at", null).in("thread_id", rest),
     sb.from("crm_live_alert_reports").select("thread_id, alert_id, created_at").in("thread_id", rest),
@@ -149,5 +152,5 @@ export async function doneThreads(sb: SupabaseClient, userId: string, asked: rea
     for (const a of alerts.data ?? []) if (isOpen.has(String(a.alert_id))) raise(String(a.thread_id), a.created_at);
   }
   const readAt = new Map((reads.data ?? []).map((r) => [String(r.thread_id), Date.parse(String(r.last_read_at))]));
-  return rest.filter((id) => !raised.has(id) || (readAt.get(id) ?? 0) >= raised.get(id)!);
+  return rest.filter((id) => !unread.has(id) && (!raised.has(id) || (readAt.get(id) ?? 0) >= raised.get(id)!));
 }
