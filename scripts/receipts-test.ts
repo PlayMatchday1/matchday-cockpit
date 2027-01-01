@@ -11,7 +11,7 @@ import {
   asksForReceipt, receiptAccess, matchReceiptCharges, membershipReceiptInvoices, buildReceiptItems, receiptsForModel,
   receiptReplyProblem, fillReceiptLinks, receiptRefsIn, receiptNote, isStripeLink,
   RECEIPT_NOT_OWN_PHONE, RECEIPT_NO_ACCOUNT, RECEIPT_MANY_ACCOUNTS, RECEIPT_UNREADABLE, RECEIPT_NOT_RUN, RECEIPT_MATCH_CAP, RECEIPT_MEMBERSHIP_CAP,
-  RECEIPT_OPEN_SOON, RECEIPT_CATEGORY, asksAboutTax, TAX_QUESTION_REASON, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, type ChargeIn, type InvoiceIn, type ReceiptAnswer, type ReceiptItem,
+  RECEIPT_OPEN_SOON, RECEIPT_CATEGORY, asksAboutTax, TAX_QUESTION_REASON, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, RECEIPT_NO_LINK, RECEIPT_FOREIGN_LINK, paidFullyWithCredit, type ChargeIn, type InvoiceIn, type ReceiptAnswer, type ReceiptItem,
 } from "../src/lib/receipts";
 import {
   buildDraftContext, buildDraftRequest, guardDraft, decideAutoSend, handoffPlan, toApiRequest, AUTO_CATEGORIES, DRAFT_INSTRUCTIONS, wordCount, REPLY_WORD_LIMIT,
@@ -177,6 +177,43 @@ console.log("\nTHE DECISION: SENT ON ITS OWN ONLY WHEN THE PHONE IS THE ACCOUNT'
     eq(`a person: ${reason.slice(9, 60)}`, [d.decision, d.reason], ["human", reason]);
     eq("  nothing goes out, not the escalation line, not a bot question", handoffPlan(draft, d, { windowClosed: false, staffOwns: false, agentOff: false })?.kind, "silent");
   }
+  // A RECEIPT REPLY WITH NO RECEIPT LINK IS NEVER SENT BY THE BOT (Ryan, 2027-01-01).
+  {
+    const silent = (d: ReturnType<typeof decideAutoSend>, dr: typeof draft) => handoffPlan(dr, d, { windowClosed: false, staffOwns: false, agentOff: false })?.kind;
+    const noLink = { ...draft, reply: "I can't find a card payment for that match on your account." };
+    const nl = decideAutoSend(noLink, dctx(), on);
+    eq("NO MATCHING PAYMENT, and the bot says so: not sent, a person answers", [nl.decision, nl.reason], ["human", RECEIPT_NO_LINK]);
+    eq("  nothing goes out", silent(nl, noLink), "silent");
+    const esc = decideAutoSend({ ...draft, reply: "", next_step: "escalate" as const }, dctx(), on);
+    eq("NO MATCHING PAYMENT, and the bot escalates as told: a person, and no reply to send", [esc.decision, handoffPlan({ ...draft, reply: "", next_step: "escalate" as const }, esc, { windowClosed: false, staffOwns: false, agentOff: false })?.kind !== "escalate"], ["human", true]);
+    const empty = decideAutoSend(noLink, dctx({ receipts: { kind: "ready", items: [] } }), on);
+    eq("the player has no card payments at all: still a person", empty.reason, RECEIPT_NO_LINK);
+    eq("A RECEIPT REPLY WITH NO LINK, filed under another category: the same", decideAutoSend({ ...noLink, category: "payment", request_kind: "question" as const }, dctx(), on).reason, RECEIPT_NO_LINK);
+    eq("  and one the model filed as receipt with no receipt check behind it", decideAutoSend(noLink, dctx({ receipts: null }), on).decision, "human");
+    eq("a reply carrying a Stripe link that isn't this player's is never sent", decideAutoSend({ ...draft, reply: `Here: ${LINK_OTHER}` }, dctx(), on).reason, RECEIPT_FOREIGN_LINK);
+    eq("POSITIVE CONTROL: the player's own link, with the sentence's full stop right after it, sends", decideAutoSend({ ...draft, reply: `Your receipt: ${LINK_A}.` }, dctx(), on).decision, "auto_send");
+
+    // THE ONE EXCEPTION: paid fully with credit, confirmed from the booking data, for the one match the reply names.
+    const booking = (over: Partial<DraftContextIn["matches"][number]>) => ({ name: "Parmer 8v8", startDate: "2026-12-29T19:00:00.000Z", startDateUtc: "2026-12-30T01:00:00.000Z", state: "played", price: 1200, charged: 0, creditUsed: 1200, playerCancelledAt: null, matchId: 9100, activeSpots: 1, bookingRows: 1, ...over });
+    const withMatches = (ms: DraftContextIn["matches"]) => dctx({ context: buildDraftContext({ ...ctxIn, matches: ms }) });
+    const creditReply = { ...draft, reply: "That spot was paid with MatchDay credit, so there was no card charge and there's no card receipt for it.", match_ids: [9100] };
+    eq("PAID FULLY WITH CREDIT, confirmed: the credit answer sends on its own", decideAutoSend(creditReply, withMatches([booking({})]), on).decision, "auto_send");
+    eq("  credit covering more than the price still counts", decideAutoSend(creditReply, withMatches([booking({ creditUsed: 1500 })]), on).decision, "auto_send");
+    eq("PAID PARTLY WITH CREDIT: the no-link credit answer is not sent", decideAutoSend(creditReply, withMatches([booking({ charged: 650, creditUsed: 600 })]), on).reason, RECEIPT_NO_LINK);
+    eq("  ...the partly-credit reply that carries the card receipt link does send", decideAutoSend({ ...draft, reply: `Your receipt shows the $6.50 charged to your card: ${LINK_A}. ${RECEIPT_OPEN_SOON}`, match_ids: [9100] }, withMatches([booking({ charged: 650, creditUsed: 600 })]), on).decision, "auto_send");
+    eq("  credit that covers only part with $0.00 on the card (a free or promo spot): not confirmed", decideAutoSend(creditReply, withMatches([booking({ creditUsed: 600 })]), on).reason, RECEIPT_NO_LINK);
+    eq("CREDIT THAT CAN'T BE CONFIRMED, what was paid isn't known: a person", decideAutoSend(creditReply, withMatches([booking({ charged: null, creditUsed: null })]), on).reason, RECEIPT_NO_LINK);
+    eq("  the credit used isn't known", decideAutoSend(creditReply, withMatches([booking({ creditUsed: null })]), on).reason, RECEIPT_NO_LINK);
+    eq("  the price isn't known", decideAutoSend(creditReply, withMatches([booking({ price: null })]), on).reason, RECEIPT_NO_LINK);
+    eq("  the reply names no match", decideAutoSend({ ...creditReply, match_ids: [] }, withMatches([booking({})]), on).reason, RECEIPT_NO_LINK);
+    eq("  the reply names a match that isn't the player's", decideAutoSend({ ...creditReply, match_ids: [555] }, withMatches([booking({})]), on).reason, RECEIPT_NO_LINK);
+    eq("  the reply names two matches", decideAutoSend({ ...creditReply, match_ids: [9100, 9101] }, withMatches([booking({}), booking({ matchId: 9101 })]), on).reason, RECEIPT_NO_LINK);
+    eq("  the named match was paid by card, though another one was paid with credit", decideAutoSend({ ...creditReply, match_ids: [9101] }, withMatches([booking({}), booking({ matchId: 9101, charged: 1299, creditUsed: 0 })]), on).reason, RECEIPT_NO_LINK);
+    eq("  a confirmed credit booking doesn't let a different no-link reply through", decideAutoSend({ ...noLink, match_ids: [9100] }, withMatches([booking({})]), on).reason, RECEIPT_NO_LINK);
+    eq("paidFullyWithCredit reads the booking, and unknown is no", [paidFullyWithCredit({ match_id: 1, match_price: "$12.00", paid: "$0.00", credit_used: "$12.00" }), paidFullyWithCredit({ match_id: 1, match_price: "$12.00", paid: null, credit_used: "$12.00" }), paidFullyWithCredit({ match_id: 1, match_price: "$12.00", paid: "$0.00", credit_used: null }), paidFullyWithCredit({ match_id: 1, match_price: "$0.00", paid: "$0.00", credit_used: "$0.00" })], [true, false, false, false]);
+    ok("the model is shown what each booking used in credit", buildDraftContext({ ...ctxIn, matches: [booking({})] }).recent_matches[0].credit_used === "$12.00");
+  }
+
   // A MEMBERSHIP RECEIPT is a person's to send (Ryan, 2027-01-01): links are for match payments only.
   for (const q of ["Can I get a receipt for my membership?", "I need an invoice for the monthly charge for work", "receipt for my subscription please", "necesito el recibo de mi membresía"]) {
     eq(`a membership receipt ask: "${q.slice(0, 36)}"`, asksForMembershipReceipt(q), true);
@@ -342,6 +379,7 @@ async function main() {
     ok("  and nothing in it still says the bot sends a membership invoice", !/Stripe invoice for a membership charge/.test(sec) && !/that month's membership charge/.test(sec));
     ok("the instructions say match payments only", /RECEIPTS are for MATCH PAYMENTS ONLY/.test(DRAFT_INSTRUCTIONS));
     ok("what the model reads about receipts says membership goes to a person", /Membership charges are not here/.test(receiptsForModel(READY)!.say));
+    ok("  a receipt reply with no link goes to a person, except the confirmed credit answer", /reply with no receipt link in it is never sent by the bot/.test(sec));
     ok("  a tax line question goes to a person, and a company-name invoice is never promised", /asks about a tax line[\s\S]{0,80}goes to\s+a person/.test(sec) && /Never promise one/.test(sec));
     ok("the instructions say the same about a tax line", /A TAX LINE:/.test(DRAFT_INSTRUCTIONS) && /never say whether it is or isn't a tax/.test(DRAFT_INSTRUCTIONS));
     ok("  no example answer in it says tax", !sec.split("\n").filter((l) => l.startsWith(">")).some((l) => /\btax/i.test(l)));

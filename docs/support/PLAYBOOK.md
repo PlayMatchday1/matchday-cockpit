@@ -763,6 +763,10 @@ Follow `receipts` in PLAYER CONTEXT and nothing else.
 - A match they name: that match's payment. Nothing named: the most recent match payment. Only
   recent payments are listed; an older one goes to a person.
 - A spot paid fully with MatchDay credit has no card receipt. Say so: there was no card charge.
+- A receipt reply with no receipt link in it is never sent by the bot: "I can't find that payment"
+  is a person's to say, so escalate. The only exception is the paid-with-credit answer above, and
+  only when the booking shows `paid` $0.00 and `credit_used` covering the whole match price; put
+  that match's `match_id` in `match_ids`.
 - A spot paid partly with credit: the receipt shows the amount charged to the card. Say that amount.
 - A refund shows on the same receipt.
 - The link expires. Tell the player to open it and save it in the next few days. They can ask

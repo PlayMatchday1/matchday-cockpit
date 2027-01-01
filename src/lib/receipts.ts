@@ -183,7 +183,7 @@ export function receiptsForModel(a: ReceiptAnswer | null | undefined) {
       "These are this player's card payments FOR MATCHES, newest first. Membership charges are not here: a receipt or invoice for a membership is sent by a person, so if that is what they want, next_step escalate, reply \"\", and never promise one. To send one, write the placeholder {receipt:REF} in the reply where the link goes (for example {receipt:R1}); the server puts the link in. " +
       "A match the player names: that match's payment. Nothing named: the newest match payment. " +
       `At most ${RECEIPT_LINKS_PER_REPLY} links. Say what each link is (the match and date) and the amount on it. Tell them: "${RECEIPT_OPEN_SOON}" ` +
-      "If the payment they want is not in this list, do not guess: when recent_matches shows that spot paid $0.00 by card it was paid with credit, so say there is no card receipt for it because it was paid with MatchDay credit; otherwise next_step escalate. " +
+      "If the payment they want is not in this list, do not guess: when recent_matches shows that spot with paid $0.00 and credit_used covering the whole match_price, it was paid with credit: say there is no card receipt for it because it was paid with MatchDay credit, and put that match's match_id (from recent_matches) in match_ids, alone; otherwise next_step escalate and reply \"\". A receipt reply with no link in it is not sent, except that credit answer. " +
       "A payment partly covered by credit: the receipt shows only the amount charged to the card, so say that amount. A refunded amount is shown on the same receipt.",
     payments: a.items.map((i) => ({
       ref: i.ref, kind: i.kind, what: i.what,
@@ -241,7 +241,34 @@ export function fillReceiptLinks(reply: string, a: ReceiptAnswer | null | undefi
 
 /** A link from this run's list, for the decision: does the reply carry one, and only ones from the list? */
 export function receiptLinksIn(reply: string): string[] {
-  return reply.match(/https:\/\/[a-z0-9.-]+\.stripe\.com\/\S+/gi) ?? [];
+  // A link is followed by a full stop or a comma as often as not: that is the sentence's, not the link's.
+  return (reply.match(/https:\/\/[a-z0-9.-]+\.stripe\.com\/\S+/gi) ?? []).map((u) => u.replace(/[.,;:!?)\]]+$/, ""));
+}
+
+/* A RECEIPT REPLY WITH NO RECEIPT LINK IS NEVER SENT BY THE BOT (Ryan, 2027-01-01). "I can't find that payment" is a
+ * person's to say. ONE EXCEPTION: "that spot was paid with MatchDay credit, so there is no card receipt", and only
+ * when the CODE confirms it from our booking data: the reply names exactly one of the player's matches (match_ids),
+ * and that booking shows $0.00 on the card and credit used covering the whole match price. Anything it can't
+ * confirm (no match named, two named, an unknown amount, credit that covers only part) goes to a person. */
+export const RECEIPT_NO_LINK = `${RECEIPT_PERSON_LEAD} the reply has no receipt link in it. A person answers.`;
+export const RECEIPT_FOREIGN_LINK = `${RECEIPT_PERSON_LEAD} the reply carries a link that isn't one of this player's payments. A person answers.`;
+export type CreditPaidMatch = { match_id: number | null; match_price: string | null; paid: string | null; credit_used: string | null };
+const centsOfUsd = (t: string | null | undefined) => { const m = t?.match(/^\$(\d+)\.(\d{2})$/); return m ? Number(m[1]) * 100 + Number(m[2]) : null; };
+/** Was this booking paid fully with credit, as far as our booking data shows? Unknown is no. */
+export function paidFullyWithCredit(m: CreditPaidMatch): boolean {
+  const price = centsOfUsd(m.match_price), card = centsOfUsd(m.paid), credit = centsOfUsd(m.credit_used);
+  return price != null && price > 0 && card === 0 && credit != null && credit >= price;
+}
+/** Why a receipt reply can't go out on its own, or null. `links` are the ones in the reply; `own` this run's list. */
+export function receiptSendProblem(a: { reply: string; receipts: ReceiptAnswer | null | undefined; matchIds: readonly number[] | undefined; matches: readonly CreditPaidMatch[] }): string | null {
+  const own = new Set(a.receipts?.kind === "ready" ? a.receipts.items.map((i) => i.url) : []);
+  const links = receiptLinksIn(a.reply);
+  if (links.some((u) => !own.has(u))) return RECEIPT_FOREIGN_LINK;
+  if (links.length > 0) return null;
+  // No link: only the paid-with-credit answer, and only when the booking data confirms it.
+  const named = [...new Set(a.matchIds ?? [])].map((id) => a.matches.filter((m) => m.match_id === id)).filter((hits) => hits.length > 0);
+  if (!/\bcr[eé]dito?s?\b/i.test(a.reply) || named.length !== 1 || named[0].length !== 1) return RECEIPT_NO_LINK;
+  return paidFullyWithCredit(named[0][0]) ? null : RECEIPT_NO_LINK;
 }
 
 /** The staff note for a draft that carries a receipt: which payments, never the links. */

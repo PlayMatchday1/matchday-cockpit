@@ -11445,3 +11445,8 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
 - **Who can test a receipt** (read 2027-01-01, `mdapi_users` by staff email): Garrett's account 7870 is the only one of
   four with a phone on exactly one account and card-paid matches (3, newest 2026-06-26). Miguel's phone is on 6
   accounts; Abraham's two accounts have no card-paid match; no account was found for Deonna by staff email or name.
+- **A receipt reply with no receipt link is never sent by the bot** (`receipts.ts receiptSendProblem`, called in
+  `decideAutoSend` for any reply to a player who asked for a receipt or that the model filed as receipt). A link that
+  is not one of this run's own is refused too. One exception: the paid-with-credit answer, only when the reply names
+  exactly one of the player's matches in `match_ids` and that booking reads card $0.00 with credit used covering the
+  whole price (`paidFullyWithCredit`; unknown amounts are no). `recent_matches` now carries `credit_used`.

@@ -24,7 +24,7 @@ import { STRIKE_DISPUTE_NOTE, ackOnly } from "@/lib/crmAttention";
 import { dayAndTime, lateReplyProblem, unscheduledTimes, FALLBACK_TZ, type DraftClock, type ScheduleEntry } from "@/lib/aiDraftClock";
 import { guestPassForModel, guestReplyProblem, type GuestPassAnswer } from "@/lib/guestPass";
 import { STILL_BOOKED, SEVERAL_SPOTS, ALREADY_CREDITED, promisesCredit } from "@/lib/creditMatch";
-import { receiptsForModel, receiptReplyProblem, RECEIPT_CATEGORY, RECEIPT_PERSON_LEAD, RECEIPT_NOT_RUN, RECEIPT_NO_ACCOUNT, asksAboutTax, TAX_QUESTION_REASON, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptLinksIn, type ReceiptAnswer } from "@/lib/receipts";
+import { receiptsForModel, receiptReplyProblem, RECEIPT_CATEGORY, RECEIPT_PERSON_LEAD, RECEIPT_NOT_RUN, RECEIPT_NO_ACCOUNT, asksAboutTax, TAX_QUESTION_REASON, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptLinksIn, receiptSendProblem, type ReceiptAnswer } from "@/lib/receipts";
 import { stallPhrase, waitingOnLookup, complainsCutShort, WAITING_ON_LOOKUP, NOT_MARKED_CUT_SHORT, type CutShort } from "@/lib/aiDraftPolicy";
 import { LIVE_PLAYER_LINE } from "@/lib/liveMatchAlert";
 
@@ -334,6 +334,8 @@ export function buildDraftContext(c: DraftContextIn) {
       status: m.state,
       match_price: usd(m.price),
       paid: usd(m.charged),
+      // The player's own credit this booking used. With paid $0.00 and this covering the price, there is no card receipt.
+      credit_used: usd(m.creditUsed),
       credit_amount: usd(creditableCents(m)),
       cancelled_hours_before_kickoff: m.state === "player_cancelled" || m.state === "both_cancelled" ? hoursBefore(m.startDateUtc, m.playerCancelledAt) : null,
       cut_short: m.cutShort ? { reason: m.cutShort.reason, minutes_played: m.cutShort.minutes_played } : null,
@@ -1135,7 +1137,7 @@ export function categoryMode(c: Pick<AutoSendConfig, "auto_categories" | "off_ca
 }
 export type AutoDecision = "auto_send" | "auto_send_with_action" | "human";
 export type DecisionResult = { decision: AutoDecision; reason: string };
-export type DecisionDraft = Pick<DraftOutput, "reply" | "category" | "flags" | "action" | "image_unreadable" | "next_step" | "bot_question" | "request_kind" | "needs_person"> & { guardError?: string | null };
+export type DecisionDraft = Pick<DraftOutput, "reply" | "category" | "flags" | "action" | "image_unreadable" | "next_step" | "bot_question" | "request_kind" | "needs_person"> & { guardError?: string | null; /** The matches the reply names. A paid-with-credit receipt answer is confirmed against the one it names. */ match_ids?: readonly number[] };
 
 // ── escalation (Ryan, 2026-11-29; narrowed 2026-12-10) ─────────────────────────────────────────
 // THE LAST RESORT, and only for what staff must do by hand: a refund, a strike taken off, a membership
@@ -1380,6 +1382,13 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   // recorded for review either way (the tick). Only one with no reply stops here.
   if (draft.next_step === "bot_question" && !draft.reply.trim()) return human(botQuestionReason(draft.bot_question ?? null));
   if (draft.next_step === "escalate") return human(ESCALATE_REASON);
+  // A RECEIPT REPLY WITH NO RECEIPT LINK IS NEVER SENT (Ryan, 2027-01-01), nor one with a link that isn't this
+  // player's. "A receipt reply" is any reply to a player who asked for a receipt (the receipt check ran), or one
+  // the model filed as receipt. The one exception is the paid-with-credit answer, confirmed from the booking data.
+  if ((draft.category === RECEIPT_CATEGORY || ctx.receipts?.kind === "ready") && draft.reply.trim()) {
+    const rp = receiptSendProblem({ reply: draft.reply, receipts: ctx.receipts, matchIds: draft.match_ids, matches: ctx.context.recent_matches });
+    if (rp) return human(rp);
+  }
   if (draft.image_unreadable && !draft.reply.trim()) return human("Image unreadable");
   // NOTHING TO ANSWER (spam, a thanks the filters missed): silent, before any category rule turns it into a question.
   if (!draft.reply.trim()) return human(NO_REPLY_REASON);
