@@ -25,6 +25,7 @@ import { POST as creditPOST } from "@/app/api/matchday/[env]/players/[playerId]/
 import { POST as promoPOST } from "@/app/api/promos/create/route";
 import { POST as endMembershipPOST } from "@/app/api/matchday/[env]/memberships/[subscriptionId]/end/route";
 import { liveRefundPreflight, refundMembershipCharge } from "@/lib/membershipRefund";
+import { liveCreditRefusal } from "@/lib/creditMatchServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -82,6 +83,8 @@ export async function POST(req: Request, ctx: RouteCtx) {
       if (kind === "refund_membership") return can(row, "editMemberships", auth.email ?? "") ? null : denial(row, "editMemberships", auth.email ?? "") ?? "You do not hold EDIT MEMBERSHIPS.";
       return can(row, "managePromos", auth.email ?? "") ? null : denial(row, "managePromos", auth.email ?? "") ?? "You do not hold MANAGE PROMOS.";
     },
+    // The staff button gets the same live check as the bot: one credit per match, and none while still booked.
+    creditPreflight: (action) => liveCreditRefusal(supabase, action, draftId),
     async guestPreflight(playerId) {
       const f = await loadGuestFacts({ supabase, env: ENV, playerId, threadId, confinedCity: auth.confinedCity });
       if (!f.ok) return f;

@@ -517,8 +517,28 @@ No courtesy credit (rule 5). If they push back, escalate. After the cutoff the a
 
 The member answer must change if the cancel was inside 6 hours. See 2.9.
 
-**Data the draft needs:** cancel time against kickoff in hours, member or not, match price,
-and whether the account has had a courtesy credit (`courtesy_credit_eligible`).
+**Still booked (Ryan, 2026-12-31).** A credit is for one match, named by its `match_id`, and only
+for a match the player is out of.
+
+- A match with `still_booked: true` hasn't started and the player still has a spot in it. No
+  credit, and no promise of one. They cancel it themselves in the app first (open the match and
+  tap Cancel Registration), then message back. The bot can't cancel or remove anyone.
+- A player who cancelled and then booked the same match again is still booked.
+- Two matches at the same price are two matches. A credit for the one they cancelled is never a
+  reason to credit the one they are still in.
+- A booking with more than one spot (`spots_booked` above 1), where they want only some of the
+  spots removed: escalate.
+- One credit per match. A match with `already_credited: true` is never credited again, whether
+  the app, staff or the bot gave the first one.
+- The booking is read again right before a credit goes in. If they are booked again by then, or
+  it can't be read, nothing is credited and a person takes the chat.
+
+**Suggested answer (still booked, wants a credit)**
+> You're still booked in that match. Cancel it in the app first (open the match and tap Cancel
+> Registration), then message us back.
+
+**Data the draft needs:** cancel time against kickoff in hours, member or not, match price, the match's `match_id`, `still_booked`,
+`spots_booked`, `already_credited`, and whether the account has had a courtesy credit (`courtesy_credit_eligible`).
 
 ### 2.6 Veo video: about 64 requests
 
@@ -713,6 +733,38 @@ through · fix it to keep your turn".
 
 **"You weren't booked".** The match filled before the payment went through. That payment is
 refunded to the card in full. This is the only card refund there is for a match.
+
+### 2.12b Receipts and invoices (category receipt)
+
+**What players wrote**
+- "Can I get a receipt for last night's match?"
+- "I need an invoice for my membership for work."
+
+**The rule (Ryan, 2026-12-31).** The bot sends the player their own receipt as a link: the Stripe
+receipt for a match payment, the Stripe invoice for a membership charge. Follow `receipts` in PLAYER
+CONTEXT and nothing else.
+
+- A link goes only to the phone number on the player's own MatchDay account. A phone number or an
+  email typed in the chat is never proof. A chat with no account, or a number on more than one
+  account, sends nothing and goes to a person.
+- A match they name: that match's payment. A month they name: that month's membership charge.
+  Nothing named: the most recent payment. Only recent payments are listed; an older one goes to
+  a person.
+- A spot paid fully with MatchDay credit has no card receipt. Say so: there was no card charge.
+- A spot paid partly with credit: the receipt shows the amount charged to the card. Say that amount.
+- A refund shows on the same receipt.
+- The link expires. Tell the player to open it and save it in the next few days. They can ask
+  again for a fresh one.
+- Never say a receipt was emailed or will be emailed: receipts are not emailed. Don't say we never
+  email anything either: a refund does send an email.
+- The extra amount on a payment is the "service fee", never "tax" (rule 6).
+
+**Suggested answer**
+> Here's your receipt for Tuesday's match at [field], $12.99 on your card: {receipt:R1}. The link
+> expires, so open it and save it in the next few days.
+
+> That spot was paid with MatchDay credit, so there was no card charge and there's no card
+> receipt for it.
 
 ### 2.13 Account and app problems: about 25 requests
 

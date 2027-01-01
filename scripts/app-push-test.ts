@@ -77,12 +77,14 @@ is("an account that no longer exists: 0", counts.get("gone"), 0);
 is("nothing needs a human: 0 for everyone", [...badgeCounts(staff, [], ["admin", "waw"]).values()], [0, 0]);
 is("the count in a scope is the route's own rule", [needsHumanCount(human, null), needsHumanCount(human, "ATX"), needsHumanCount(human, "HOU")], [3, 1, 0]);
 
-console.log("\nthe badge sync: a silent push only when the count is not the number last sent");
-const due = badgesToSync(new Map([["a", 2], ["b", 0], ["c", 0], ["d", 5]]), new Map([["a", 4], ["b", 0], ["d", 5]]));
-is("4 on the icon, 2 need a human: sent 2", due.find((x) => x.id === "a")?.badge, 2);
-is("PRESENCE CONTROL: unchanged counts are not sent", due.some((x) => x.id === "b" || x.id === "d"), false);
-is("never sent before: sent, even 0 (clears a stale icon)", due.find((x) => x.id === "c")?.badge, 0);
-is("answered down to nothing: sent 0", badgesToSync(new Map([["a", 0]]), new Map([["a", 2]])), [{ id: "a", badge: 0 }]);
+console.log("\nthe badge sync: a silent push only to a phone whose number is not its person's count");
+const phone = (app_user_id: string, token: string, badge?: number | null) => ({ app_user_id, token, badge });
+const due = badgesToSync(new Map([["a", 2], ["b", 0], ["c", 0]]), [phone("a", "a1", 4), phone("a", "a2", 2), phone("b", "b1", 0), phone("c", "c1", null), phone("gone", "g1", 3)]);
+is("4 on the phone, 2 waiting: sent 2", due.find((x) => x.token === "a1")?.badge, 2);
+is("PRESENCE CONTROL: the same person's other phone already shows 2: not sent", due.some((x) => x.token === "a2"), false);
+is("a phone already at its number is not sent", due.some((x) => x.token === "b1"), false);
+is("never known: sent, even 0 (clears a stale icon)", due.find((x) => x.token === "c1")?.badge, 0);
+is("nobody's count for it: left alone", due.some((x) => x.token === "g1"), false);
 
 console.log("\nNEEDS A HUMAN push (appPushHuman, 2026-10-31): who");
 is("assigned: the assignee only", humanRecipients(staff, "chats"), ["chats"]);

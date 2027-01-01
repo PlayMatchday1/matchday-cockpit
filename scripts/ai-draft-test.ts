@@ -103,7 +103,7 @@ const lateCancel = (playedBefore: number, member = false, priorCourtesyCredit: b
   priorCourtesyCredit,
   linked: true, ambiguous: false, firstName: "Jordan", city: "Austin", isMember: member, membership: null,
   creditsCents: 0, matchesPlayed: playedBefore, strikes: { active: 0, limit: 4, suspended: false },
-  matches: [{ name: "Westlake 8v8", startDate: "2026-10-20T15:00:00.000Z", startDateUtc: kickoff, state: "player_cancelled", price: 1200, charged: 1299, playerCancelledAt: new Date(Date.parse(kickoff) - 3 * H).toISOString() }],
+  matches: [{ name: "Westlake 8v8", startDate: "2026-10-20T15:00:00.000Z", startDateUtc: kickoff, state: "player_cancelled", price: 1200, charged: 1299, playerCancelledAt: new Date(Date.parse(kickoff) - 3 * H).toISOString(), matchId: 9001, activeSpots: 0, bookingRows: 1 }],
 });
 
 // ── 4. what leaves for the API ───────────────────────────────────────────────────────────────
@@ -691,7 +691,7 @@ console.log("\nPROPOSED ACTIONS:");
   const credit = (amount: number | null, over: Record<string, unknown> = {}) => ({
     ...base, category: "player_cancel", reply: "We've credited $12.00 to your account, it'll apply to your next booking.",
     reply_without_action: "Normally we need 24 hours notice for a credit, but let me see what I can do.",
-    action: { kind: "credit" as const, amount_cents: amount, reason: "late cancel, first courtesy" }, ...over,
+    action: { kind: "credit" as const, amount_cents: amount, reason: "late cancel, first courtesy", match_id: 9001 }, ...over,
   });
   const ctx = buildDraftContext(lateCancel(0));
   const g = (o: Parameters<typeof guardDraft>[0], c = ctx, applied: { kind: string }[] = []) => guardDraft(o, { courtesy_credit_eligible: c.courtesy_credit_eligible, context: c, appliedActions: applied });
@@ -752,6 +752,7 @@ console.log("\nPROPOSED ACTIONS:");
       loadDraft: async () => ({ id: "d1", thread_id: "t1", outcome: "pending", draft_text: "We've credited $8.00.", action_status: null, action: { kind: "credit", amount_cents: 800, reason: "late cancel", is_courtesy: true, player_id: 42, balance_cents: 300 } }),
       threadPlayerId: async () => 42, rightsRefusal: async () => null,
       guestPreflight: async () => ({ ok: true, code: "ATX597FP" }),
+      creditPreflight: async () => null, // fixture: the live booking check passes (its own tests are in credit-match-test)
       claim: async () => { if (log.claimed) return false; log.claimed = true; return true; },
       writeCredit: async (a) => { log.writes.push(a); return { status: "landed" }; },
       writeGuestCode: async (c) => { log.writes.push(c); return { status: "landed" }; },
@@ -1031,7 +1032,7 @@ console.log("\nAUTO-SEND DECISION:");
   const on: AutoSendConfig = { auto_categories: ["veo", "player_cancel", "guest_pass", "booking"], action_categories: ["player_cancel", "guest_pass"], credit_cap_cents: 1500, hold_minutes: 3, enabled: true, shadow: false };
   const ctx = (over: Partial<DecisionContext> = {}, c: DraftContext = buildDraftContext(lateCancel(0))): DecisionContext => ({ context: c, windowClosed: false, staffOwns: false, guestPass: null, ...over });
   const plain = { reply: "Videos go up within 24 to 48 hours.", category: "veo", flags: [] as string[], action: null };
-  const credit = (amount: number) => ({ reply: "We've credited it.", category: "player_cancel", flags: [] as string[], action: { kind: "credit" as const, amount_cents: amount, reason: "late cancel" } });
+  const credit = (amount: number) => ({ reply: "We've credited it.", category: "player_cancel", flags: [] as string[], action: { kind: "credit" as const, amount_cents: amount, reason: "late cancel", match_id: 9001 } });
   const d = decideAutoSend;
   eq("POSITIVE: a plain reply in a category that's on → auto_send", d(plain, ctx(), on).decision, "auto_send");
   eq("POSITIVE: a credit of the match price under the cap, no prior courtesy → auto_send_with_action", d(credit(1200), ctx(), on).decision, "auto_send_with_action");
@@ -1230,7 +1231,7 @@ console.log("\nAUTO-SEND DECISION:");
 
   // Real-thread regression: a late cancel filed under another category with no courtesy flag.
   const noCourtesy = buildDraftContext(lateCancel(0, false, true));
-  const g = guardDraft({ reply: "We've credited $12.00.", reply_without_action: "I'll get that added.", category: "needs_credit", flags: [], staff_notes: [], match_ids: [], offers_courtesy_credit: false, action: { kind: "credit", amount_cents: 1200, reason: "staff agreed" } }, { courtesy_credit_eligible: noCourtesy.courtesy_credit_eligible, context: noCourtesy });
+  const g = guardDraft({ reply: "We've credited $12.00.", reply_without_action: "I'll get that added.", category: "needs_credit", flags: [], staff_notes: [], match_ids: [], offers_courtesy_credit: false, action: { kind: "credit", amount_cents: 1200, reason: "staff agreed", match_id: 9001 } }, { courtesy_credit_eligible: noCourtesy.courtesy_credit_eligible, context: noCourtesy });
   ok("a late cancel under another category, unflagged, fails the guard (seen on a real thread)", !g.ok && /own cancel/.test(g.error));
 }
 
@@ -1503,6 +1504,7 @@ console.log("\nTHE REFUND BUTTON:");
       loadDraft: async () => ({ id: "d9", thread_id: "t1", outcome: "pending", draft_text: "We've refunded your $71.99 charge and ended your membership.", action_status: null, action: refundAction }),
       threadPlayerId: async () => 42, rightsRefusal: async (k) => (log.order.push(`rights:${k}`), null),
       guestPreflight: async () => ({ ok: false, error: "no" }),
+      creditPreflight: async () => null,
       refundPreflight: async () => (log.order.push("preflight"), null),
       claim: async () => (log.order.push("claim"), !log.claimed && (log.claimed = true)),
       writeCredit: async () => { log.order.push("credit"); return { status: "landed" }; },
@@ -1567,7 +1569,7 @@ console.log("\nMATCHES CUT SHORT:");
   const ctxCut = buildDraftContext({ ...lateCancel(0, false, true), matches: [{ ...played, cutShort: { reason: "lights", minutes_played: 25 } }] });
   const ctxPlain = buildDraftContext({ ...lateCancel(0, false, true), matches: [played] });
   const complaint = [msg("inbound", "the lights went out halfway through tonight, can I get a credit?", 1 * H)];
-  const credit = { reply: "Sorry the lights cut it short, we've credited $12.00.", category: "match_cancelled", flags: [] as string[], action: { kind: "credit" as const, amount_cents: 1200, reason: "cut short, lights" } };
+  const credit = { reply: "Sorry the lights cut it short, we've credited $12.00.", category: "match_cancelled", flags: [] as string[], action: { kind: "credit" as const, amount_cents: 1200, reason: "cut short, lights", match_id: 501 } };
   const dd = (c: DraftContext, draft = credit) => decideAutoSend(draft, { context: c, windowClosed: false, staffOwns: false, guestPass: null, msgs: complaint }, on);
   eq("MARKED cut short → credit the match price on its own, no courtesy rule (this player had one)", dd(ctxCut).decision, "auto_send_with_action");
   eq("UNMARKED + a lights complaint → human, check with the city manager", dd(ctxPlain), { decision: "human", reason: NOT_MARKED_CUT_SHORT });

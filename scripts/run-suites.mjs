@@ -313,6 +313,12 @@ const NODE_SUITES = [
   // on a $20 monthly budget: what leaves for the API (no email, no phone), the courtesy-credit and
   // em dash guards, the cap, the sent/edited/discarded record, and the change log on every send path.
   "scripts/ai-draft-test.ts",
+  // Receipts the bot sends on its own (receipts.ts): only to the phone on the player's own account, never on a
+  // typed number, never another player's charge, and no link ever reaches the model.
+  "scripts/receipts-test.ts",
+  // A bot credit is for one match (creditMatch.ts): never for an upcoming match the player is still booked in,
+  // never on a price that matches a different match, one credit per match, and the booking re-read before the write.
+  "scripts/credit-match-test.ts",
   // Live match alerts (liveMatchAlert.ts, 0296): what counts as a report, who is pushed and in what order, the
   // one line a player gets, and a busy night through the real passes on an in-memory database.
   "scripts/live-match-alert-test.ts",

@@ -31,12 +31,14 @@ import { createPromoWrite } from "@/lib/promoWrite";
 import { liveGuestMembership, loadGuestPassFacts } from "@/lib/guestPassLoad";
 import { decideGuestPass } from "@/lib/guestPass";
 import { applyCreditAdjustment } from "@/lib/creditWrite";
+import { liveCreditRefusal } from "@/lib/creditMatchServer";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { sendPushNotificationToMany, type StoredSubscription } from "@/lib/webPush";
 import { isAwaitingReply } from "@/lib/awaitingReply";
 import { humanPushDue, humanPushPath, HUMAN_PUSH_WITHIN_MS } from "@/lib/crmAttention";
 import { notifyAppNeedsHuman } from "@/lib/appPushHuman";
 import { syncAppBadges } from "@/lib/appPush";
+import { humanSource } from "@/lib/crmNeedsHuman";
 import { loadAttention, strikeHoldingThreadIds } from "@/lib/crmAttentionLoad";
 import { escalateAtMs, questionToSave, applySameAs, canExpire, type GroupRow } from "@/lib/botQuestions";
 import { sortQuestions } from "@/lib/botTeach";
@@ -151,6 +153,9 @@ async function applyAutoAction(sb: SupabaseClient, d: HoldRow) {
     },
     // Nobody is looking: a membership refund is never automatic, whatever else lets it through.
     rightsRefusal: async (kind) => (kind === "refund_membership" ? "A membership refund is never automatic." : null),
+    // A CREDIT (Ryan, 2026-12-31): the player's booking on that match re-read LIVE now. Still booked, booked
+    // again, already credited, or a read that fails: no credit, and the chat goes to a person.
+    creditPreflight: (action) => liveCreditRefusal(sb, action, d.id),
     // A GUEST CODE (Ryan 2026-11-08): every fact re-read now, the membership LIVE from MatchDay (one GET),
     // and the code made only if the answer is still "create". Anything else stops it before the write.
     async guestPreflight(playerId) {
@@ -403,11 +408,11 @@ async function draftOneThread(sb: SupabaseClient, threadId: string, channel: str
     let retry: string | null = null;
     const result = await runDraft({
       ...deps, threadId, requestedBy: null, regenerate, now: () => now, hasKey: true, repairNote,
-      async afterDraft({ draftId, output, context, msgs: all, linkMiss, guestPass }) {
+      async afterDraft({ draftId, output, context, msgs: all, linkMiss, guestPass, receipts }) {
         decided = true;
         const lastInbound = lastInboundOf(all);
         const windowClosed = whatsappWindowExpired(channel, lastInbound?.sent_at ?? null, now);
-        const d = decideAutoSend(output, { context, guestPass, msgs: all, linkMiss, windowClosed, staffOwns }, effective);
+        const d = decideAutoSend(output, { context, guestPass, receipts, msgs: all, linkMiss, windowClosed, staffOwns }, effective);
         await store(draftId, d);
         if (!live) return;
         if (liveReported) {
@@ -519,12 +524,13 @@ export async function runAutoSendTick(sb: SupabaseClient): Promise<Record<string
   /* THE STAFF APP'S PUSH runs LAST, after this tick's drafts, so a thread its draft just sent to a
    * person pushes now rather than a minute later (appPushHuman). Isolated: it never fails the tick. */
   const appPush = async () => {
-    const r = await notifyAppNeedsHuman(sb, Date.now(), { hasModelKey: !!apiKey }).catch((e: unknown) => {
+    const human = humanSource(sb); // the pushes and the badge sync count from one read of the queue
+    const r = await notifyAppNeedsHuman(sb, Date.now(), { hasModelKey: !!apiKey, human }).catch((e: unknown) => {
       console.error("[auto-send] app needs-human push failed", e instanceof Error ? e.message.slice(0, 200) : e);
       return null;
     });
     // The icon badge follows the Needs a human count down as well as up (appPush.syncAppBadges).
-    const sync = await syncAppBadges(sb);
+    const sync = await syncAppBadges(sb, human);
     if (sync.skipped && sync.skipped !== "no registered devices") console.log(`[auto-send] badge sync skipped: ${sync.skipped}`);
     if (!r) return "error";
     const tally: Record<string, number> = {};

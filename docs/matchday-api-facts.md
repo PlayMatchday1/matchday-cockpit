@@ -11211,6 +11211,61 @@ Read only. Backend at `ba1a8179` (Heroku `playmatchday` v460, read with `git sho
   wrote is off their badge only (`crmNeedsHuman.openedSince`). The Chats screen's own count is unchanged, so the two
   numbers can differ by design.
 
+## Receipts the bot sends (2026-12-31)
+
+- **Stripe links expire.** A charge's `receipt_url`: "links to receipts expire after 30 days" and the period cannot be
+  extended (docs.stripe.com/receipts, read 2026-12-31). An invoice's `hosted_invoice_url` expires 30 days after the
+  invoice finalizes, never more than 120 days, and a URL read through the API is "guaranteed to be valid for at least
+  10 days" (docs.stripe.com/invoicing/hosted-invoice-page). So a link is read fresh on every ask and never kept, and
+  the bot tells the player to open it within a few days.
+- **A match payment names its player.** Staging test mode, one charge read in the staging dyno 2026-12-31: charge
+  metadata keys are baseAmount, chargeMode, cityIdentifier, fieldId, holdId, matchId, matchName, matchType,
+  revenueType, serviceFee, taxRateId, taxRatePercent, type, userId, userMatchId; `receipt_email` is empty. A paid
+  invoice carries `parent.subscription_details.metadata.userId`. Production metadata is NOT read here: UNKNOWN beyond
+  what `stripePayments.ts` and `stripePeopleSync.ts` already rely on (matchId, userMatchId, userId).
+- **What a match receipt shows** (staging test link opened in a browser 2026-12-31, a refunded charge): "Refund from
+  MatchDay", receipt number, amount, date, card brand and last 4, one line with the match name and the total, the
+  refund and adjusted total, and "contact us at" a staff email and a phone number (the Stripe account's public
+  details). No service fee line and no "tax" on it.
+- **What a paid membership invoice shows** (staging test link, 2026-12-31): MatchDay, amount, invoice number, payment
+  date, card brand and last 4, Download invoice / Download receipt, the player's name, the line items by their Stripe
+  names (the plan code, a "Trial period for..." line), Subtotal, **"Total excluding tax"**, and the service fee as a
+  line named after the Stripe tax rate (**"VAT – TX (6.25%)"** on staging; the production rate's name is UNKNOWN).
+  "Total excluding tax" is Stripe's wording, not ours.
+- **Emails** (Ryan, from the Stripe dashboard, 2026-12-31): emails for successful payments are off, refund emails are
+  on. The Clubhouse key gets 200 on GET /v1/charges and /v1/invoices in production.
+- **Who gets a link** (`src/lib/receipts.ts receiptAccess`): the number the chat writes from must be on exactly one
+  account in `mdapi_users`, and it must be the account the chat is linked to. A chat linked from a typed number fails.
+- **Where the player's payments come from** (`receiptsStripe.ts`): `stripe_customers.md_user_id` gives the customers
+  (40,773 rows carry one, read 2026-12-31), then `charges.list` (newest 100) and `invoices.list` (paid) per customer:
+  two reads per ask. No customer of ours: `charges.search` on metadata userId. A charge naming another account is
+  dropped whatever customer it is on.
+
+## A bot credit is for one match (2026-12-31)
+
+- **The gap.** `actionProblem` and `decideCategoryOn` (`aiDraftModel.ts`) matched a credit to a match by PRICE. Two
+  matches at one price are one price, so a credit could pass because another match was cancelled, or pass as
+  needs_credit on a match the player was still booked in. Confirmed on main 2ddf258 before the change.
+- **Now** every credit carries `action.match_id` and is checked against that match only (`creditMatch.ts`): no credit
+  while the player still has a spot in a match that hasn't started, a person for a booking with more than one row, one
+  credit per match, and `liveCreditRefusal` (`creditMatchServer.ts`) re-reads the roster right before the write: ONE
+  GET /admin/matches/{id}/players, no retry, a failed read is a refusal. The staff button gets the same check.
+- **A rebooked player has two rows on the match**, a cancelled one and a live one, and the merged history row still
+  reads "they cancelled" (`mirrorHistory.ts`: a cancellation on any row). Seen in our copy: player 81070 on match 21843
+  (two rows cancelled 2026-12-07 00:21Z, a new row booked 00:23Z and checked in ON_TIME), player 7632 on match 22118.
+  So "still booked" is read from the rows, not from the state.
+- **The 8 bot credits since 2026-11-25** (change_log, source "Player Chats · auto-send", all landed), read against
+  `mdapi_match_players` on 2026-12-31: 4 were out of the match and did not play it; 1 was never cancelled at all (a
+  missed match, row still live); 2 had a live row in the same match when the credit went in; 1 booked the same match
+  again one minute after the credit and played. Nothing was changed.
+- **What "already credited by the app" reads** is the row's `refunded` mark. All 8 rows above read `refunded=false`,
+  so whether MatchDay sets it on its own automatic credit is UNKNOWN; the 24 hour rule and the club-cancelled rule
+  still stop those two cases as before.
+- **GET /admin/matches/{id}/players returns cancelled rows too** (production, match 21843, one request 2026-12-31):
+  an array of 43 rows, 3 with `isCancelled: true`; each row carries userId, userType, paidStatus, isCancelled,
+  canceledAt, refunded. Player 81070 there: two cancelled rows (PLAYER and ADDITIONAL_SPOT, canceledAt 00:21:59Z) and
+  one live PLAYER row, so `bookingFor` reads spots 1, rows 3.
+
 ## Discounted match price (Clubhouse built 2026-12-31, backend not live)
 
 **Everything about the backend here is the CONTRACT, not a probe: UNKNOWN until read on an API that has it.** The

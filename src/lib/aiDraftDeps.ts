@@ -26,6 +26,9 @@ import { type CitySource, type CutShort } from "@/lib/aiDraftPolicy";
 import { membershipChargeFromMirror, priorMembershipRefundAny } from "@/lib/membershipRefund";
 import { loadGuestPassFacts } from "@/lib/guestPassLoad";
 import { decideGuestPass } from "@/lib/guestPass";
+import { loadReceiptItems } from "@/lib/receiptsStripe";
+import { bookingFor, type RosterRow } from "@/lib/creditMatch";
+import { creditedMatchIds } from "@/lib/creditMatchServer";
 
 const ENV = FULL_EDITOR_ENV;
 const ANTHROPIC_BASE_URL = `https://${ANTHROPIC_HOST}`;
@@ -62,6 +65,16 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       const r = await supabase.from("mdapi_users").select("id", { count: "exact", head: true }).in("phone_number", [threadPhone, ...(national ? [national] : [])]);
       return r.error ? null : r.count ?? null;
     },
+
+    // RECEIPTS: the accounts on the number this chat WRITES FROM. Never a number typed in the chat.
+    async accountsOnThreadPhone() {
+      if (!threadPhone) return [];
+      const national = toNationalDigits(threadPhone);
+      const r = await supabase.from("mdapi_users").select("id").in("phone_number", [threadPhone, ...(national ? [national] : [])]).limit(5);
+      if (r.error) throw new Error(r.error.message);
+      return (r.data ?? []) as { id: number }[];
+    },
+    loadReceipts: (playerId) => loadReceiptItems(supabase, playerId),
 
     async draftFlags(draftId) {
       const r = await supabase.from("crm_ai_drafts").select("staff_notes").eq("id", draftId).eq("thread_id", threadId).maybeSingle();
@@ -224,11 +237,41 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
             const cr = await supabase.from("match_cancel_reasons").select("match_id, reason").eq("env", "production").in("match_id", ids);
             if (!cr.error) for (const r of cr.data ?? []) why.set(Number(r.match_id), String(r.reason));
           }
+          // THE BOOKING ON EACH MATCH, NOW (Ryan, 2026-12-31). The profile read above is live, and each of its
+          // rows is one spot; a match the API leaves out (one we cancelled) falls back to our copy. A player who
+          // cancelled and booked again has a cancelled row AND a live one: the live one is what counts.
+          const liveRows = new Map<number, RosterRow[]>();
+          const d0 = ((raw && typeof raw === "object" && "data" in raw ? (raw as { data: unknown }).data : raw) as Record<string, unknown>) ?? {};
+          for (const um of (Array.isArray(d0.matches) ? d0.matches : []) as Record<string, unknown>[]) {
+            const id = Number(um.matchId ?? (um.match as Record<string, unknown> | undefined)?.id);
+            if (!Number.isInteger(id)) continue;
+            liveRows.set(id, [...(liveRows.get(id) ?? []), { userId: thread.player_id, isCancelled: um.isCancelled === true, paidStatus: (um.paidStatus as string | null) ?? null, refunded: um.refunded === true }]);
+          }
+          const copyRows = new Map<number, RosterRow[]>();
+          if (ids.length) {
+            const mp = await supabase.from("mdapi_match_players").select("match_api_id, is_cancelled, paid_status, refunded").eq("user_id", thread.player_id).in("match_api_id", ids).is("deleted_at", null);
+            if (!mp.error) for (const r of mp.data ?? []) {
+              const id = Number(r.match_api_id);
+              copyRows.set(id, [...(copyRows.get(id) ?? []), { userId: thread.player_id, isCancelled: r.is_cancelled === true, paidStatus: (r.paid_status as string | null) ?? null, refunded: r.refunded === true }]);
+            }
+          }
+          // A failed read leaves this null: nothing is marked credited, and the live check before the write decides.
+          const credited = await creditedMatchIds(supabase, thread.player_id).catch(() => null);
+          const bookingOf = (id: number | null | undefined) => {
+            if (id == null) return null;
+            const live = liveRows.get(id), copy = copyRows.get(id);
+            if (!live && !copy) return null;
+            const a = live ? bookingFor(live, thread.player_id!) : null, b = copy ? bookingFor(copy, thread.player_id!) : null;
+            // Spots: the live read when it has the match. Rows and refunded: whichever source saw more.
+            return { spots: (a ?? b)!.spots, rows: Math.max(a?.rows ?? 0, b?.rows ?? 0), refunded: a?.refunded === true || b?.refunded === true };
+          };
           ctxIn.matches = p.matches.map((m) => ({
             name: m.name, startDate: m.startDate, startDateUtc: m.startDateUtc, state: m.state,
             price: m.price, charged: m.charged, creditUsed: m.credit ?? null, playerCancelledAt: m.playerCancelledAt,
             matchId: m.matchId ?? null, cutShort: m.matchId != null ? cut.get(m.matchId) ?? null : null,
             cancelReason: m.matchId != null ? why.get(m.matchId) ?? null : null,
+            activeSpots: bookingOf(m.matchId)?.spots ?? null, bookingRows: bookingOf(m.matchId)?.rows ?? null,
+            alreadyCredited: bookingOf(m.matchId)?.refunded === true || (m.matchId != null && credited?.has(m.matchId) === true),
           }));
           keys.push("credits", "matches_played", "strikes", "membership", "matches");
         } catch (e) {
