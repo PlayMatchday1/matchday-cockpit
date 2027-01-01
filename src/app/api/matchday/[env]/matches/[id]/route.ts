@@ -14,7 +14,7 @@ import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, StageHostGuardError, StageConfigError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { EDITABLE_KEYS, FIRST_MATCH_FREE_KEY, hasFirstMatchFree } from "@/lib/matchEditModel";
 import { MATCH_193_KEYS, check193Writes } from "@/lib/match193Fields";
-import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, checkDiscountWrites, discountBefore, discountReadKeys, hasDiscountSupport } from "@/lib/matchDiscount";
+import { DISCOUNTED_PRICE_KEY, NORMAL_PRICE_KEY, checkDiscountWrites, discountBefore, discountReadKeys, hasDiscountSupport, priceMovedRefusal, pricePairFrom } from "@/lib/matchDiscount";
 import { discountRecorded } from "@/lib/matchDiscountServer";
 import { trimNameIn } from "@/lib/matchName";
 import { matchdayMessage, matchdayErrorCode } from "@/lib/matchdayMessage";
@@ -187,7 +187,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
   if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
   if (!/^\d+$/.test(id)) return Response.json({ error: "Match id must be numeric" }, { status: 400 });
 
-  const body = (await req.json().catch(() => null)) as { changes?: Record<string, unknown>; source?: string; saveId?: string } | null;
+  const body = (await req.json().catch(() => null)) as { changes?: Record<string, unknown>; source?: string; saveId?: string; priceSeen?: unknown } | null;
   const changes = body?.changes;
   if (!changes || typeof changes !== "object" || Array.isArray(changes)) return Response.json({ error: "changes object required" }, { status: 400 });
   const keys = Object.keys(changes);
@@ -272,6 +272,14 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
      * as it is now (above $0, below the normal price), and a different registrationPrice sent by itself
      * for a match with a discount is refused here as the backend refuses it. A body that names no price
      * passes straight through: it cannot change one. */
+    /* `priceSeen` (optional; the staff app's match sheet sends it): the price on that screen. Checked on the read
+     * right before the write, so a price somebody changed meanwhile is never written over. */
+    if (body?.priceSeen !== undefined) {
+      const seen = pricePairFrom(body.priceSeen);
+      if (!seen) return Response.json({ error: "priceSeen must carry registrationPrice and normalPrice. Nothing was sent." }, { status: 400 });
+      const moved = priceMovedRefusal(seen, cached);
+      if (moved) return Response.json({ error: moved.error, priceChanged: true }, { status: moved.status });
+    }
     {
       const bad = checkDiscountWrites(changes, cached);
       if (bad) return Response.json({ error: bad.error, field: bad.field }, { status: bad.status });

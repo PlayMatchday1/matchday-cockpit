@@ -4,7 +4,8 @@
  * Source checks sit beside them because the routes' guards and what they write cannot be seen from a unit. */
 import { readFileSync } from "node:fs";
 import { appNeeded, appSee, appMakes, neededLanded, neededStored, noStepInForce, storedWords, pickPlayersNeeded, playersSee, adjustNumber, makesMatchNow, MADE_IS_MADE, type NeededRead } from "../src/lib/playersNeeded";
-import { sheetManagers, sheetWaitlist } from "../src/lib/appSheet";
+import { sheetDiscountRefusal, sheetManagers, sheetPrice, sheetWaitlist } from "../src/lib/appSheet";
+import { pricePairFrom } from "../src/lib/matchDiscount";
 import { payAmount } from "../src/lib/managerPayCompute";
 import { pickWaitlist } from "../src/lib/waitlistModel";
 
@@ -112,6 +113,23 @@ is("the pill for a sheet opened off Gameday: only when asked, only still to come
 is("  after the city check, so another city's pill is never read for a confined account", adj.indexOf("CONFINED_CITY_ERROR }, { status: 403 });") < adj.indexOf("wantApp && toCome && day ?"), true);
 is("the app's route refuses the switch with no step in force, before any write, and not a To play number", [adj.includes("if (wantSee != null && needed.state === \"reading\" && noStepInForce(needed.reading)) {"), adj.indexOf("noStepInForce(needed.reading)") < adj.indexOf("const saveId = randomUUID()"), /wantMore != null\) && needed\.state === "reading" && noStepInForce/.test(adj)], [true, true, false]);
 is("extra pay: nothing here invents a route for it", [/extra-?pay/i.test(adj), /extra-?pay/i.test(today), /extra-?pay/i.test(wl)], [false, false, false]);
+
+console.log("\nthe PRICE card and its save");
+const at10 = { registrationPrice: 1000, normalPrice: null, isCancelled: false, endDateUtc: "2027-01-02T02:00:00.000Z" }, off8 = { ...at10, registrationPrice: 800, normalPrice: 1000 };
+const T = Date.parse("2027-01-02T00:00:00.000Z"), ten = { registrationPrice: 1000, normalPrice: null }, eight = { registrationPrice: 800, normalPrice: 1000 };
+const no = (want: number | null, seenP: typeof ten | typeof eight, match: object, t = T) => { const r = sheetDiscountRefusal(want, seenP, match as Record<string, unknown>, t); return r ? [r.status, r.priceChanged ?? false] : null; };
+is("the two prices, only where the API has discounts", [sheetPrice(at10), sheetPrice(off8), sheetPrice({ registrationPrice: 1000 })], [ten, eight, null]);
+is("set, change, clear, and cents pass", [no(800, ten, at10), no(700, eight, off8), no(null, eight, off8), no(750, ten, at10)], [null, null, null, null]);
+is("the match editor's limits: not at or above the normal price, not $0", [no(1000, ten, at10), no(1200, eight, off8), no(0, ten, at10)], [[400, false], [400, false], [400, false]]);
+is("the price moved since staff saw it: refused, marked, and the new price said", [no(800, ten, { ...at10, registrationPrice: 1200 }), no(null, eight, at10), /now \$12\.00 with no discount/.test(sheetDiscountRefusal(800, ten, { ...at10, registrationPrice: 1200 }, T)!.error), /now \$8\.00, normally \$10\.00/.test(sheetDiscountRefusal(700, ten, off8, T)!.error)], [[409, true], [409, true], true, true]);
+is("cancelled and ended are refused; a match under way is not", [no(800, ten, { ...at10, isCancelled: true }), no(800, ten, at10, Date.parse(at10.endDateUtc)), no(800, ten, at10, Date.parse(at10.endDateUtc) - 1)], [[409, false], [409, false], null]);
+is("a free match is refused", no(100, { registrationPrice: 0, normalPrice: null }, { ...at10, registrationPrice: 0 }), [400, false]);
+is("an API without discounts is refused", no(800, ten, { ...at10, normalPrice: undefined }), [409, false]);
+is("the seen price must be whole", [pricePairFrom(ten), pricePairFrom({ registrationPrice: 1000 }), pricePairFrom(null), pricePairFrom({ registrationPrice: "10", normalPrice: null })], [ten, null, null, null]);
+const put = strip("src/app/api/matchday/[env]/matches/[id]/route.ts");
+is("the save is the match editor's own PUT, checked before the first write and written first", [adj.includes('call("price", desktopMatchPut,'), adj.indexOf("sheetDiscountRefusal(") < adj.indexOf("const saveId = randomUUID()"), adj.indexOf('call("price"') < adj.indexOf('call("minimum"'), /registrationPrice:/.test(adj)], [true, true, true, false]);
+is("  after the city check", adj.lastIndexOf("CONFINED_CITY_ERROR }, { status: 403 })") < adj.indexOf("sheetDiscountRefusal(wantPrice"), true);
+is("  the PUT checks the seen price on its own read, before it writes, and only when it is sent", [put.includes("if (body?.priceSeen !== undefined) {"), put.indexOf("priceMovedRefusal(seen, cached)") > put.indexOf("let cached = await apiGet"), put.indexOf("priceMovedRefusal(seen, cached)") < put.indexOf("await recordWrite(")], [true, true, true]);
 
 console.log(`\napp-sheet: ${pass} passed, ${fails.length} failed`);
 if (fails.length) process.exit(1);

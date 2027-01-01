@@ -100,6 +100,8 @@ export function todayRow(m: ReturnType<typeof trimMatch> & { venueMaxPlayers?: n
     isCancelled: m.isCancelled,
     autoCanceled: m.autoCanceled, autoCanceledMinutes: m.autoCanceledMinutes,
     registrationPrice: m.registrationPrice,
+    // The normal price while a discount is on, else null; absent where the API has no discounts (matchDiscount.ts).
+    ...("normalPrice" in m ? { normalPrice: m.normalPrice } : {}),
     // The end in the match's own wall clock ("ENDS 8:00 PM"), and two settings the Match screen lists.
     endDate: typeof raw?.endDate === "string" ? raw.endDate : null,
     category: m.category, isAutoBump: m.isAutoBump,

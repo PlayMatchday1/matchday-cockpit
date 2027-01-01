@@ -8,6 +8,7 @@
  * WAITLIST: the people waiting, in MatchDay's own order, with the phone as the panel shows it and as it copies
  * (waitlistModel). Nothing else of the holds view leaves here. */
 import { payAmount } from "./managerPayCompute";
+import { checkDiscountWrites, DISCOUNTED_PRICE_KEY, hasDiscountSupport, priceMovedRefusal, pricePair, type PricePair } from "./matchDiscount";
 import { phoneShown, phoneToCopy, type WaitlistRow } from "./waitlistModel";
 
 type Row = Record<string, unknown>;
@@ -35,3 +36,23 @@ export function sheetManagers(match: Row): SheetManager[] {
 export type SheetWaiting = { position: number; name: string; phone: string | null; phoneCopy: string | null; spots: number };
 export const sheetWaitlist = (rows: readonly WaitlistRow[]): SheetWaiting[] =>
   rows.map((r) => ({ position: r.position, name: r.name, phone: phoneShown(r.phone), phoneCopy: phoneToCopy(r.phone), spots: r.spots }));
+
+/* THE PRICE CARD (Figma 23813:62; 2027-01-01). The prices as MatchDay holds them, and only where its API has
+ * discounts: no key, and the phone draws no control. Every rule about an amount is matchDiscount.ts's. */
+export const sheetPrice = (match: Row): PricePair | null => (hasDiscountSupport(match) ? pricePair(match) : null);
+
+/** Why a discount cannot be set, changed or cleared from the sheet, or null. Checked before ANY write of the save:
+ *  a cancelled or ended match (endDateUtc is TRUE UTC), the price moved since staff saw it, then the same check
+ *  the match editor's own save makes. */
+export function sheetDiscountRefusal(want: number | null, seen: PricePair, match: Row, nowMs: number): { status: number; error: string; priceChanged?: true } | null {
+  if (match.isCancelled === true) return { status: 409, error: "This match is cancelled, so its price can't be changed. Nothing was saved." };
+  const end = typeof match.endDateUtc === "string" ? Date.parse(match.endDateUtc) : Number.NaN;
+  if (Number.isFinite(end) && nowMs >= end) return { status: 409, error: "This match has ended, so its price can't be changed. Nothing was saved." };
+  if (hasDiscountSupport(match)) {
+    const moved = priceMovedRefusal(seen, match);
+    if (moved) return { ...moved, priceChanged: true };
+    if (want !== null && !(Number(match.registrationPrice) > 0)) return { status: 400, error: "This match is free, so it can't have a discounted price. Nothing was saved." };
+  }
+  const bad = checkDiscountWrites({ [DISCOUNTED_PRICE_KEY]: want }, match);
+  return bad ? { status: bad.status, error: bad.error } : null;
+}

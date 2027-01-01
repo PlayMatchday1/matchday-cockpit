@@ -147,6 +147,30 @@ export function checkDiscountWrites(body: Record<string, unknown>, apiMatch: Dat
   return null;
 }
 
+/* ── THE PRICE STAFF WERE LOOKING AT (the staff app's match sheet, 2027-01-01) ───────────────────────────────
+ * A save can carry the two prices that were on the screen. If the match no longer has them, somebody changed the
+ * price in the meantime: the save is refused and the new price is said, never written over. Optional: a save
+ * without it (both website editors, and the staff app before this) is judged exactly as before. */
+export type PricePair = { registrationPrice: number | null; normalPrice: number | null };
+export function pricePair(m: Data): PricePair {
+  return { registrationPrice: typeof m?.registrationPrice === "number" ? m.registrationPrice : null, normalPrice: discountOn(m) ? Number(m![NORMAL_PRICE_KEY]) : null };
+}
+/** A price pair from a request body, or null when it is not one. */
+export function pricePairFrom(v: unknown): PricePair | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const r = v as Record<string, unknown>;
+  const ok = (x: unknown) => x === null || isCents(x);
+  return ok(r.registrationPrice) && ok(r.normalPrice) ? { registrationPrice: r.registrationPrice as number | null, normalPrice: r.normalPrice as number | null } : null;
+}
+/** The refusal when the price is not the one staff saw, or null. */
+export function priceMovedRefusal(seen: PricePair, apiMatch: Data): { status: 409; error: string } | null {
+  const now = pricePair(apiMatch);
+  if (now.registrationPrice === seen.registrationPrice && now.normalPrice === seen.normalPrice) return null;
+  const words = now.registrationPrice === null ? "This match has no price now."
+    : now.normalPrice !== null ? `It is now ${usd(now.registrationPrice)}, normally ${usd(now.normalPrice)}.` : `It is now ${usd(now.registrationPrice)} with no discount.`;
+  return { status: 409, error: `Someone changed this match's price while you had it open. ${words} Nothing was saved. Check the price, then save again.` };
+}
+
 /** For change_log: the match as read before the write, with the two body keys filled in the way the
  *  editors show them, so a row reads "discounted price: none to $8.00" and not "nothing to $8.00". */
 export function discountBefore(apiMatch: Data): Record<string, unknown> {

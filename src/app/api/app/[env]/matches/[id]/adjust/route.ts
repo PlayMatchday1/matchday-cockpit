@@ -28,6 +28,13 @@
 // sends confirmMakesMatch (true or false) is answered 409 with the board's own question until it sends true, and
 // nothing is written. An app that does not send it is the live one, and is answered as it always was.
 //
+// THE DISCOUNTED PRICE (the match sheet's PRICE card; 2027-01-01). { discountedPrice: cents | null, priceSeen:
+// { registrationPrice, normalPrice } }, alone or with the numbers above. It is the match editor's own save:
+//   price        PUT  /api/matchday/{env}/matches/{id}        { changes: { discountedPrice }, priceSeen }
+// null clears it. Every refusal (ended, cancelled, the price changed since staff saw it, a bad amount) comes before
+// the first write, and it is written first, so a refused price leaves the match as it was. priceSeen is required:
+// the PUT checks it once more on its own read right before it writes. An app that sends neither is unaffected.
+//
 // STOP ON THE FIRST WRITE THAT DID NOT LAND. Writes never retry and are never sent past a failure.
 // The response reports every step's own outcome, then a LIVE read-back of the match and roster, and
 // says plainly where the read-back disagrees with what was asked for.
@@ -45,7 +52,8 @@ import { PUT as desktopMatchPut } from "@/app/api/matchday/[env]/matches/[id]/ro
 import { POST as desktopFakesPost } from "@/app/api/matchday/[env]/matches/[id]/fakes/route";
 import { PUT as desktopNeededPut } from "@/app/api/matchday/[env]/matches/[id]/players-needed/route";
 import { PUT as desktopShowNowPut } from "@/app/api/matchday/[env]/matches/[id]/show-now/route";
-import { sheetManagers } from "@/lib/appSheet";
+import { sheetDiscountRefusal, sheetManagers, sheetPrice } from "@/lib/appSheet";
+import { discountNotLanded, pricePairFrom, priceView } from "@/lib/matchDiscount";
 import { readAppRows } from "@/lib/appPillLive";
 import { appCard } from "@/lib/appPill";
 import { readPlayersNeeded } from "@/lib/playersNeededLive";
@@ -58,7 +66,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 type Row = Record<string, unknown>;
-type Step = { what: "minimum" | "spots-ladder" | "spots-roster" | "more-to-play" | "players-see"; status: number; outcome: string; error: string | null; sent: unknown };
+type Step = { what: "minimum" | "spots-ladder" | "spots-roster" | "more-to-play" | "players-see" | "price"; status: number; outcome: string; error: string | null; sent: unknown };
 
 const SOURCE = "Staff app · Adjust";
 const ladderOf = (m: Row): Ladder => Object.fromEntries(RUNG_KEYS.map((k) => [k, Number(m[k] ?? 0)]));
@@ -115,6 +123,8 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
       ...(see ? { playersSee: see } : {}),
       ...(appRow ? { app: appCard(appRow) } : {}),
       ...(app?.error ? { appError: app.error } : {}),
+      // The PRICE card, from the match already read. Absent where the API has no discounts.
+      ...(sheetPrice(m.match) ? { price: sheetPrice(m.match) } : {}),
       // The sheet's manager rows, from the match already read: no further request.
       managers: sheetManagers(m.match),
     }, { headers: { "Cache-Control": "no-store" } });
@@ -131,10 +141,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
   if (!/^\d+$/.test(id)) return Response.json({ error: "match id must be numeric" }, { status: 400 });
 
-  const body = (await req.json().catch(() => null)) as { minPlayerCount?: unknown; spotsLeft?: unknown; moreToPlay?: unknown; showNow?: unknown; confirmMakesMatch?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { minPlayerCount?: unknown; spotsLeft?: unknown; moreToPlay?: unknown; showNow?: unknown; confirmMakesMatch?: unknown; discountedPrice?: unknown; priceSeen?: unknown } | null;
   const wantSee = typeof body?.showNow === "boolean" ? body.showNow : null;
   if (body?.showNow != null && wantSee == null) return Response.json({ error: "showNow must be true or false. Nothing was changed." }, { status: 400 });
-  if (wantSee != null && (body?.minPlayerCount != null || body?.spotsLeft != null || body?.moreToPlay != null)) {
+  if (wantSee != null && (body?.minPlayerCount != null || body?.spotsLeft != null || body?.moreToPlay != null || body?.discountedPrice !== undefined)) {
     return Response.json({ error: "Send showNow by itself. Nothing was changed." }, { status: 400 });
   }
   const wantMin = body?.minPlayerCount == null ? null : Number(body.minPlayerCount);
@@ -145,7 +155,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   if ((wantMin != null && !Number.isInteger(wantMin)) || (wantSpots != null && !Number.isInteger(wantSpots))) {
     return Response.json({ error: "minPlayerCount and spotsLeft must be whole numbers" }, { status: 400 });
   }
-  if (wantMin == null && wantSpots == null && wantMore == null && wantSee == null) return Response.json({ error: "nothing to change" }, { status: 400 });
+  // `undefined`: not part of this save. null: clear the discount. Cents otherwise.
+  const wantPrice = body?.discountedPrice;
+  const seen = pricePairFrom(body?.priceSeen);
+  if (wantPrice !== undefined && wantPrice !== null && !(typeof wantPrice === "number" && Number.isInteger(wantPrice))) {
+    return Response.json({ error: "The discounted price must be a whole number of cents. Nothing was changed." }, { status: 400 });
+  }
+  if (wantPrice !== undefined && !seen) return Response.json({ error: "Send the price on the screen with the discount. Nothing was changed." }, { status: 400 });
+  if (wantMin == null && wantSpots == null && wantMore == null && wantSee == null && wantPrice === undefined) return Response.json({ error: "nothing to change" }, { status: 400 });
 
   try {
     const before = await readLive(env, id);
@@ -153,6 +170,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     const city = ((before.match.field as Row | undefined)?.city as Row | undefined)?.name;
     if (!cityAllowed(auth, auth.scopeCityName, typeof city === "string" ? city : null)) {
       return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
+    }
+    if (wantPrice !== undefined && seen) {
+      const no = sheetDiscountRefusal(wantPrice, seen, before.match, Date.now());
+      const price = sheetPrice(before.match);
+      if (no) return Response.json({ error: no.error, ...(no.priceChanged ? { priceChanged: true } : {}), ...(price ? { price } : {}) }, { status: no.status });
     }
     // WHICH NUMBER PLAYERS SEE, before any write.
     const needed = await readPlayersNeeded(env, id, before.match);
@@ -189,7 +211,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     const call = async (what: Step["what"], handler: typeof desktopMatchPut, path: string, method: string, sent: Row) => {
       const res = await handler(new Request(`${origin}${path}`, { method, headers, body: JSON.stringify({ ...sent, source: SOURCE, saveId }) }), params);
       const j = (await res.json().catch(() => null)) as Row | null;
-      const step: Step = { what, status: res.status, outcome: String(j?.outcome ?? (res.ok ? "unknown" : "failed")).toLowerCase(), error: (j?.error as string) ?? null, sent };
+      const step: Step = { what, status: res.status, outcome: String(j?.outcome ?? (res.ok ? "unknown" : "failed")).toLowerCase(), error: ((what === "price" ? j?.matchdayMessage : null) ?? j?.error ?? null) as string | null, sent };
       steps.push(step);
       return res.ok && step.outcome === "landed";
     };
@@ -217,7 +239,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     }
 
     let stopped = false;
-    if (wantMin != null && wantMin !== before.minPlayerCount) {
+    if (wantPrice !== undefined && wantPrice !== priceView(before.match).discountedPrice) {
+      stopped = !(await call("price", desktopMatchPut, `/api/matchday/${env}/matches/${id}`, "PUT", { changes: { discountedPrice: wantPrice }, priceSeen: seen }));
+    }
+    if (!stopped && wantMin != null && wantMin !== before.minPlayerCount) {
       stopped = !(await call("minimum", desktopMatchPut, `/api/matchday/${env}/matches/${id}`, "PUT", { changes: { minPlayerCount: wantMin } }));
     }
     if (!stopped && wantSpots != null && wantSpots !== before.spotsLeft) {
@@ -242,7 +267,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     // REFUSED BEFORE ANYTHING WAS WRITTEN: the desktop handler's own status and sentence, as-is. A
     // refusal is not a save, so it is not dressed as one with a 200 and a read-back panel.
     const first = steps[0];
-    if (first && (first.status === 401 || first.status === 403 || (first.what === "more-to-play" && first.status === 409))) {
+    if (first && (first.status === 401 || first.status === 403 || (first.what === "more-to-play" && first.status === 409)
+      || (first.what === "price" && first.status >= 400 && first.status < 500))) {
       return Response.json({ error: first.error ?? "Refused.", steps }, { status: first.status });
     }
 
@@ -257,6 +283,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
     if (wantSpots != null && after.spotsLeft !== wantSpots) disagreements.push(`Spots left reads back as ${after.spotsLeft}, not ${wantSpots}.`);
     if (expectFakes != null && after.fakes !== expectFakes) disagreements.push(`The roster holds ${after.fakes} fake players, not ${expectFakes}.`);
 
+    if (wantPrice !== undefined && discountNotLanded({ discountedPrice: wantPrice }, after.match).length) {
+      const p = priceView(after.match).discountedPrice;
+      disagreements.push(p == null ? "The discounted price did not save: the match has no discount." : `The discounted price reads back as $${(p / 100).toFixed(2)}.`);
+    }
+    const priceAfter = sheetPrice(after.match);
+
     const moreAfter = neededAfter && "moreToPlay" in neededAfter ? neededAfter.moreToPlay : null;
     if (wantMore != null && moreAfter !== wantMore) {
       disagreements.push(neededAfter?.waitingForMinimum === false ? "This match is made now, so it shows spots left."
@@ -267,9 +299,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
       saveId,
       steps,
       landed: steps.length > 0 && steps.every((s) => s.outcome === "landed"),
-      requested: { minPlayerCount: wantMin, spotsLeft: wantSpots, ...(wantMore != null ? { moreToPlay: wantMore } : {}) },
+      requested: { minPlayerCount: wantMin, spotsLeft: wantSpots, ...(wantMore != null ? { moreToPlay: wantMore } : {}), ...(wantPrice !== undefined ? { discountedPrice: wantPrice } : {}) },
       before: { minPlayerCount: before.minPlayerCount, spotsLeft: before.spotsLeft, real: before.real, fakes: before.fakes, capacity: before.capacity },
-      readBack: { minPlayerCount: after.minPlayerCount, spotsLeft: after.spotsLeft, real: after.real, fakes: after.fakes, capacity: after.capacity, readAt: new Date().toISOString() },
+      readBack: { minPlayerCount: after.minPlayerCount, spotsLeft: after.spotsLeft, real: after.real, fakes: after.fakes, capacity: after.capacity, ...(priceAfter ? { price: priceAfter } : {}), readAt: new Date().toISOString() },
       disagreements,
       ...(neededAfter ? { playersNeeded: neededAfter } : {}),
       ...(seeAfter ? { playersSee: seeAfter } : {}),
