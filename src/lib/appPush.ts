@@ -19,8 +19,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { confinedCity } from "./cityConfinement";
 import { cityNameFor } from "./cityScope";
 import { appAccess, cityAllowed } from "./appModel";
-import { loadNeedsHuman, badgeCounts, openedSince, type BadgeStaff } from "./crmNeedsHuman";
-import { withOpsLead } from "./opsLead";
+import { humanSource, waitingFor, type HumanSource } from "./crmNeedsHuman";
 
 export type PushEvent = "player_chat" | "match_at_risk" | "sync_stale";
 /* sync_stale (migration 0247) is an alert to Ryan alone from the sync watchdog (lib/syncWatchdog.ts):
@@ -97,61 +96,65 @@ export function atRiskNow(m: RiskRow, nowMs: number): boolean {
   return nowMs >= cancelAt - 60 * 60_000 && nowMs < cancelAt;
 }
 
-/** The badge for each recipient: the Needs a human count their Chats screen shows (crmNeedsHuman, the
- *  same source as /api/crm/threads/awaiting-count). Null when it cannot be read exactly: no badge is
- *  sent then, so the icon keeps the number it had. */
-export async function badgesFor(sb: SupabaseClient, ids: string[]): Promise<Map<string, number> | null> {
+/** The badge for each recipient: how many chats are waiting on them (crmNeedsHuman.waitingFor, which the app's own
+ *  numbers read too). Null when it cannot be read exactly: no badge is sent then, so the icon keeps its number. */
+export async function badgesFor(sb: SupabaseClient, ids: string[], source: HumanSource = humanSource(sb)): Promise<Map<string, number> | null> {
   try {
-    const staff = await sb.from("app_users").select("*").in("id", ids);
-    if (staff.error) return null;
-    const human = await loadNeedsHuman(sb);
-    if (!human.exact) return null;
-    // A chat a person has opened since the player last wrote is off their own badge (crmNeedsHuman).
-    const opened = await openedSince(sb, human.threads, ids);
-    return badgeCounts((staff.data ?? []).map((r) => withOpsLead(r as Record<string, unknown>)) as unknown as BadgeStaff[], human.threads, ids, opened);
+    const w = await waitingFor(sb, ids, source);
+    return w && new Map([...w].map(([id, threads]) => [id, threads.length]));
   } catch { return null; }
 }
 
-/* THE BADGE EACH PERSON'S PHONE WAS LAST SENT (app_push_badges, migration 0289). Every push carries the
- * badge, and syncAppBadges sends a silent badge-only push when a person's count is no longer the number
- * on their icon: a chat answered or closed lowers it, and it clears to 0 when nothing needs a human.
- * Before 0289 is applied the table read fails and the sync does nothing. */
-async function rememberBadges(sb: SupabaseClient, badges: Map<string, number>, ids: string[]): Promise<void> {
-  const rows = ids.filter((id) => badges.has(id)).map((id) => ({ app_user_id: id, badge: badges.get(id)!, sent_at: new Date().toISOString() }));
-  if (!rows.length) return;
-  const up = await sb.from("app_push_badges").upsert(rows, { onConflict: "app_user_id" });
-  if (up.error && !/app_push_badges/.test(up.error.message)) console.error(`[app-push] badge record failed: ${up.error.message}`);
-}
-
-/** PURE. Who needs a badge-only push: a registered device, and a count that is not the one last sent. */
-export function badgesToSync(counts: Map<string, number>, lastSent: Map<string, number>): { id: string; badge: number }[] {
-  return [...counts].filter(([id, n]) => lastSent.get(id) !== n).map(([id, badge]) => ({ id, badge }));
-}
-
-/** Run every minute from the auto-send tick. Silent: no title, no body, no sound. Not a notification, so
- *  it ignores the personal and admin push switches. Never throws. */
-export async function syncAppBadges(sb: SupabaseClient): Promise<{ sent: number; skipped?: string }> {
-  try {
-    const toks = await sb.from("app_push_tokens").select("token, app_user_id");
-    if (toks.error) return { sent: 0, skipped: `token read failed: ${toks.error.message}` };
-    const rows = (toks.data ?? []) as { token: string; app_user_id: string }[];
-    const ids = [...new Set(rows.map((r) => r.app_user_id))];
-    if (!ids.length) return { sent: 0, skipped: "no registered devices" };
-    const last = await sb.from("app_push_badges").select("app_user_id, badge").in("app_user_id", ids);
-    if (last.error) return { sent: 0, skipped: `app_push_badges unreadable: ${last.error.message}` };
-    const counts = await badgesFor(sb, ids);
-    if (!counts) return { sent: 0, skipped: "count unreadable" };
-    const due = badgesToSync(counts, new Map((last.data ?? []).map((r) => [String(r.app_user_id), Number(r.badge)])));
-    if (!due.length) return { sent: 0 };
-    const want = new Map(due.map((d) => [d.id, d.badge]));
-    const messages = rows.filter((r) => want.has(r.app_user_id)).map((r) => ({ to: r.token, badge: want.get(r.app_user_id) }));
-    for (let i = 0; i < messages.length; i += 100) {
-      const r = await fetch(EXPO_SEND, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(messages.slice(i, i + 100)), signal: AbortSignal.timeout(5000) });
-      if (!r.ok) return { sent: 0, skipped: `Expo HTTP ${r.status}` };
+/* THE NUMBER ON EACH PHONE'S ICON (app_push_tokens.badge, migration 0298): what was last sent to it, or what the app
+ * last set itself. PER PHONE, not per person: one person's two phones are opened at different times. syncAppBadges
+ * compares it with the count every minute and corrects the phones that differ, so a chat answered, closed or opened
+ * elsewhere lowers the icon while the app is shut. 0289 kept this per person in its own table and was never applied,
+ * so until 0298 nothing ever lowered an icon. Before 0298 the column is missing and the sync does nothing. */
+const noBadgeColumn = (msg: string) => /badge/.test(msg) && /column|schema cache/i.test(msg);
+export async function rememberBadges(sb: SupabaseClient, tokens: readonly { token: string; badge: number | null }[]): Promise<string | null> {
+  const by = new Map<number | null, string[]>();
+  for (const t of tokens) by.set(t.badge, [...(by.get(t.badge) ?? []), t.token]);
+  for (const [badge, list] of by) {
+    for (let i = 0; i < list.length; i += 50) {
+      const r = await sb.from("app_push_tokens").update({ badge, badge_at: new Date().toISOString() }).in("token", list.slice(i, i + 50));
+      if (r.error) { if (!noBadgeColumn(r.error.message)) console.error(`[app-push] badge record failed: ${r.error.message}`); return r.error.message; }
     }
-    await rememberBadges(sb, want, [...want.keys()]);
-    console.log(`[app-push] badge sync: ${due.length} people, ${messages.length} devices`);
-    return { sent: messages.length };
+  }
+  return null;
+}
+
+/** PURE. Which phones need a badge-only push: those whose number is not their person's count. */
+export function badgesToSync(counts: ReadonlyMap<string, number>, phones: readonly { token: string; app_user_id: string; badge?: number | null }[]): { token: string; badge: number }[] {
+  return phones.flatMap((p) => { const n = counts.get(p.app_user_id); return n == null || p.badge === n ? [] : [{ token: p.token, badge: n }]; });
+}
+
+/** Run every minute from the auto-send tick. SILENT: a badge and nothing else, no title, body or sound, so no banner.
+ *  Not a notification, so it ignores the personal and admin push switches. Never throws.
+ *  iOS takes an app's delivered notifications off the lock screen when a push sets its badge to 0 (seen on the
+ *  simulator, 2027-01-01); any other number leaves them for the app to sort out when it opens.
+ *  NEVER REPEATED: the number is written down before it is sent, and a send that failed outright is unwritten so the
+ *  next minute tries again. If it cannot be written down it is not sent. */
+export async function syncAppBadges(sb: SupabaseClient, source: HumanSource = humanSource(sb)): Promise<{ sent: number; skipped?: string }> {
+  try {
+    const toks = await sb.from("app_push_tokens").select("token, app_user_id, badge");
+    if (toks.error) return { sent: 0, skipped: noBadgeColumn(toks.error.message) ? "migration 0298 is not applied" : `token read failed: ${toks.error.message}` };
+    const rows = (toks.data ?? []) as { token: string; app_user_id: string; badge: number | null }[];
+    if (!rows.length) return { sent: 0, skipped: "no registered devices" };
+    const counts = await badgesFor(sb, [...new Set(rows.map((r) => r.app_user_id))], source);
+    if (!counts) return { sent: 0, skipped: "count unreadable" };
+    const due = badgesToSync(counts, rows);
+    let sent = 0;
+    for (let i = 0; i < due.length; i += 100) {
+      const batch = due.slice(i, i + 100);
+      const failed = await rememberBadges(sb, batch);
+      if (failed) return { sent, skipped: `not recorded, so not sent: ${failed}` };
+      const undo = () => rememberBadges(sb, batch.map((b) => ({ token: b.token, badge: null })));
+      const r = await fetch(EXPO_SEND, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(batch.map((b) => ({ to: b.token, badge: b.badge }))), signal: AbortSignal.timeout(5000) }).catch(() => null);
+      if (!r?.ok) { await undo(); return { sent, skipped: r ? `Expo HTTP ${r.status}` : "Expo unreachable" }; }
+      sent += batch.length;
+    }
+    if (due.length) console.log(`[app-push] badge sync: ${sent} devices`);
+    return { sent };
   } catch (e) {
     console.error(`[app-push] badge sync failed: ${e instanceof Error ? e.message : String(e)}`);
     return { sent: 0, skipped: "failed" };
@@ -200,6 +203,8 @@ export async function sendAppPush(sb: SupabaseClient, args: {
   data: Record<string, unknown>; dryRun?: boolean;
   /** Why this push went out, logged on each row (needs 0245's columns; left off before it). */
   reason?: string;
+  /** The queue already read for this run of pushes, so a burst reads it once (crmNeedsHuman.humanSource). */
+  human?: HumanSource;
 }): Promise<SendResult> {
   const res: SendResult = { event: args.event, recipients: 0, tokens: 0, ok: 0, errors: 0, removed: 0 };
   try {
@@ -226,7 +231,7 @@ export async function sendAppPush(sb: SupabaseClient, args: {
     if (rows.length === 0) return { ...res, skipped: "no registered devices" };
     const withToken = await tokenColumn(sb);
     const withReason = await reasonColumns(sb);
-    const badges = await badgesFor(sb, ids);
+    const badges = await badgesFor(sb, ids, args.human);
 
     for (let i = 0; i < rows.length; i += 100) {
       const batch = rows.slice(i, i + 100);
@@ -259,10 +264,11 @@ export async function sendAppPush(sb: SupabaseClient, args: {
         };
       });
       for (const l of logRows) if (l._dead) { await sb.from("app_push_tokens").delete().eq("token", l._dead); res.removed++; }
+      // What each phone that took the push now shows, so the sync does not send the same number again.
+      if (badges && !args.dryRun) await rememberBadges(sb, batch.flatMap((r, k) => (tickets[k]?.status === "ok" && badges.has(r.app_user_id) ? [{ token: r.token, badge: badges.get(r.app_user_id)! }] : [])));
       const ins = await sb.from("app_push_log").insert(logRows.map(({ _dead, ...rest }) => { void _dead; return rest; }));
       if (ins.error) console.error(`[app-push] log insert failed: ${ins.error.message}`);
     }
-    if (badges && !args.dryRun) await rememberBadges(sb, badges, ids);
     console.log(`[app-push] ${args.event} subject=${args.subject}${args.dryRun ? " DRY RUN" : ""} recipients=${res.recipients} tokens=${res.tokens} ok=${res.ok} errors=${res.errors} removed=${res.removed}`);
   } catch (e) {
     console.error(`[app-push] ${args.event} failed: ${e instanceof Error ? e.message : String(e)}`);

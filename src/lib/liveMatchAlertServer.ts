@@ -15,6 +15,7 @@ import "server-only"; // no-op under --conditions=react-server
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendAppPush, PUSH_TEST_ONLY_EMAILS } from "./appPush";
 import { PUSH_LAUNCH_ISO } from "./appPushHumanRules";
+import { humanSource } from "./crmNeedsHuman";
 import {
   alertPushText, emergencyRoute, firstNameOf, HOSTING_WITHIN_MS, liveAudienceOf, liveKindOf, liveMatchFor, nextAlertAction, openedPushText, ryanCopiesOf, wallTime, RYAN_EMAIL,
   type AlertStaff, type LiveKind, type LiveMatch, type RyanCopies, type SentPush,
@@ -144,6 +145,7 @@ export async function runLiveAlerts(sb: SupabaseClient, d: Deps): Promise<LivePa
   const allowed = gate ? new Set(staff.filter((s) => gate.includes(s.email.toLowerCase())).map((s) => s.id)) : null;
   const keep = (ids: string[]) => (allowed ? ids.filter((id) => allowed.has(id)) : ids);
 
+  const human = humanSource(sb); // one read of the queue for every alert's badges
   for (const a of alerts) {
     const rep = await sb.from("crm_live_alert_reports").select("thread_id, message_id, created_at").eq("alert_id", a.id).order("created_at", { ascending: true });
     if (rep.error) throw new Error(rep.error.message);
@@ -208,7 +210,7 @@ export async function runLiveAlerts(sb: SupabaseClient, d: Deps): Promise<LivePa
     }
     // Ryan only: the same words, the owner's name still first, to Ryan's phone and nobody else's.
     const recipients = keep(ryanOnly ? (ryanId ? [ryanId] : []) : to);
-    const r = recipients.length ? await sendAppPush(sb, { event: "player_chat", subject, recipientIds: recipients, ...text, reason: ryanOnly ? `${reason} (Ryan only)` : reason, data }) : null;
+    const r = recipients.length ? await sendAppPush(sb, { event: "player_chat", subject, recipientIds: recipients, ...text, reason: ryanOnly ? `${reason} (Ryan only)` : reason, data, human }) : null;
     const sent: SentPush = { kind: act.do === "opened" ? "opened" : "alert", at: new Date(d.now).toISOString(), to, names: route.owners.map((o) => o.firstName), ok: !!r && r.ok > 0 };
     const w = await sb.from("crm_live_alerts").update({ pushes: [...pushes, sent] }).eq("id", a.id);
     if (w.error) throw new Error(w.error.message);

@@ -26,6 +26,7 @@ import { isAwaitingReply } from "./awaitingReply";
 import { loadAttention, strikeHoldingThreadIds } from "./crmAttentionLoad";
 import { HUMAN_PUSH_WITHIN_MS, NO_DRAFT_YET } from "./crmAttention";
 import { logPushSkip, sendAppPush, PUSH_TEST_ONLY_EMAILS } from "./appPush";
+import { humanSource, type HumanSource } from "./crmNeedsHuman";
 import { humanPushText, settledHuman, waitStartOf, overduePushText, OVERDUE_PUSH_FOR_MS, arrivedAfterLaunch, PUSH_LAUNCH_ISO, type WaitMsg } from "./appPushHumanRules";
 import { overdueAtMs } from "./awaitingReply";
 import { chatRoute, chatSecondRoute, emergencyRoute, hostingPushText, isHostingComplaint, ownerNameOf, unansweredRoute, withOwner, withoutOpeners, CHAT_SECOND_MS, RYAN_EMAIL, type AlertStaff } from "./liveMatchAlert";
@@ -48,12 +49,15 @@ export type HumanPushOpts = {
   hasModelKey: boolean;
   /** Only a chat whose latest player message arrived at or after this pushes (tests). Defaults to launch. */
   launchMs?: number;
+  /** The queue this run's badges are counted from, read once however many pushes go out. */
+  human?: HumanSource;
 };
 
 export type HumanPushResult = { thread_id: string; wait_started_at: string | null; action: "sent" | "skipped" | "pending" | "already" | "not_human"; reason: string; recipients?: number; ok?: number };
 
 export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts: HumanPushOpts): Promise<HumanPushResult[]> {
   const out: HumanPushResult[] = [];
+  const human = opts.human ?? humanSource(sb);
   let rows: ThreadRow[];
   if (opts.threadIds?.length) {
     const r = await sb.from("crm_threads").select(COLS).in("id", opts.threadIds);
@@ -118,7 +122,7 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
       return (r.data ?? []).length > 0;
     };
     const send = async (subject: string, to: string[], text: { title: string; body: string }, why: string) => {
-      const r = await sendAppPush(sb, { event: "player_chat", subject, recipientIds: keep(to), ...text, reason: why, data: { kind: "player_chat", threadId: t.id } });
+      const r = await sendAppPush(sb, { event: "player_chat", subject, recipientIds: keep(to), ...text, reason: why, data: { kind: "player_chat", threadId: t.id }, human });
       if (r.skipped) await logPushSkip(sb, "player_chat", subject, `${r.skipped} (${why})`);
       return r;
     };

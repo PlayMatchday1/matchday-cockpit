@@ -16,7 +16,9 @@ import { notifyAppNeedsHuman } from "../src/lib/appPushHuman";
 import { arrivedAfterLaunch, PUSH_LAUNCH_ISO } from "../src/lib/appPushHumanRules";
 import { findLiveReports, runLiveAlerts, liveAlertThreadIds, isLiveReported } from "../src/lib/liveMatchAlertServer";
 import { pushBotQuestion, stillOpenAfter3h } from "../src/lib/aiDraftAutoRun";
-import { badgeCounts, openedSince } from "../src/lib/crmNeedsHuman";
+import { badgeCounts, doneThreads, humanSource, openedSince, waitingFor, waitingOn, type BadgeStaff } from "../src/lib/crmNeedsHuman";
+import { syncAppBadges } from "../src/lib/appPush";
+import { readFileSync } from "node:fs";
 import { isHandoffLine } from "../src/lib/aiDraftModel";
 
 let pass = 0, fail = 0;
@@ -169,7 +171,8 @@ class FakeDb {
   unique: Record<string, string[][]> = { crm_live_alerts: [["env", "match_id"]], crm_live_alert_reports: [["message_id"]], app_push_chat_waits: [["thread_id", "wait_started_at"]] };
   seq = 0;
   rows(t: string) { if (!this.tables.has(t)) this.tables.set(t, []); return this.tables.get(t)!; }
-  from(t: string) { return new Query(this, t); }
+  asked: Record<string, number> = {}; // how many requests went to each table
+  from(t: string) { this.asked[t] = (this.asked[t] ?? 0) + 1; return new Query(this, t); }
 }
 class Query implements PromiseLike<{ data: Row[] | null; error: { message: string; code?: string } | null; count?: number }> {
   private filters: Filter[] = []; private op: "select" | "insert" | "update" | "delete" | "upsert" = "select";
@@ -223,15 +226,17 @@ class Query implements PromiseLike<{ data: Row[] | null; error: { message: strin
 let clock = T;
 const iso = (ms: number) => new Date(ms).toISOString();
 // Expo, answered here. A token in `dead` gets an error ticket; `down` makes the request itself fail.
-const sentPushes: { to: string; title: string; body: string }[] = [];
+const sentPushes: { to: string; title: string; body: string; badge?: number; keys?: string }[] = [];
 const dead = new Set<string>();
+let expoDown = false;
 let otherHosts = 0;
 globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
   if (!String(url).startsWith("https://exp.host/")) { otherHosts++; throw new Error(`unexpected request to ${String(url)}`); }
-  const msgs = JSON.parse(String(init?.body ?? "[]")) as { to: string; title: string; body: string }[];
+  const msgs = JSON.parse(String(init?.body ?? "[]")) as { to: string; title: string; body: string; badge?: number }[];
+  if (expoDown) return new Response("down", { status: 503 });
   const data = msgs.map((m) => {
     if (dead.has(m.to)) return { status: "error", message: "the device could not be reached", details: { error: "MessageRateExceeded" } };
-    sentPushes.push({ to: m.to, title: m.title, body: m.body });
+    sentPushes.push({ to: m.to, title: m.title, body: m.body, badge: m.badge, keys: Object.keys(m).sort().join(",") });
     return { status: "ok", id: `ticket-${sentPushes.length}` };
   });
   return new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } });
@@ -618,6 +623,90 @@ async function scenarios() {
     chat(db, "pre", T + 1 * MIN);
     await pass3(db, T + 2 * MIN, ["pre"]);
     is("without 0297 the ordinary push works, with Ryan's copy on", tos(), ["tok-deonna", "tok-ryan"]);
+  }
+
+  /* ONE NUMBER PER PERSON (Ryan, 2027-01-01): the icon, the badge sync and the red numbers in the app are all
+   * waitingFor. Miguel's phone kept an old number because nothing lowered it. */
+  console.log("\none shared count: the push, the silent correction and the app read the same thing");
+  const num = async (db: FakeDb, id: string) => (await waitingFor(sb(db), [id]))?.get(id)?.length;
+  const opens = (db: FakeDb, user: string, thread: string, at: number) => db.rows("crm_thread_reads").push({ thread_id: thread, user_id: user, last_read_at: iso(at) });
+  const answers = (db: FakeDb, thread: string, by: string, at: number) => { Object.assign(db.rows("crm_threads").find((t) => t.id === thread)!, { last_message_direction: "outbound", last_message_at: iso(at) }); db.rows("crm_messages").push({ id: `r-${thread}-${at}`, thread_id: thread, direction: "outbound", body: "On it", sent_at: iso(at), sent_by_user_id: by, media_kind: null, is_auto_reply: false }); };
+  const iconOf = (db: FakeDb, id: string) => db.rows("app_push_tokens").find((t) => t.token === `tok-${id}`)!.badge;
+  {
+    const db = world(); sentPushes.length = 0; clock = T + 5 * MIN;
+    for (const id of ["a", "b", "c"]) chat(db, id, T, undefined, { city_code: id === "c" ? "SATX" : null });
+    is("three chats need a person: Miguel's number is 3, San Antonio's manager's is 1", [await num(db, "miguel"), await num(db, "abraham")], [3, 1]);
+    const r = await pass3(db, T + 11 * MIN, ["a"]);
+    is("  the push that reaches Miguel carries that 3", [r[0]?.action, sentPushes.filter((p) => p.to === "tok-miguel").map((p) => p.badge)], ["sent", [3]]);
+    is("  and it is written on his phone's row", iconOf(db, "miguel"), 3);
+
+    let n = sentPushes.length;
+    await syncAppBadges(sb(db));
+    is("the minute after: his phone is right already, so nothing goes to it", sentPushes.slice(n).filter((p) => p.to === "tok-miguel").length, 0);
+
+    console.log("  somebody else handles one");
+    answers(db, "a", "deonna", T + 12 * MIN); n = sentPushes.length;
+    await syncAppBadges(sb(db));
+    const low = sentPushes.slice(n).find((p) => p.to === "tok-miguel");
+    is("Deonna answers a chat: Miguel's icon is lowered to 2 within the minute", [low?.badge, iconOf(db, "miguel")], [2, 2]);
+    is("  silently: a number and nothing else, no title, body or sound", low?.keys, "badge,to");
+    n = sentPushes.length; await syncAppBadges(sb(db)); await syncAppBadges(sb(db));
+    is("  and never again for the same number", sentPushes.length - n, 0);
+    Object.assign(db.rows("crm_threads").find((t) => t.id === "b")!, { status: "closed" }); await syncAppBadges(sb(db));
+    is("a close lowers it too", [await num(db, "miguel"), iconOf(db, "miguel")], [1, 1]);
+    Object.assign(db.rows("crm_threads").find((t) => t.id === "c")!, { assigned_to_user_id: "deonna" });
+    is("assigning a chat to somebody does not: it is still unanswered", await num(db, "miguel"), 1);
+  }
+  {
+    console.log("  one person reads one");
+    const db = world(); sentPushes.length = 0;
+    for (const id of ["a", "b"]) chat(db, id, T);
+    await syncAppBadges(sb(db));
+    opens(db, "miguel", "a", T + 2 * MIN); const n = sentPushes.length;
+    await syncAppBadges(sb(db));
+    is("Miguel opens a chat: his number drops to 1, Ryan's and Deonna's stay 2", [await num(db, "miguel"), await num(db, "ryan"), await num(db, "deonna")], [1, 2, 2]);
+    is("  and only his phone is corrected", sentPushes.slice(n).map((p) => [p.to, p.badge]), [["tok-miguel", 1]]);
+    is("  the notifications to clear: his for that chat, nobody else's", [await doneThreads(sb(db), "miguel", ["a", "b"], new Set(["b"])), await doneThreads(sb(db), "ryan", ["a", "b"], new Set(["a", "b"]))], [["a"], []]);
+    Object.assign(db.rows("crm_threads").find((t) => t.id === "a")!, { last_message_at: iso(T + 9 * MIN) });
+    db.rows("crm_messages").push({ id: "a-again", thread_id: "a", direction: "inbound", body: "Hello?", sent_at: iso(T + 9 * MIN), sent_by_user_id: null, media_kind: null, is_auto_reply: false });
+    is("the player writes again: it is back on his", await num(db, "miguel"), 2);
+  }
+  {
+    console.log("  what stays on the lock screen");
+    const db = world();
+    chat(db, "waits", T); db.rows("crm_bot_questions").push({ id: "q", thread_id: "asked", status: "open", answered_at: null, created_at: iso(T) }, { id: "q2", thread_id: "settled", status: "answered", answered_at: iso(T), created_at: iso(T) });
+    db.rows("crm_live_alerts").push({ id: "al", closed_at: null }, { id: "over", closed_at: iso(T) });
+    db.rows("crm_live_alert_reports").push({ alert_id: "al", thread_id: "lights", message_id: "x1", created_at: iso(T) }, { alert_id: "over", thread_id: "ended", message_id: "x2", created_at: iso(T) });
+    const asked = ["waits", "asked", "settled", "lights", "ended", "handled"];
+    is("cleared: handled, a settled question, an ended alert. Kept: waiting, an open question, an open alert", await doneThreads(sb(db), "ryan", asked, new Set(["waits"])), ["settled", "ended", "handled"]);
+    opens(db, "ryan", "lights", T + MIN); opens(db, "ryan", "asked", T - MIN);
+    is("  an alert he opened is cleared; one he last opened before it was raised is not", await doneThreads(sb(db), "ryan", asked, new Set(["waits"])), ["settled", "lights", "ended", "handled"]);
+    is("nothing delivered: nothing is asked of the database", await (async () => { const d = world(); d.asked = {}; await doneThreads(sb(d), "ryan", [], new Set()); return d.asked; })(), {});
+  }
+  {
+    console.log("  a burst, and many open chats");
+    const burst = async (chats: number) => { const db = world(); sentPushes.length = 0; const ids = Array.from({ length: chats }, (_, i) => `b${i}`); for (const id of ids) chat(db, id, T); db.asked = {}; const human = humanSource(sb(db));
+      await notifyAppNeedsHuman(sb(db), T + 3 * MIN, { hasModelKey: false, onlyEmails: null, launchMs: 0, threadIds: ids, human }); const mid = sentPushes.length; await syncAppBadges(sb(db), human); return { drafts: db.asked.crm_ai_drafts, pushes: mid, silent: sentPushes.length - mid, miguel: iconOf(db, "miguel") }; };
+    const five = await burst(5), forty = await burst(40);
+    is("40 chats in one minute: one push each to Deonna and Ryan, and the silent correction once per other phone", [forty.pushes, forty.silent], [80, 4]);
+    is("  Miguel is not pushed yet, and his icon still says 40", forty.miguel, 40);
+    is("  the queue's drafts are read once for the pass and once for every badge together: five reads, for 5 chats as for 40", [five.drafts, forty.drafts], [5, 5]);
+    const db = world(); for (let i = 0; i < 1500; i++) chat(db, `m${i}`, T); db.asked = {};
+    is("1,500 open chats: counted in full", await num(db, "miguel"), 1500);
+    yes("  the reads are asked for in parts, not per chat", (db.asked.crm_thread_reads ?? 0) <= 15, String(db.asked.crm_thread_reads));
+  }
+  {
+    console.log("  when something is not there");
+    const db = world(); chat(db, "a", T); sentPushes.length = 0; expoDown = true;
+    const down = await syncAppBadges(sb(db)); expoDown = false;
+    is("Expo is down: not written as sent, so the next minute tries again", [down.sent, iconOf(db, "miguel"), (await syncAppBadges(sb(db))).sent > 0, iconOf(db, "miguel")], [0, null, true, 1]);
+    const old = world(); chat(old, "a", T); const from = old.from.bind(old); sentPushes.length = 0;
+    (old as unknown as { from: unknown }).from = (t: string) => { const q = from(t); if (t === "app_push_tokens") { const sel = q.select.bind(q); (q as unknown as { select: unknown }).select = (c?: string) => (/badge/.test(c ?? "") ? Promise.resolve({ data: null, error: { message: "column app_push_tokens.badge does not exist" } }) : sel()); } return q; };
+    is("before 0298: the correction says so and sends nothing", [(await syncAppBadges(sb(old))).skipped, sentPushes.length], ["migration 0298 is not applied", 0]);
+    is("an account without Player Chats, a service account and nobody: nothing waits", [waitingOn({ id: "x" } as BadgeStaff, [{ id: "a", city_code: null }]).length, waitingOn({ id: "s", is_admin: true, is_service_account: true }, [{ id: "a", city_code: null }]).length, waitingOn(null, [{ id: "a", city_code: null }]).length], [0, 0, 0]);
+    const route = readFileSync("src/app/api/app/badge/route.ts", "utf8"), push = readFileSync("src/lib/appPush.ts", "utf8");
+    yes("the app's route and the push count with the same function", route.includes("waitingFor(auth.supabase, [auth.appUserId])") && push.includes("waitingFor(sb, ids, source)"));
+    yes("the route never answers 0 for a count it could not read", route.includes("if (!waiting) return") && !/count: 0/.test(route));
   }
 
   is("nothing in this suite reached a real host", otherHosts, 0);

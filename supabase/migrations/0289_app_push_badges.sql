@@ -1,3 +1,5 @@
+-- DO NOT APPLY. Never applied, and replaced by 0298, which keeps the number per phone instead of per person.
+--
 -- 0289: the badge each staff member's phone was last sent (Ryan, 2026-12-22).
 -- The staff app's icon badge is the Needs a human count on that person's Chats screen. Every push
 -- carries it, and the minute tick sends a silent badge-only push when the count is no longer the
