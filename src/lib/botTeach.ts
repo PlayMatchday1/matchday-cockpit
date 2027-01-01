@@ -12,15 +12,23 @@ import "server-only"; // no-op under --conditions=react-server
 import Anthropic from "@anthropic-ai/sdk";
 import { AI_DRAFT_MODEL, ANTHROPIC_HOST, assertAnthropicHost } from "./aiDraftModel";
 
+/** The JSON of a structured reply: only from a reply that finished (end_turn), and only its last text block.
+ *  Throws otherwise (schema_enforcement_failed, max_tokens, refusal): both callers treat a throw as "no answer",
+ *  so nothing is merged and a save is not blocked on a half-read reply. */
+export function jsonFromReply<T>(res: { stop_reason?: string | null; content: readonly { type: string; text?: string | null }[] }): T {
+  if (res.stop_reason && res.stop_reason !== "end_turn") throw new Error(`The model stopped with ${res.stop_reason}.`);
+  for (let i = res.content.length - 1; i >= 0; i--) { const b = res.content[i]; if (b.type === "text" && b.text && b.text.trim()) return JSON.parse(b.text) as T; }
+  throw new Error("The model returned no text.");
+}
+
 async function askJson<T>(apiKey: string, system: string, user: string, schema: Record<string, unknown>, maxTokens: number): Promise<T> {
   const client = new Anthropic({ apiKey, baseURL: `https://${ANTHROPIC_HOST}`, maxRetries: 0, timeout: 50_000 });
   assertAnthropicHost(client.baseURL);
   const res = await client.messages.create({
     model: AI_DRAFT_MODEL, max_tokens: maxTokens, system, messages: [{ role: "user", content: user }],
     output_config: { effort: "medium", format: { type: "json_schema", schema } },
-  } as unknown as Parameters<typeof client.messages.create>[0]) as { content: { type: string; text?: string }[] };
-  const text = res.content.map((b) => (b.type === "text" ? b.text ?? "" : "")).join("").trim();
-  return JSON.parse(text) as T;
+  } as unknown as Parameters<typeof client.messages.create>[0]) as { stop_reason?: string | null; content: { type: string; text?: string }[] };
+  return jsonFromReply<T>(res);
 }
 
 export type Conflict = { source: "saved" | "playbook"; saved_answer_id: string | null; says: string; why: string };

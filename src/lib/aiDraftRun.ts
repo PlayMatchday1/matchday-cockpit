@@ -36,6 +36,8 @@ import { guestCodeToFill, type GuestPassAnswer } from "@/lib/guestPass";
 import { asksForReceipt, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
 import { staffConfirmedMembership } from "@/lib/aiDraftAction";
 
+export const SCHEMA_FAILED_STOP = "schema_enforcement_failed";
+export const SCHEMA_FAILED_MESSAGE = "The draft didn't come back in the agreed shape (the model said so itself). Try Regenerate.";
 export const RELINKED_NOTE = "Relinked: the question didn't fit the old account, and the player sent this one's details.";
 
 // The draft behind our last auto-sent message before the player's latest run, if that was the bot.
@@ -434,6 +436,10 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   }
   if (reply.stopReason === "refusal") return fail("Claude declined to draft this one.", reply);
   if (reply.stopReason === "max_tokens") return fail("The draft was cut off. Try Regenerate.", reply);
+  // OPUS 5.6 CAN SAY ITS OWN OUTPUT DOESN'T MATCH THE SCHEMA (stop reason schema_enforcement_failed: HTTP 200, the
+  // JSON cut short or absent, still billed). Never parsed, never shown, never sent: a failed draft. The tick
+  // writes it once more and then hands the chat to a person, like any other failed draft.
+  if (reply.stopReason === SCHEMA_FAILED_STOP) return fail(SCHEMA_FAILED_MESSAGE, reply);
   const parsed = reply.text ? parseDraftOutput(reply.text) : null;
   if (!parsed) return fail("The draft came back in an unexpected shape. Try Regenerate.", reply);
   // Times may come from the schedule, the conversation, or the playbook (support hours) and nowhere

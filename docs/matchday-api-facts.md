@@ -11371,3 +11371,32 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   $0 to the total.
 - **LEFT FOR RYAN: the "flat percentage with members" rate** (Hattrick) is the period's average drop-in charge, so a
   discounted spot lowers it for every member spot. Unchanged on purpose.
+
+## Opus 5.5 versus Opus 5.6 for the support bot (2027-01-01)
+
+- **Not switched.** `AI_DRAFT_MODEL` (`aiDraftModel.ts`) is still `claude-opus-5-5`, and it is the only place a model is
+  named: the drafts (`aiDraftDeps.callModel`) and the two teaching calls (`botTeach.ts` findConflicts, sortQuestions)
+  read it. Going to 5.6 is that one line.
+- **Our key can use 5.6.** One test call, 2027-01-01: HTTP 200, `stop_reason end_turn`, no data retention error (the
+  400 the guide describes reads "your organization or workspace must have data retention enabled").
+- **Same price** (platform.claude.com/docs/en/about-claude/pricing, read 2027-01-01): $4 in, $20 out, $8 one-hour cache
+  write, $0.20 cache read per million, for both. `PRICE_PER_MTOK` unchanged.
+- **Schema keywords.** Ours are type, properties, required, additionalProperties false, items, enum on strings, and
+  anyOf alone in its object (integer or null). All accepted on 5.6 (structured-outputs/schema-rules); the comparison
+  ran 44 calls on 5.6 with no 400.
+- **max_tokens 6000 is enough.** Thinking counts toward it. Largest output seen, thinking included: 1,489 tokens on
+  5.5 and 1,068 on 5.6, across 44 drafts each.
+- **`schema_enforcement_failed`** (5.6 only; HTTP 200, JSON cut short or absent, billed) is a failed draft since this
+  change (`aiDraftRun.ts`): never parsed or sent; the tick's existing single retry writes it once more, then the chat
+  goes to a person. The JSON is read from the LAST text block (`lastText`, `botTeach.jsonFromReply`). Not seen once
+  in the comparison.
+- **The comparison** (29 real past chats, 27 distinct, through `runDraft` with identical requests, every write
+  stubbed; then the 5 chats that differed 3 more times each; $4.53 in all). 5.6: 5.3s and $0.050 a draft; 5.5: 7.8s
+  and $0.054. No guard failure on either. One credit proposed by each, the same one. Same decision on 23 of 29.
+  Consistent differences over 4 runs: a player at a match with the lights off and no host got a soothing reply from
+  5.5 in 3 of 4 runs and an escalation from 5.6 in 4 of 4; a host-was-late complaint drew a wrong "what's your phone
+  number" from 5.5 in 2 of 4 and never from 5.6; a player asking us to change a match back to two teams was handed
+  to a person by 5.5 in 4 of 4 and ANSWERED by 5.6 in 4 of 4 (filed as a logistics question, with a bot question
+  raised). That last one is why it was not switched without Ryan.
+- **Not covered:** no real waitlist chat exists yet (no inbound message says waitlist in 120 days), and the two
+  receipt chats ran without Stripe (no key on the machine), so both models got "a person sends it".

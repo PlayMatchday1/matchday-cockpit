@@ -31,6 +31,11 @@ import { bookingFor, type RosterRow } from "@/lib/creditMatch";
 import { creditedMatchIds } from "@/lib/creditMatchServer";
 
 const ENV = FULL_EDITOR_ENV;
+/** The last non-empty text block of a model response, or null. */
+export const lastText = (content: readonly { type: string; text?: string | null }[]): string | null => {
+  for (let i = content.length - 1; i >= 0; i--) { const b = content[i]; if (b.type === "text" && b.text && b.text.trim()) return b.text.trim(); }
+  return null;
+};
 const ANTHROPIC_BASE_URL = `https://${ANTHROPIC_HOST}`;
 
 export type DraftDataArgs = { supabase: SupabaseClient; threadId: string; requestedBy: string | null; confinedCity: string | null; apiKey: string | undefined };
@@ -382,7 +387,9 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       const client = new Anthropic({ apiKey, baseURL: ANTHROPIC_BASE_URL, maxRetries: 0, timeout: 50_000 });
       assertAnthropicHost(client.baseURL);
       const res = await client.messages.create(toApiRequest(request));
-      const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim() || null;
+      // THE JSON IS THE LAST TEXT BLOCK. Opus 5.6 always thinks, so a response can open with thinking blocks, and
+      // an earlier block can hold unfinished JSON (Anthropic's migration guide): never glue blocks together.
+      const text = lastText(res.content);
       return { text, stopReason: res.stop_reason, usage: res.usage };
     },
 

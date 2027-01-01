@@ -44,7 +44,9 @@ import { crmSendLogBody, logCrmSend } from "../src/lib/crmSendLog";
 import { linkThread, type LinkIO } from "../src/lib/crmThreadLink";
 import { statesAccountFact, ruleDates } from "../src/lib/aiDraftModel";
 import { SPAM_REASON, ACCOUNT_MISMATCH_REASON, MISMATCH_UNFLAGGED, type DecisionDraft, handoffPlan, alreadyEscalated, withFlag, movePromise, statesSpotCount, ESCALATION_LINE, ESCALATION_LINE_NIGHT, isHandoffLine, escalationKind, staffOwnsChat, STAFF_OWNS_REASON, pastExchanges, selectPastAnswers, RENTAL_LINE, ALREADY_ESCALATED, ESCALATE_REASON, BOT_QUESTION_LEAD, STALL_REASON_LEAD } from "../src/lib/aiDraftModel";
-import { GUEST_WORDS_RX } from "../src/lib/aiDraftRun";
+import { GUEST_WORDS_RX, SCHEMA_FAILED_STOP, SCHEMA_FAILED_MESSAGE } from "../src/lib/aiDraftRun";
+import { lastText } from "../src/lib/aiDraftDeps";
+import { jsonFromReply } from "../src/lib/botTeach";
 import { withholdSpots } from "../src/lib/aiDraftClock";
 import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/membershipCancelRule";
 import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
@@ -393,6 +395,21 @@ console.log("\nORCHESTRATION (no draft, reuse, guards):");
 
   const refused = fake({ callModel: async () => ({ text: null, stopReason: "refusal", usage: { input_tokens: 100, output_tokens: 0 } }) });
   ok("a refusal is stored as failed, with no retry", (await runDraft(refused.deps)).status === "failed" && refused.calls.inserts[0].outcome === "failed");
+  // OPUS 5.6: the model can say its own output doesn't match the schema. HTTP 200, and the text may be cut-short JSON.
+  const goodJson = JSON.stringify({ reply: "Hey Jordan, happy to help!", staff_notes: [], category: "booking", flags: [], offers_courtesy_credit: false });
+  let sfCalls = 0;
+  const schemaFail = fake({ callModel: async () => { sfCalls++; return { text: goodJson, stopReason: SCHEMA_FAILED_STOP, usage: { input_tokens: 9000, output_tokens: 300 } }; } });
+  const sf = await runDraft(schemaFail.deps);
+  ok("schema_enforcement_failed is a failed draft, even when the text happens to parse", sf.status === "failed" && schemaFail.calls.inserts[0].outcome === "failed" && schemaFail.calls.inserts[0].draft_text == null);
+  ok("  the reason is stored, and it is still billed", schemaFail.calls.inserts[0].error === SCHEMA_FAILED_MESSAGE && schemaFail.calls.inserts[0].cost_usd > 0);
+  ok("  one model call: runDraft itself never retries", sfCalls === 1);
+  const endTurn = fake({ callModel: async () => ({ text: goodJson, stopReason: "end_turn", usage: { input_tokens: 9000, output_tokens: 300 } }) });
+  ok("POSITIVE CONTROL: the same text with end_turn is a draft", (await runDraft(endTurn.deps)).status === "ok");
+  eq("the JSON is the last text block, never blocks glued together", lastText([{ type: "thinking" }, { type: "text", text: '{"reply":"cut' }, { type: "text", text: ' {"ok":true} ' }]), '{"ok":true}');
+  eq("  thinking blocks only: no text", lastText([{ type: "thinking" }]), null);
+  eq("the teaching calls read JSON only from a finished reply", jsonFromReply<{ ok: boolean }>({ stop_reason: "end_turn", content: [{ type: "thinking" }, { type: "text", text: '{"ok":true}' }] }), { ok: true });
+  let sfThrew = false; try { jsonFromReply({ stop_reason: SCHEMA_FAILED_STOP, content: [{ type: "text", text: '{"ok":true}' }] }); } catch { sfThrew = true; }
+  ok("  and throw on schema_enforcement_failed, whatever the text says", sfThrew);
   const nokey = fake({ hasKey: false });
   ok("no ANTHROPIC_API_KEY → not_configured, no call", (await runDraft(nokey.deps)).status === "not_configured" && nokey.calls.model.length === 0);
   let threw = false; try { assertAnthropicHost("https://api.anthropic.com.evil.com/v1"); } catch { threw = true; }
