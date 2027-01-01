@@ -12,6 +12,7 @@
 import { COURTESY_REASON_PREFIX, scrubPii } from "@/lib/aiDraftModel";
 import type { StoredAction } from "@/lib/aiDraftRun";
 import { fmtUsd } from "@/lib/creditsModel";
+import { BOOKING_UNREADABLE } from "@/lib/creditMatch";
 
 export const DRAFT_ACTION_SOURCE = "Player Chats · draft action";
 export const AUTO_SEND_SOURCE = "Player Chats · auto-send";
@@ -35,6 +36,9 @@ export type ActionIO = {
   claim: () => Promise<boolean>;
   writeCredit: (args: { playerId: number; deltaCents: number; expectedBeforeCents: number; reason: string }) => Promise<WriteResult>;
   writeGuestCode: (code: string) => Promise<WriteResult>;
+  /** credit: re-read the player's booking on that match LIVE and say why not, or null. Asked before the claim,
+   *  for the bot's own send and the staff button alike. A read that fails is a refusal. */
+  creditPreflight: (action: StoredAction) => Promise<string | null>;
   /** refund_membership: re-read Stripe live and say why not, or null. Asked before the claim. */
   refundPreflight?: (action: StoredAction) => Promise<string | null>;
   /** refund_membership: refund the charge once, then end the membership. `ended` says how the end went. */
@@ -73,6 +77,9 @@ export async function applyDraftAction(io: ActionIO): Promise<ActionResult> {
     if (no) return refused(409, no);
   } else if (action.kind === "credit") {
     if (action.amount_cents == null || action.amount_cents <= 0 || action.balance_cents == null) return refused(409, "This credit has no amount or starting balance. Regenerate the draft.");
+    // THE BOOKING, RE-READ NOW (Ryan, 2026-12-31): the player may have booked again since the reply was drafted.
+    const no = await io.creditPreflight(action).catch(() => BOOKING_UNREADABLE);
+    if (no) return refused(409, no);
   } else {
     const pre = await io.guestPreflight(action.player_id);
     if (!pre.ok) return refused(409, pre.error);

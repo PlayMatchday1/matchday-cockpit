@@ -78,6 +78,8 @@ export type StoredDraft = {
 // the credit route aborts if it has moved, which also stops a second press.
 export type StoredAction = {
   kind: "credit" | "issue_guest_code" | "refund_membership"; amount_cents: number | null; reason: string; is_courtesy: boolean; player_id: number; balance_cents: number | null;
+  /** credit only: the one match the credit is for. Absent on a draft from before 2026-12-31. */
+  match_id?: number | null;
   /** refund_membership only: the Stripe charge to refund and the MatchDay membership row to end. */
   charge_id?: string | null; membership_id?: number | null;
 };
@@ -475,6 +477,7 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   // No draft carries a membership refund any more (2026-12-10), so the refund button has nothing to show.
   const action: StoredAction | null = out.action && thread.player_id != null ? {
     kind: out.action.kind, amount_cents: out.action.amount_cents, reason: out.action.reason,
+    ...(out.action.kind === "credit" ? { match_id: out.action.match_id ?? null } : {}),
     is_courtesy: out.offers_courtesy_credit, player_id: thread.player_id, balance_cents: ctxIn.creditsCents,
   } : null;
   const mentioned = out.match_ids.filter((id) => schedule.startsById.get(id)).map((id) => matchKey(id, schedule.startsById.get(id)!));

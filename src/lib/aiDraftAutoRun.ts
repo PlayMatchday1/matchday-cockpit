@@ -31,6 +31,7 @@ import { createPromoWrite } from "@/lib/promoWrite";
 import { liveGuestMembership, loadGuestPassFacts } from "@/lib/guestPassLoad";
 import { decideGuestPass } from "@/lib/guestPass";
 import { applyCreditAdjustment } from "@/lib/creditWrite";
+import { liveCreditRefusal } from "@/lib/creditMatchServer";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { sendPushNotificationToMany, type StoredSubscription } from "@/lib/webPush";
 import { isAwaitingReply } from "@/lib/awaitingReply";
@@ -152,6 +153,9 @@ async function applyAutoAction(sb: SupabaseClient, d: HoldRow) {
     },
     // Nobody is looking: a membership refund is never automatic, whatever else lets it through.
     rightsRefusal: async (kind) => (kind === "refund_membership" ? "A membership refund is never automatic." : null),
+    // A CREDIT (Ryan, 2026-12-31): the player's booking on that match re-read LIVE now. Still booked, booked
+    // again, already credited, or a read that fails: no credit, and the chat goes to a person.
+    creditPreflight: (action) => liveCreditRefusal(sb, action, d.id),
     // A GUEST CODE (Ryan 2026-11-08): every fact re-read now, the membership LIVE from MatchDay (one GET),
     // and the code made only if the answer is still "create". Anything else stops it before the write.
     async guestPreflight(playerId) {

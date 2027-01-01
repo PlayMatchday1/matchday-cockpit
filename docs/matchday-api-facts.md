@@ -11240,3 +11240,28 @@ Read only. Backend at `ba1a8179` (Heroku `playmatchday` v460, read with `git sho
   (40,773 rows carry one, read 2026-12-31), then `charges.list` (newest 100) and `invoices.list` (paid) per customer:
   two reads per ask. No customer of ours: `charges.search` on metadata userId. A charge naming another account is
   dropped whatever customer it is on.
+
+## A bot credit is for one match (2026-12-31)
+
+- **The gap.** `actionProblem` and `decideCategoryOn` (`aiDraftModel.ts`) matched a credit to a match by PRICE. Two
+  matches at one price are one price, so a credit could pass because another match was cancelled, or pass as
+  needs_credit on a match the player was still booked in. Confirmed on main 2ddf258 before the change.
+- **Now** every credit carries `action.match_id` and is checked against that match only (`creditMatch.ts`): no credit
+  while the player still has a spot in a match that hasn't started, a person for a booking with more than one row, one
+  credit per match, and `liveCreditRefusal` (`creditMatchServer.ts`) re-reads the roster right before the write: ONE
+  GET /admin/matches/{id}/players, no retry, a failed read is a refusal. The staff button gets the same check.
+- **A rebooked player has two rows on the match**, a cancelled one and a live one, and the merged history row still
+  reads "they cancelled" (`mirrorHistory.ts`: a cancellation on any row). Seen in our copy: player 81070 on match 21843
+  (two rows cancelled 2026-12-07 00:21Z, a new row booked 00:23Z and checked in ON_TIME), player 7632 on match 22118.
+  So "still booked" is read from the rows, not from the state.
+- **The 8 bot credits since 2026-11-25** (change_log, source "Player Chats · auto-send", all landed), read against
+  `mdapi_match_players` on 2026-12-31: 4 were out of the match and did not play it; 1 was never cancelled at all (a
+  missed match, row still live); 2 had a live row in the same match when the credit went in; 1 booked the same match
+  again one minute after the credit and played. Nothing was changed.
+- **What "already credited by the app" reads** is the row's `refunded` mark. All 8 rows above read `refunded=false`,
+  so whether MatchDay sets it on its own automatic credit is UNKNOWN; the 24 hour rule and the club-cancelled rule
+  still stop those two cases as before.
+- **GET /admin/matches/{id}/players returns cancelled rows too** (production, match 21843, one request 2026-12-31):
+  an array of 43 rows, 3 with `isCancelled: true`; each row carries userId, userType, paidStatus, isCancelled,
+  canceledAt, refunded. Player 81070 there: two cancelled rows (PLAYER and ADDITIONAL_SPOT, canceledAt 00:21:59Z) and
+  one live PLAYER row, so `bookingFor` reads spots 1, rows 3.

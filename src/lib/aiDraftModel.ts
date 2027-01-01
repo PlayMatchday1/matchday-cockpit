@@ -23,6 +23,7 @@ export { cancelPolicyFor, LAST_FREE_CANCEL_DAY, type CancelPolicy } from "@/lib/
 import { STRIKE_DISPUTE_NOTE, ackOnly } from "@/lib/crmAttention";
 import { dayAndTime, lateReplyProblem, unscheduledTimes, FALLBACK_TZ, type DraftClock, type ScheduleEntry } from "@/lib/aiDraftClock";
 import { guestPassForModel, guestReplyProblem, type GuestPassAnswer } from "@/lib/guestPass";
+import { STILL_BOOKED, SEVERAL_SPOTS, ALREADY_CREDITED, promisesCredit } from "@/lib/creditMatch";
 import { receiptsForModel, receiptReplyProblem, RECEIPT_CATEGORY, RECEIPT_PERSON_LEAD, RECEIPT_NOT_RUN, RECEIPT_NO_ACCOUNT, type ReceiptAnswer } from "@/lib/receipts";
 import { stallPhrase, waitingOnLookup, complainsCutShort, WAITING_ON_LOOKUP, NOT_MARKED_CUT_SHORT, type CutShort } from "@/lib/aiDraftPolicy";
 import { LIVE_PLAYER_LINE } from "@/lib/liveMatchAlert";
@@ -175,6 +176,12 @@ export type DraftMatchIn = {
   cutShort?: CutShort | null;
   /** The reason staff RECORDED when they cancelled it (match_cancel_reasons). Never an inferred one. */
   cancelReason?: string | null;
+  /** The player's spots on this match right now (creditMatch.bookingFor). Absent or null: not known. */
+  activeSpots?: number | null;
+  /** Every settled row of theirs on the match, cancelled ones included. More than one: several spots. */
+  bookingRows?: number | null;
+  /** This match was already credited: MatchDay marked a row refunded, or a draft's credit for it landed. */
+  alreadyCredited?: boolean | null;
 };
 
 // WHEN A PLAYER IS CHARGED (Ryan, 2026-12-31). Card holds ("pay only if the match makes") are off in every
@@ -312,6 +319,13 @@ export function buildDraftContext(c: DraftContextIn) {
     courtesy_credit_eligible: courtesyEligible,
     strikes: c.strikes,
     recent_matches: c.matches.slice(0, 8).map((m) => ({
+      // THE MATCH A CREDIT NAMES (Ryan, 2026-12-31). A credit is checked against this match and no other.
+      match_id: m.matchId ?? null,
+      // Still has a spot in a match that hasn't started: no credit until they cancel it in the app. Null: not known.
+      still_booked: m.activeSpots == null ? (m.state === "upcoming" ? true : null)
+        : m.activeSpots > 0 && !!m.startDateUtc && Date.parse(m.startDateUtc) > (c.nowMs ?? Date.now()),
+      spots_booked: m.bookingRows ?? null,
+      already_credited: m.alreadyCredited === true,
       match: m.name,
       kickoff_local: wallClock(m.startDate),
       status: m.state,
@@ -380,6 +394,7 @@ How to write the reply:
 - payment_rule in PLAYER CONTEXT says when players in this chat's city are charged. "at_join": a player who joins a match with open spots is charged when they join, whether or not the match has reached its minimum. "when_match_makes": that city charges only once a match makes (use the playbook's answers written for that setting). "unknown": state neither, and say the Match Review screen shows it before they pay. Unless payment_rule is "when_match_makes", never say or imply that a player only pays if the match makes. The only joins not charged at the join are the full match waitlist and a tournament that is still building: those charge when the player gets a spot.
 - Never say why a match was cancelled unless that match's cancel_reason in recent_matches is set. "not enough players" there means it did not reach its minimum, and only then may you say so. Otherwise say the match was canceled and give no reason.
 - A match in recent_matches with cut_short set was stopped early on our side (lights, weather, injury). Treat a question about it like a match we cancelled: category match_cancelled, propose a credit of its credit_amount. If the player says a match was stopped early (lights out, weather, no host) and no match in recent_matches has cut_short, escalate with needs_person "refund": don't promise anything.
+- STILL BOOKED (Ryan, 2026-12-31): a match in recent_matches with still_booked true hasn't started and the player still has a spot in it. Never propose a credit for it, and never promise one. If they want a credit or to get out of it, tell them to cancel it in the app first (open the match and tap Cancel Registration) and message back after. You can't cancel or remove anyone. If spots_booked is more than 1 and they want only some of the spots removed, escalate. A match with already_credited true is never credited again.
 - MEMBERSHIP REFUNDS (Ryan, 2026-12-10): a player who wants a membership charge back goes to a person. Escalate with needs_person "refund", and never say whether they qualify, that they'll get it, or that they won't. A question about how cancelling works (no refund asked for) is answered: if they already cancelled, confirm there are no more charges and they can play through membership.cancel_policy.last_day_to_play; if they haven't, give the in-app cancel steps and say, from membership.cancel_policy, whether one more charge comes on charge_date. Firm and friendly.
 - THE QUESTION DOESN'T FIT THE LINKED ACCOUNT (Ryan, 2026-12-10): when account_confirmed is true but what the player says can't be this account (a membership charge and the account has no membership, a booking that isn't in recent_matches, a credit or a strike the account doesn't show), it is probably someone else's account. Don't answer and state nothing about the account (no name, credits, bookings, membership or strikes). Set flag "account_mismatch", next_step "ask_player", and ask for the phone number on their MatchDay account (never an email). When they send it and it is on exactly one other account, the system links that account before you write. If you already asked and the account still doesn't fit, escalate with needs_person "account_access".
 - SPAM (Ryan, 2026-12-10): a sales pitch, a vendor, an ad, a promotion or anything else not from a player about playing: reply "", flag "spam", next_step "answer". The system sends nothing and marks the chat done.
@@ -395,7 +410,7 @@ Output fields:
 - bot_question: only when next_step is "bot_question": question (what you need answered, in plain words, with no player name, phone or email), best_guess (what you think the answer is), checked (what you looked at). Otherwise all three are "".
 - reply: the message text for the player, or "" if no reply should be sent (always "" for escalate; never "" for bot_question, which still answers). When you propose an action, write this as if the action is done ("We've credited $8.00 to your account, it'll apply to your next booking").
 - reply_without_action: when you propose an action, the same answer without claiming the action happened, for staff who won't press the button. "" when action.kind is "none".
-- action: one proposed action, only for these categories: needs_credit, player_cancel, match_cancelled, membership_billing, guest_pass, promo_code. kind is "credit" (amount_cents is that match's credit_amount in cents), "issue_guest_code" (amount_cents is null; the server builds the code, so never write one: put the literal placeholder {code} in reply and say it's live in a few minutes), or "none" (amount_cents is null, reason is ""). reason is one line for the audit log, with no name, phone or email in it.
+- action: one proposed action, only for these categories: needs_credit, player_cancel, match_cancelled, membership_billing, guest_pass, promo_code. kind is "credit" (amount_cents is that match's credit_amount in cents, and match_id is that match's match_id in recent_matches: a credit is always for one match, named; match_id is null for every other kind), "issue_guest_code" (amount_cents is null; the server builds the code, so never write one: put the literal placeholder {code} in reply and say it's live in a few minutes), or "none" (amount_cents is null, reason is ""). reason is one line for the audit log, with no name, phone or email in it.
 - staff_notes: at most 3 short bullets for staff only, never shown to the player, most important first, plain words. Never repeat a line, and never restate that the account is unconfirmed or unlinked: when it is, the system adds that line itself as the first bullet and it counts as one of the 3. Name any action needed (with amounts) and anything you could not verify. Use the exact phrases the playbook requires ("Hold requested: tell Ryan", "Strike dispute: check with the match manager", "Guest passes: confirm the membership, then issue the code", "Under 16"). No recap of the conversation unless it changes what staff should do.
 - match_ids: the match_id of every SCHEDULE match the reply mentions. Empty if none.
 - category: one short label for the request type, like "membership_billing", "match_cancelled", "player_cancel", "needs_credit", "veo", "promo_code", "guest_pass", "receipt" (they want a receipt or invoice for a payment), "strike", "booking", "logistics", "field_rental" (a private field rental or event), "refund", "payment", "account", "age", "complaint", "policy" (a question about how something works that no other category fits), "other".
@@ -434,8 +449,9 @@ export const DRAFT_OUTPUT_SCHEMA = {
         kind: { type: "string", enum: ["none", "credit", "issue_guest_code"] },
         amount_cents: { anyOf: [{ type: "integer" }, { type: "null" }] },
         reason: { type: "string" },
+        match_id: { anyOf: [{ type: "integer" }, { type: "null" }] },
       },
-      required: ["kind", "amount_cents", "reason"],
+      required: ["kind", "amount_cents", "reason", "match_id"],
       additionalProperties: false,
     },
   },
@@ -569,7 +585,7 @@ export function assertAnthropicHost(url: string): void {
 
 // ── what comes back ────────────────────────────────────────────────────────────────────────────
 
-export type DraftAction = { kind: "credit" | "issue_guest_code"; amount_cents: number | null; reason: string };
+export type DraftAction = { kind: "credit" | "issue_guest_code"; amount_cents: number | null; reason: string; /** The match a credit is for (recent_matches.match_id). */ match_id?: number | null };
 export type DraftOutput = {
   reply: string; staff_notes: string[]; category: string; flags: string[]; offers_courtesy_credit: boolean; match_ids: number[];
   reply_without_action?: string; action?: DraftAction | null; image_unreadable?: boolean;
@@ -636,7 +652,7 @@ export function parseDraftOutput(text: string): DraftOutput | null {
   if (typeof r.staff_notes !== "string" && !Array.isArray(r.staff_notes)) return null;
   const a = r.action && typeof r.action === "object" ? (r.action as Record<string, unknown>) : null;
   const action: DraftAction | null = a && (a.kind === "credit" || a.kind === "issue_guest_code")
-    ? { kind: a.kind, amount_cents: Number.isInteger(a.amount_cents) ? (a.amount_cents as number) : null, reason: typeof a.reason === "string" ? a.reason.slice(0, 200) : "" }
+    ? { kind: a.kind, amount_cents: Number.isInteger(a.amount_cents) ? (a.amount_cents as number) : null, reason: typeof a.reason === "string" ? a.reason.slice(0, 200) : "", match_id: Number.isInteger(a.match_id) && (a.match_id as number) > 0 ? (a.match_id as number) : null }
     : null;
   return {
     reply: r.reply, staff_notes: toNoteBullets(r.staff_notes), category: r.category,
@@ -747,6 +763,11 @@ export function guardDraft(raw: DraftOutput, ctx: GuardCtx): GuardResult {
   const rc = texts.map((t) => receiptReplyProblem(ctx.receipts, t)).find(Boolean);
   if (rc) return { ok: false, error: `${rc} Not shown.` };
   if (output.category === RECEIPT_CATEGORY && action) return { ok: false, error: "A receipt reply can't carry an action. Not shown." };
+  // STILL BOOKED IN A MATCH THAT HASN'T STARTED: no credit and no promise of one (Ryan, 2026-12-31). They cancel
+  // their spot in the app first, then message back.
+  if (!action && CREDIT_ASK_CATEGORIES.has(output.category) && ctx.context?.recent_matches.some((m) => m.still_booked === true) && promisesCredit(output.reply)) {
+    return { ok: false, error: "Draft promised a credit while the player still has a spot in an upcoming match. Tell them to cancel it in the app first and message back; promise nothing. Not shown." };
+  }
   const actionErr = action ? actionProblem(output, action, ctx) : claimsDone(output.reply) ? "Draft said an action is done, with no action to apply." : null;
   if (actionErr) return { ok: false, error: `${actionErr} Not shown.` };
   for (const text of texts) {
@@ -785,6 +806,7 @@ export function lastPlayDateProblem(reply: string, expected: string): string | n
 const CREDIT_CATEGORIES = new Set(["needs_credit", "player_cancel", "match_cancelled", "membership_billing", "promo_code"]);
 const GUEST_CODE_CATEGORIES = new Set(["guest_pass", "promo_code"]);
 const CLUB_CANCELLED = new Set(["club_cancelled", "both_cancelled"]);
+const CREDIT_ASK_CATEGORIES = new Set(["needs_credit", "player_cancel"]);
 
 const CLAIMS_DONE_RX = /\b(?:we've|we have|i've|i have)\s+(?:just\s+)?(?:credited|issued|added\b[^.!?]*\bcredit)|\bcredit (?:has|was) (?:been )?(?:added|issued)\b/i;
 const claimsDone = (s: string) => CLAIMS_DONE_RX.test(s);
@@ -833,25 +855,41 @@ function actionProblem(out: DraftOutput, action: DraftAction, ctx: GuardCtx): st
   if (amount == null || amount <= 0) return "A credit needs an amount.";
   const usd = `$${(amount / 100).toFixed(2)}`;
   if (c.is_member === true && (out.category === "match_cancelled" || out.category === "player_cancel")) return "Members have no match charge to credit.";
-  const unpaid = paidProblem(c.recent_matches, amount);
+  // ONE MATCH, NAMED (Ryan, 2026-12-31). The credit is checked against the match it names and no other: a price
+  // that happens to equal another match's proves nothing.
+  const found = creditMatchIn(c.recent_matches, action.match_id);
+  if (!found.ok) return found.error;
+  const m = found.match;
+  if (m.still_booked !== false) return m.still_booked ? `${STILL_BOOKED} The reply tells them that and promises nothing.` : "Whether the player still has a spot in that match isn't known, so the credit goes to a person.";
+  if (m.already_credited) return ALREADY_CREDITED;
+  const unpaid = paidProblem([m], amount);
   if (unpaid) return unpaid;
-  if (out.category === "match_cancelled" && prices.some((p) => p.cents === amount && CLUB_CANCELLED.has(p.status))) {
-    return `Credit of ${usd} is for a match already marked cancelled, which the API credited automatically.`;
+  if (centsOf(m.credit_amount) !== amount) return `Credit of ${usd} isn't a match price in context: the player paid ${m.credit_amount ?? "an unknown amount"} for the match it names.`;
+  if (CLUB_CANCELLED.has(m.status)) {
+    return out.category === "match_cancelled"
+      ? `Credit of ${usd} is for a match already marked cancelled, which the API credited automatically.`
+      : `Credit of ${usd} is for a match we cancelled, which the API credited automatically.`;
   }
   // THE COURTESY RULE CAN'T BE SIDESTEPPED BY THE LABEL. Seen on a real thread 2026-10-31: a late cancel
-  // with no courtesy left, filed under another category without the courtesy flag. A credit whose only
-  // match is one the player cancelled is a courtesy, whatever the category says.
-  const candidates = prices.filter((p) => p.cents === amount && !CLUB_CANCELLED.has(p.status));
-  const isOwnCancel = out.category === "player_cancel" || (candidates.length > 0 && candidates.every((p) => p.status === "player_cancelled"));
-  if (isOwnCancel) {
+  // with no courtesy left, filed under another category without the courtesy flag. A credit for a match the
+  // player cancelled is a courtesy, whatever the category says.
+  if (out.category === "player_cancel" || m.status === "player_cancelled") {
     if (!out.offers_courtesy_credit) return "A credit for a player's own cancel must be a courtesy credit.";
-    if (!prices.some((p) => p.cents === amount && p.status === "player_cancelled" && (p.hours == null || p.hours <= 24))) {
-      return `Credit of ${usd} doesn't match a late cancel in context (a cancel over 24 hours out is credited automatically).`;
+    if (!(m.status === "player_cancelled" && (m.cancelled_hours_before_kickoff == null || m.cancelled_hours_before_kickoff <= 24))) {
+      return `Credit of ${usd} doesn't match a late cancel of that match (a cancel over 24 hours out is credited automatically).`;
     }
     return null;
   }
-  if (candidates.length === 0) return `Credit of ${usd} isn't a match price in context.`;
   return null;
+}
+
+type ContextMatch = DraftContext["recent_matches"][number];
+/** The one match a credit names, from context. */
+function creditMatchIn(matches: readonly ContextMatch[], matchId: number | null | undefined): { ok: true; match: ContextMatch } | { ok: false; error: string } {
+  if (matchId == null) return { ok: false, error: "A credit must name its match: action.match_id is that match's match_id in recent_matches." };
+  const hits = matches.filter((m) => m.match_id === matchId);
+  if (hits.length !== 1) return { ok: false, error: `Credit names match ${matchId}, which isn't one of this player's matches in context.` };
+  return { ok: true, match: hits[0] };
 }
 
 // ── which credits count as a courtesy ──────────────────────────────────────────────────────────
@@ -1426,20 +1464,25 @@ function decideCategoryOn(draft: DecisionDraft, ctx: DecisionContext, config: Au
   if (amount == null || amount <= 0) return human("The credit has no amount.");
   const usd = (n: number) => `$${(n / 100).toFixed(2)}`;
   if (amount > config.credit_cap_cents) return human(`Credit of ${usd(amount)} is over the ${usd(config.credit_cap_cents)} cap.`);
-  const unpaid = paidProblem(ctx.context.recent_matches, amount);
+  // THE MATCH THE CREDIT NAMES, and only that one (Ryan, 2026-12-31).
+  const found = creditMatchIn(ctx.context.recent_matches, action.match_id);
+  if (!found.ok) return human(found.error);
+  const m = found.match;
+  if (m.still_booked !== false) return human(m.still_booked ? STILL_BOOKED : "Whether the player still has a spot in that match isn't known.");
+  if (m.spots_booked != null && m.spots_booked > 1) return human(SEVERAL_SPOTS);
+  if (m.already_credited) return human(ALREADY_CREDITED);
+  const unpaid = paidProblem([m], amount);
   if (unpaid) return human(unpaid);
-  const prices = ctx.context.recent_matches.map((m) => ({ cents: centsOf(m.credit_amount), status: m.status, cutShort: !!m.cut_short }));
-  if (prices.some((p) => p.cents === amount && CLUB_CANCELLED.has(p.status))) return human("That match is already cancelled and credited.");
-  if (!prices.some((p) => p.cents === amount)) return human(`Credit of ${usd(amount)} isn't a match price in context.`);
+  if (centsOf(m.credit_amount) !== amount) return human(`Credit of ${usd(amount)} isn't a match price in context: it isn't what the player paid for the match it names.`);
+  if (CLUB_CANCELLED.has(m.status)) return human("That match is already cancelled and credited.");
   // A MATCH CUT SHORT is ours to credit, like a match we cancelled: no courtesy rule, still the cap.
-  if (draft.category === "match_cancelled" && prices.some((p) => p.cents === amount && p.cutShort && p.status === "played")) {
+  if (draft.category === "match_cancelled" && m.cut_short && m.status === "played") {
     return { decision: "auto_send_with_action", reason: `Credit of ${usd(amount)} for a match marked cut short, within the ${usd(config.credit_cap_cents)} cap.` };
   }
   // NOTHING ELSE IS AUTOMATIC (Ryan, 2026-12-30): poor hosting, a late host, a match the player missed. The only
   // credits the bot gives on its own are a match marked cut short (above) and the one courtesy credit for the
-  // player's own late cancel. Everything else goes to a person.
-  const mine = prices.filter((p) => p.cents === amount && !CLUB_CANCELLED.has(p.status));
-  if (!(draft.category === "player_cancel" || mine.every((p) => p.status === "player_cancelled"))) return human(NOT_AUTO_CREDIT);
+  // player's own late cancel of THAT match. Everything else goes to a person.
+  if (m.status !== "player_cancelled") return human(NOT_AUTO_CREDIT);
   if (!ctx.context.courtesy_credit_eligible) return human("This player has had a courtesy credit, is a member, or their history couldn't be read.");
   return { decision: "auto_send_with_action", reason: `Credit of ${usd(amount)} is what the player paid for the spot, within the ${usd(config.credit_cap_cents)} cap, and no prior courtesy.` };
 }

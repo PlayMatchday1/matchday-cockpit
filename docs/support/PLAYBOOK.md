@@ -517,8 +517,28 @@ No courtesy credit (rule 5). If they push back, escalate. After the cutoff the a
 
 The member answer must change if the cancel was inside 6 hours. See 2.9.
 
-**Data the draft needs:** cancel time against kickoff in hours, member or not, match price,
-and whether the account has had a courtesy credit (`courtesy_credit_eligible`).
+**Still booked (Ryan, 2026-12-31).** A credit is for one match, named by its `match_id`, and only
+for a match the player is out of.
+
+- A match with `still_booked: true` hasn't started and the player still has a spot in it. No
+  credit, and no promise of one. They cancel it themselves in the app first (open the match and
+  tap Cancel Registration), then message back. The bot can't cancel or remove anyone.
+- A player who cancelled and then booked the same match again is still booked.
+- Two matches at the same price are two matches. A credit for the one they cancelled is never a
+  reason to credit the one they are still in.
+- A booking with more than one spot (`spots_booked` above 1), where they want only some of the
+  spots removed: escalate.
+- One credit per match. A match with `already_credited: true` is never credited again, whether
+  the app, staff or the bot gave the first one.
+- The booking is read again right before a credit goes in. If they are booked again by then, or
+  it can't be read, nothing is credited and a person takes the chat.
+
+**Suggested answer (still booked, wants a credit)**
+> You're still booked in that match. Cancel it in the app first (open the match and tap Cancel
+> Registration), then message us back.
+
+**Data the draft needs:** cancel time against kickoff in hours, member or not, match price, the match's `match_id`, `still_booked`,
+`spots_booked`, `already_credited`, and whether the account has had a courtesy credit (`courtesy_credit_eligible`).
 
 ### 2.6 Veo video: about 64 requests
 
