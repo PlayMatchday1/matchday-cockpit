@@ -14,7 +14,7 @@ const GROWTH = ["field_goal_rows", "field_goal_targets", "field_goal_actions", "
 /** "for select (or all) to authenticated using (true)" in the migration named. */
 export const SAME_FOR_EVERYONE = ["partner_dashboards", "fin_sync_log", "goal_progress_history", "mdapi_match_players", "mdapi_matches",
   "mdapi_subscriptions", "pd_assignments", "city_manager_check_ins", "mdapi_users", "opex_projections", "cm_action_items", "cm_action_updates",
-  "fin_txn_daily", "fin_txn", "mdapi_reviews", "review_replies"];
+  "fin_txn_daily", "fin_txn", "mdapi_reviews", "review_replies", "mdapi_promocodes"];
 /** Read from the browser today with no rule in the repo (they are older than it). */
 export const RULE_NOT_IN_REPO = ["topic_action_items", "goal_comments", "fin_change_log", "goals", "doc_sections", "docs", "fin_venue_aliases",
   "fin_venue_cost_overrides", "fin_venue_fields", "fin_venues", "app_settings", "members_monthly_snapshots", "topics", "org_groups", "org_people",
