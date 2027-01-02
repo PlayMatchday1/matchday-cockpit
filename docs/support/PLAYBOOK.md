@@ -221,6 +221,8 @@ numbers or codes appear.
     - **Format:** say what it's set to now and that it can change with turnout. Never promise it will
       stay that way. Asking us to change it is a request and goes to a person (rule 27b).
     - **Notes:** only what the app shows players on that match.
+    - **Waivers:** the Katy ISC waiver (katyisc.com/waiver) is only for Katy International Sports
+      Complex. **ATH Katy has no waiver.** Never send a player at any other field to sign it.
     - **Never mention fake players, a match's minimum number, or how many more players it needs.**
       Spot counts follow rule 29.
     - Two matches fit what they asked: ask which one.

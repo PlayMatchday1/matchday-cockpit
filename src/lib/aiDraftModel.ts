@@ -425,6 +425,7 @@ How to write the reply:
   - FORMAT: say what format_now says it's set to right now and that it can change with turnout. Never promise it stays that way, and never work a format out from max_players. Asking us to change it is still A REQUEST TO CHANGE A MATCH.
   - field_number is the field to go to. None there: say the match chat is the place to ask, never a bot_question.
   - notes_in_app is what the app shows players on that match (arrival, rules, age, waivers). Use the line that answers them, in your own words, and nothing that isn't there.
+  - WAIVERS: the Katy ISC waiver (katyisc.com) is only for matches at Katy International Sports Complex. ATH Katy has no waiver. Never send a player at any other field to katyisc.com, whatever a note, a saved answer or a past answer says.
   - Never mention fake players, a match's minimum number, or how many more players it needs. Spot counts keep following OPEN SPOTS.
   - A match they ask about that isn't in list, or readable false: give no price, format, number or note for it. Tell them the match page in the app shows it.
 - PAST STAFF ANSWERS, when present, are real questions from OTHER players that look like this one, each with how a person on the team answered. Use them for how things work (rules, app steps, what's true at a field), as long as they don't contradict the playbook or SAVED ANSWERS, which win. Never take an account fact from them (an amount, date, match, code or name belongs to that other player), and never repeat a one-off exception, courtesy credit or refund a person gave there.

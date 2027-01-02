@@ -12,6 +12,7 @@
 // compared with the wall clock, "has it started" with the instant.
 
 import { localYmd, mentionedFields, timesIn, type ScheduleRow } from "@/lib/aiDraftClock";
+import { strayWaiver } from "@/lib/aiDraftFields";
 import { discountOn, guestSpotPrice } from "@/lib/matchDiscount";
 import { resolveCityScope } from "@/lib/cityScope";
 import { formatOf } from "@/lib/publicSite";
@@ -30,9 +31,10 @@ const noEmoji = (s: string) => s.replace(/[\p{Extended_Pictographic}\p{Regional_
 // The app prints every line of the notes and the description. One that talks about fakes, the minimum, how many
 // we need, staff, or carries a phone number is still left out here.
 const NOT_IN_NOTES_RX = /\bfakes?\b|\bminimums?\b|\bmin\.?\s+(?:players|of)\b|\bneeds?\s+\d+\b|\b\d+\s+more\b|\bstaff\b|\binternal\b|\brent(?:al|ed)?\b|\+?\d[\d\s().-]{8,}\d/i;
-export function playerNotes(notes: unknown, description: unknown): string[] {
+export function playerNotes(notes: unknown, description: unknown, fieldId: number | null = null): string[] {
   const sent = (Array.isArray(notes) ? notes : []).map((n) => (typeof n === "string" ? n : [(n as { text?: unknown } | null)?.text, (n as { sub?: unknown } | null)?.sub].filter((x) => typeof x === "string").join(", ")));
-  const lines = [...sent, ...(typeof description === "string" ? description.split(/\r?\n/) : [])]
+  const all = [...sent, ...(typeof description === "string" ? description.split(/\r?\n/) : [])], stray = strayWaiver(fieldId, all.join("\n"));
+  const lines = all.filter((l) => !stray(l))
     .map((l) => noEmoji(l).replace(/^(?:[-•*·]|\d{1,2}[.)])\s+/, "").replace(/\s*[—–]\s*/g, " - ").trim())
     .filter((l) => l && !(l.endsWith(":") && l.split(" ").length <= 4) && // a heading ("Match Rules:")
        !NOT_IN_NOTES_RX.test(l.replace(/https?:\/\/\S+/g, "")));
@@ -58,7 +60,7 @@ export function toMatchRecord(raw: unknown): MatchRecord | null {
     id, name, field: text((r.field as { title?: unknown } | null | undefined)?.title), startDate: text(r.startDate), startDateUtc: text(r.startDateUtc), cancelled: r.isCancelled === true,
     priceCents: price, discounted: discountOn(r), guestPriceCents: price == null ? null : guestSpotPrice(r), currency: (text(r.currency) ?? "usd").toUpperCase(),
     coveredByMembership: r.isFreeMember === true,
-    format: side ? `${teams} teams, ${side}` : null, fieldNumber: fieldNumberOf(r.fieldNumber, name), notes: playerNotes(r.notes, r.description),
+    format: side ? `${teams} teams, ${side}` : null, fieldNumber: fieldNumberOf(r.fieldNumber, name), notes: playerNotes(r.notes, r.description, Number(r.fieldId ?? (r.field as { id?: unknown } | null | undefined)?.id) || null),
   };
 }
 

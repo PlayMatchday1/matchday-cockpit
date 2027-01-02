@@ -37,13 +37,22 @@ export function zipText(v: unknown, cityCode: string | null): string | null {
 // recorded_fields answer. Only these sentences are kept, and never one with a price, a contact or a rental in it.
 const SURFACE_RX = /\b(?:turf|grass|surface|indoor|dome|rooftop|cleats?|studs?|boots|shoes|waiver)\b/i;
 const NOT_FOR_PLAYERS_RX = /[$€£]|\bpln\b|\b\d+\s?v\s?\d+\b|\brent(?:al|ed|ing|s)?\b|\brates?\b|\bcontact\b|\bcall\b|\bowner\b|@|\d{3}[\s.)-]*\d{3}[\s.-]*\d{4}/i;
-export function surfaceAndGear(description: unknown): string | null {
+export function surfaceAndGear(description: unknown, fieldId: number | null = null): string | null {
   if (typeof description !== "string") return null;
+  const stray = strayWaiver(fieldId, description);
   const kept = description.split(/\n+|(?<=[.!?])\s+/)
     .map((s) => s.replace(/\p{Extended_Pictographic}|\uFE0F/gu, "").replace(/\s*[—–]\s*/g, ", ").replace(/\s+/g, " ").trim())
-    .filter((s) => s && SURFACE_RX.test(s) && !NOT_FOR_PLAYERS_RX.test(s));
+    .filter((s) => s && !stray(s) && SURFACE_RX.test(s) && !NOT_FOR_PLAYERS_RX.test(s));
   return kept.length ? kept.slice(0, 4).join(" ").slice(0, 500) : null;
 }
+
+// THE KATY ISC WAIVER IS KATY INTERNATIONAL'S AND NOBODY ELSE'S (Ryan, 2027-01-01). ATH Katy's record asked for it,
+// and its text was copied into Hattrick Oakridge's matches. Anywhere else, text that names it loses every line about
+// it, so the bot can't send a player to sign a waiver that field doesn't have. Another venue's own waiver stays.
+export const KATY_ISC_FIELD_ID = 1156;
+const KATY_ISC_RX = /katy\s?isc/i;
+const WAIVER_LINE_RX = /waiver|katy\s?isc|required before play|\btakes about \d+ min|auto-?approved/i;
+export const strayWaiver = (fieldId: number | null, whole: string) => (fieldId !== KATY_ISC_FIELD_ID && KATY_ISC_RX.test(whole) ? (line: string) => WAIVER_LINE_RX.test(line) : () => false);
 
 /** One row of GET /admin/fields, cut down to what a player may be told. Null for a retired or nameless field. */
 export function toFieldRecord(raw: unknown): FieldRecord | null {
@@ -58,7 +67,7 @@ export function toFieldRecord(raw: unknown): FieldRecord | null {
   }).filter((s) => s && !NOT_FOR_PLAYERS_RX.test(s));
   return {
     id, title, abbr: text(r.abbr), cityCode, address: text(r.address), zipcode: zipText(r.zipcode, cityCode),
-    parking: text(r.parkingNote), walkingSteps: steps, surfaceAndGear: surfaceAndGear(r.description),
+    parking: text(r.parkingNote), walkingSteps: steps, surfaceAndGear: surfaceAndGear(r.description, id),
   };
 }
 

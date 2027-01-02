@@ -11486,3 +11486,8 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   `isFreeMember` false on 20 (PARMER 16, Bemowo 3, Warszawianka 1). `currency` is `pln` on the 4 Warsaw matches: 3900 is 39 PLN.
 - **Two Katy waiver links, one waiver** (both opened 2027-01-01, HTTP 200): `katyisc.com/waiver` is the "Find your waiver"
   page and links to `/waiver-form`, the form itself, whose Group Waiver list has MatchDay. Nothing was submitted.
+- **Only Katy International (1156) has a waiver (Ryan, 2027-01-01); ATH Katy (892) has none.** Live the same evening:
+  `GET /admin/matches?fieldId=892` 16 upcoming, none naming a waiver; 1552 (Tourney ATH Katy) 0 upcoming; 1156 18 of 18.
+  892's `description` read "You must create a Waiver! https://katyisc.com/waiver-form" earlier that day and no longer
+  does. The Katy ISC text is also in the description of all 9 upcoming Hattrick Oakridge matches (22513 to 22521, our
+  copy). `aiDraftFields.strayWaiver` keeps it from the bot everywhere but 1156.

@@ -173,6 +173,15 @@ async function main() {
     eq("the app's own notes come first, each once", playerNotes(["Bring a light shirt", { text: "Park in Lot D", sub: "by the gate" }], "• Bring a light shirt\n\nCall 512-555-0100"), ["Bring a light shirt", "Park in Lot D, by the gate"]);
   }
 
+  console.log("\nTHE KATY ISC WAIVER IS ONLY FOR KATY INTERNATIONAL:");
+  {
+    const W = "🚨 IMPORTANT – REQUIRED BEFORE PLAY 🚨\nAll players must complete the Katy ISC waiver before entry:\n👉 https://katyisc.com/waiver\n⏱️ It takes about 3 minutes\n📸 If completed correctly with a clear selfie, it’s auto-approved\n❗️This is mandatory for all players at Katy ISC\nArrive 10 - 15 minutes prior to the match";
+    const at = (id: number, name: string) => toMatchRecord({ ...match(900, id, name, "2027-01-02", "20:00"), fieldId: id, description: W })!.notes;
+    eq("ATH Katy and Hattrick Oakridge: every waiver line goes, the rest stays", [at(892, "ATH Katy"), at(2213, "Hattrick Oakridge")], [["Arrive 10 - 15 minutes prior to the match"], ["Arrive 10 - 15 minutes prior to the match"]]);
+    ok("POSITIVE CONTROL: Katy International keeps it", at(1156, "Katy International Sports Complex").includes("https://katyisc.com/waiver") && at(1156, "K").length === 7, JSON.stringify(at(1156, "K")));
+    ok("the instructions and the playbook say so", /ATH Katy has no waiver/.test(DRAFT_INSTRUCTIONS) && /ATH Katy has no waiver/.test(playbookForModel(readFileSync("docs/support/PLAYBOOK.md", "utf8"))));
+  }
+
   console.log("\nFIELD NUMBER, CURRENCY, AND A READ THAT FAILS:");
   {
     eq("the match's own field number, else the one in its name", [toMatchRecord(LIVE[4])?.fieldNumber, toMatchRecord(LIVE[3])?.fieldNumber, toMatchRecord(LIVE[0])?.fieldNumber], ["B", "6", null]);

@@ -194,8 +194,10 @@ async function main() {
   {
     eq("surface, shoes and waivers are kept; formats, prices and contacts are not", [
       surfaceAndGear("🔥 Premium turf. MatchDay runs organized 9v9 games on turf. Cleats or turfs recommended but not required. Turf rental is $90."),
-      surfaceAndGear("Important! Must fill our waiver: https://katyisc.com/waiver"), surfaceAndGear("A great spot."),
+      surfaceAndGear("Important! Must fill our waiver: https://katyisc.com/waiver", 1156), surfaceAndGear("A great spot."),
     ], ["Premium turf. Cleats or turfs recommended but not required.", "Must fill our waiver: https://katyisc.com/waiver", null]);
+    eq("the Katy ISC waiver is dropped from every other field, and the surface stays", [surfaceAndGear("You must create a Waiver! https://katyisc.com/waiver-form\n", 892), surfaceAndGear("Great turf. Must fill our waiver: https://katyisc.com/waiver", 2213)], [null, "Great turf."]);
+    eq("  another venue's own waiver is kept", surfaceAndGear("Sign the Dome waiver at the desk.", 7), "Sign the Dome waiver at the desk.");
     eq("a zipcode the API sent as a number keeps its leading zero", [zipText(75080, "DFW"), zipText(1452, "WAW"), zipText(2134, "BOS"), zipText(null, "DFW"), zipText(0, "DFW")], ["75080", "01-452", "02134", null, null]);
     ok("a retired field is not given", !RECORDS.some((f) => f.title === "Retired Park"));
   }
