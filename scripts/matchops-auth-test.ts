@@ -359,7 +359,7 @@ is("authenticateAdmin guards the User access screen and the Fields mapping admin
     "admin/disputes/[id]/claim/route.ts",
     // +1 admin/disputes/[id]/withdraw (2026-12-16) — "Withdraw draft" clears our staged evidence in Stripe. Admins only.
     "admin/disputes/[id]/withdraw/route.ts",
-    "admin/users/all-tabs-preset/route.ts", "admin/users/auth-status/route.ts", "admin/users/city-manager-preset/route.ts", "admin/users/city-manager/route.ts", "admin/users/delete/route.ts",
+    "admin/users/all-tabs-preset/route.ts", "admin/users/auth-status/route.ts", "admin/users/city-manager-preset/route.ts", "admin/users/city-manager/route.ts", "admin/users/delete/route.ts", "admin/users/list/route.ts",
     "admin/users/match-permissions/route.ts", "admin/users/permissions/route.ts",
     "admin/users/resend-invite/route.ts",
     // +1 admin/users/phone (2026-10-29) — a staff member's mobile number for staff app sign-in by
@@ -424,7 +424,7 @@ is("the promo USES route is gated on MANAGE PROMOS, not the Match Ops read gate 
 is("...and the admin-user routes are exactly these five",
   importsAdmin.map(rel).filter((f) => /admin\/users\//.test(f)).sort(),
   // NOT invite/ — that one is gated on isProvisioningOwner (stricter than admin), deliberately.
-  ["admin/users/all-tabs-preset/route.ts", "admin/users/auth-status/route.ts", "admin/users/city-manager-preset/route.ts", "admin/users/city-manager/route.ts", "admin/users/delete/route.ts",
+  ["admin/users/all-tabs-preset/route.ts", "admin/users/auth-status/route.ts", "admin/users/city-manager-preset/route.ts", "admin/users/city-manager/route.ts", "admin/users/delete/route.ts", "admin/users/list/route.ts",
    "admin/users/match-permissions/route.ts", "admin/users/permissions/route.ts",
    "admin/users/resend-invite/route.ts", "admin/users/phone/route.ts"].sort());
 

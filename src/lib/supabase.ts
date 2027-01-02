@@ -12,8 +12,7 @@ export const supabase = createClient(url, key, { global: { fetch: dbFetch } });
 // a page drawn for somebody else. A channel that never says anything stands in for each.
 if (viewingAs()) {
   const quiet = { on: () => quiet, subscribe: () => quiet, unsubscribe: async () => "ok" as const } as unknown as ReturnType<typeof supabase.channel>;
-  supabase.channel = (() => quiet) as typeof supabase.channel;
-  supabase.removeChannel = (async () => "ok") as typeof supabase.removeChannel;
+  Object.assign(supabase, { channel: () => quiet, removeChannel: async () => "ok" });
 }
 
 // ── TEST-ONLY realtime capture seam (Phase 19 Step 0b) ──────────────────────────────────────

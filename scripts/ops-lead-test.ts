@@ -74,7 +74,6 @@ const ALLOWED: Record<string, [number, string]> = {
   "src/app/(internal)/match-ops/slate-review/LastWeekByCityView.tsx": [1, "city manager and not an admin: hides the city filter"],
   "src/app/(internal)/match-ops/manager-pay/ManagerPayView.tsx": [1, "payload.isAdmin, set by the server for everyone the route admits"],
   "src/app/api/crm/threads/[id]/assign/route.ts": [1, "the assignee: an admin, the Chats box, or an Ops lead (isOpsLead, same line)"],
-  "src/app/api/app/view-as/route.ts": [1, "the role label on the View as list (\"Admin\"); starting a View as stays admins only, in viewAs.ts"],
   "src/app/api/app/dev/sign-in/route.dev.ts": [1, "the local dev sign-in's list of grants it refuses to carry; not a check"],
   "src/components/AdminGuard.tsx": [4, "the non-Ops admin guard, and city manager and not an admin; an Ops page passes `ops`"],
   "src/components/PagePermissionGuard.tsx": [2, "city manager and not an admin: the Not for your role notice"],

@@ -33,6 +33,8 @@ const yes = (m: string, c: boolean, d = "") => (c ? ok(m) : bad(m, d));
  * Each needs a REASON, not just a name. Adding a line here is a decision to leave a control broken
  * for a confined operator, and the reason is where that decision is recorded. */
 const KNOWN_REFUSED: Record<string, string> = {
+  // NOT A REQUEST: viewAsBrowser.ts asks whether an address starts with it, to keep View as pages in step.
+  "/api/": "Not a request: the prefix lib/viewAsBrowser.ts tests an address against. Nothing fetches it.",
   /* ── NOT A REQUEST. src/lib/appActivity.ts (App activity, 0258) holds this string as a route PREFIX: the
    * drain's staff classifier matches backend request-log routes under /api/v1/admin/ and rolls them up instead
    * of storing them. The Clubhouse never fetches it; the scan finds the literal because Player Lookup imports

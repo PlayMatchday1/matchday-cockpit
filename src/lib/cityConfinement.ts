@@ -350,6 +350,12 @@ const CONFINED_ROUTE_EXACT: readonly string[] = [
    * EXACT, NOT A PREFIX. There is nothing beneath this path today, and a prefix is a promise about
    * routes that do not exist yet. */
   "/api/match-managers",
+  /* STAFF NAMES (2027-01-02): who marked a review. Ids and names only for a confined account (api/staff/route.ts). */
+  "/api/staff",
+  /* VIEW AS (2027-01-02), every page's own frame. Answers the admin viewing as this account, and only with this account's
+   * own row, or a read judged as this account's (lib/viewAsDb.ts). Starting one is refused to a confined account. */
+  "/api/view-as",
+  "/api/view-as/db",
   /* PLAYER PROFILES (2026-12-06): a city manager's own city's Player Card picks, at /city/player-profiles.
    * Safe because the route takes the scope from the SESSION (confinedCity), refuses a ?city= that
    * disagrees and refuses a confined city that is not one of ours. It still needs Player Lifecycle

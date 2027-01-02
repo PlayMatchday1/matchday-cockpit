@@ -97,6 +97,7 @@ export const UNIQUE_KEYS: Record<string, string[][]> = {
   growth_participation: [["player_api_id"]],                     // VIEW 0268: one row per mdapi_match_players.api_id
   growth_person_link: [["account_id"]],                          // UQ 0208
   growth_player_profile: [["user_id"]],                          // UQ 0096
+  "rpc:growth_cohort_players": [["user_id"]],                    // 0096: rows of growth_player_profile, one per user_id
   growth_registration: [["user_id"]],                            // UQ 0208
   growth_acquisition_daily: [["signup_date", "declared_city_raw"]], // VIEW 0208: GROUP BY 1, 2
   growth_cohort_matrix: [["first_match_month", "age", "city"]],  // UQ 0096 (city NULL = the all-cities row)
