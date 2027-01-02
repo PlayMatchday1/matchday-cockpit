@@ -22,8 +22,12 @@
 // unless it is pinned to specific fields or matches. A confined operator creating one is
 // therefore creating an estate-wide code, knowingly: see cityConfinement.ts's /api/promos/create
 // entry for the ruling. The change_log row is the only record of who made it.
+// SINCE 2027-01-02 (Ryan) THE WARSAW ACCOUNT IS THE EXCEPTION: its codes must be SPECIFIC_FIELDS with every field in
+// Warsaw, checked here against MatchDay's field list before anything is sent (promoCityScope.ts).
 import { randomUUID } from "node:crypto";
 import { authenticateCapability } from "@/lib/capabilityAuth";
+import { getMatchdayApiClient } from "@/lib/matchdayApi";
+import { ownFieldsCreateRefusal, ownFieldsOnly } from "@/lib/promoCityScope";
 import { DRAFT_ACTION_SOURCE } from "@/lib/aiDraftAction";
 import { createPromoWrite } from "@/lib/promoWrite";
 import { discountLabel, type DiscountType, type TargetMatchType, type TargetUserType } from "@/lib/promoModel";
@@ -90,6 +94,12 @@ export async function POST(req: Request) {
   if (!auth.canManagePromos) {
     console.warn(`[manage-promos] 403: ${auth.email} attempted create "${code}" without MANAGE PROMOS`);
     return Response.json({ error: "You do not hold MANAGE PROMOS. Creating a promo code requires it." }, { status: 403 });
+  }
+  if (ownFieldsOnly(auth.confinedCity)) {
+    let refusal: string | null;
+    try { refusal = await ownFieldsCreateRefusal(getMatchdayApiClient(), auth.confinedCity, which, fieldIDs); }
+    catch { return Response.json({ error: "Couldn't read the field list, so nothing was created. Try again." }, { status: 502 }); }
+    if (refusal) return Response.json({ error: refusal }, { status: 403 });
   }
   const actor = { canEditMatches: auth.canEditMatches, canManagePlayers: auth.canManagePlayers, canManagePromos: auth.canManagePromos, email: auth.email, userId: auth.appUserId };
 

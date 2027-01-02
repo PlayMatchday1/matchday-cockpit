@@ -18,6 +18,7 @@
 // into a live field at the same venue (dataRoomLists foldHidden: the duplicate and event copies, e.g.
 // 1948 "Lowell ... Discount" into 1387). A retired field with no live field at its venue is listed on its own.
 
+import { loadOffUs } from "@/lib/usScope";
 import { loadActiveCities } from "@/lib/activeCities";
 import { authenticateLifecycle } from "@/lib/lifecycleAuth";
 import { fetchCityDirectory } from "@/lib/cityDirectoryServer";
@@ -45,6 +46,8 @@ type Meta = {
   fold: Record<number, number>;
   venues: { id: number; name: string; fields: number[] }[];
   months: { first: string; last: string };
+  /** Every field in a US city. "All cities" asks for these, so Warsaw is not in it (Ryan, 2027-01-02, lib/usScope). */
+  usFields: number[]; offPlayers: number[]; offCities: string[];
   fieldsSource: "matchday" | "mirror";
   fieldsNote: string | null;
 };
@@ -74,6 +77,8 @@ async function readMeta(sb: SupabaseClient): Promise<Meta> {
     }
     if (!data || data.length < 1000) break;
   }
+  const off = await loadOffUs(sb, new Set([...played.values()].flatMap((f) => f.city ?? [])));
+  const usFields = [...played.values()].filter((f) => !off.cities.has(f.city ?? "")).map((f) => f.id);
   let live: LiveField[] | null = null;
   try {
     const dir = citiesWithFields(await fetchCityDirectory("production"));
@@ -100,7 +105,7 @@ async function readMeta(sb: SupabaseClient): Promise<Meta> {
   for (const l of vlinks) if (!l.excluded) (byVenue.get(l.venue) ?? byVenue.set(l.venue, []).get(l.venue)!).push(l.field);
   const today = chicagoToday();
   const meta: Meta = {
-    cities, fields, fold, fieldsSource, fieldsNote,
+    cities, fields, fold, fieldsSource, fieldsNote, usFields, offPlayers: [...off.players], offCities: [...off.cities],
     venues: (venues.data ?? []).map((v) => ({ id: Number(v.id), name: String(v.venue_name ?? `Venue ${v.id}`), fields: byVenue.get(Number(v.id)) ?? [] })),
     months: { first: String(first.data?.first_match_month ?? "2023-04"), last: today.slice(0, 7) },
   };
@@ -113,19 +118,21 @@ async function playedRows(sb: SupabaseClient, raw: unknown, meta: Meta): Promise
   const { from, to } = periodDays(f.period, chicagoToday());
   const { data, error } = await sb.rpc("dataroom_played_list", {
     p_from: from, p_to: to, p_city: f.city,
-    p_field_ids: f.fieldIds.length ? expandFields(f.fieldIds, meta.fold) : null,
+    p_field_ids: f.fieldIds.length ? expandFields(f.fieldIds, meta.fold) : f.city ? null : meta.usFields,
     p_member: f.type, p_min: f.matches.min, p_max: f.matches.max, p_within: f.within,
   });
   if (error) throw new Error(missingFn(error.message) ? MISSING : error.message);
-  return (data ?? []) as PlayedRow[];
+  const out = new Set(meta.offPlayers);
+  return ((data ?? []) as PlayedRow[]).filter((r) => !out.has(Number(r.id)));
 }
-async function neverRows(sb: SupabaseClient, raw: unknown): Promise<NeverRow[]> {
+async function neverRows(sb: SupabaseClient, raw: unknown, meta: Meta): Promise<NeverRow[]> {
   const f = cleanNever(raw, chicagoToday());
   /* Chicago month starts as instants. A month boundary is midnight in Chicago, not UTC. */
   const at = (ym: string) => chicagoMidnight(`${ym}-01`);
   const { data, error } = await sb.rpc("dataroom_never_played", { p_from: at(f.from), p_to: at(monthAdd(f.to, 1)), p_city: f.city });
   if (error) throw new Error(missingFn(error.message) ? MISSING : error.message);
-  return (data ?? []) as NeverRow[];
+  const out = new Set(meta.offPlayers);
+  return ((data ?? []) as NeverRow[]).filter((r) => !out.has(Number(r.id)) && !meta.offCities.includes(r.home ?? ""));
 }
 /** The UTC instant of 00:00 in America/Chicago on a given day (DST-aware). */
 function chicagoMidnight(ymd: string): string {
@@ -206,7 +213,7 @@ async function pivotTable(sb: SupabaseClient, spec: PivotSpec, meta: Meta) {
   } else {
     const { data, error } = await sb.rpc("dataroom_pivot", {
       p_from: `${spec.from}-01`, p_to: monthEnd(spec.to), p_city: spec.city,
-      p_field_ids: spec.fieldId != null ? expandFields([spec.fieldId], meta.fold) : null,
+      p_field_ids: spec.fieldId != null ? expandFields([spec.fieldId], meta.fold) : spec.city ? null : meta.usFields,
       p_field_map: meta.fold, p_r1: spec.rows[0] ?? null, p_r2: spec.rows[1] ?? null, p_c: spec.col,
     });
     if (error) throw new Error(missingFn(error.message) ? MISSING : error.message);
@@ -245,16 +252,18 @@ export async function POST(req: Request) {
   try {
     const meta = await readMeta(sb);
     switch (body.mode) {
-      case "meta":
-        return Response.json({ ...meta, today: chicagoToday() }, { headers: { "Cache-Control": "no-store" } });
+      case "meta": {
+        const { usFields: _a, offPlayers: _b, offCities: _c, ...shown } = meta; void _a; void _b; void _c;
+        return Response.json({ ...shown, today: chicagoToday() }, { headers: { "Cache-Control": "no-store" } });
+      }
       case "played":
         return Response.json({ ...preview(await playedRows(sb, body.filters, meta), body.sort), ms: Date.now() - t0 }, { headers: { "Cache-Control": "no-store" } });
       case "never":
-        return Response.json({ ...preview(await neverRows(sb, body.filters), body.sort), ms: Date.now() - t0 }, { headers: { "Cache-Control": "no-store" } });
+        return Response.json({ ...preview(await neverRows(sb, body.filters, meta), body.sort), ms: Date.now() - t0 }, { headers: { "Cache-Control": "no-store" } });
       case "playedCsv":
         return csvResponse(playedCsv(await playedRows(sb, body.filters, meta)), body.name ?? "played");
       case "neverCsv":
-        return csvResponse(neverCsv(await neverRows(sb, body.filters), chicagoToday()), body.name ?? "never-played");
+        return csvResponse(neverCsv(await neverRows(sb, body.filters, meta), chicagoToday()), body.name ?? "never-played");
       case "pivot": {
         const spec = cleanSpec(body.spec, meta);
         if (!spec) return Response.json({ empty: true });

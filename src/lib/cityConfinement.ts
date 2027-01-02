@@ -334,6 +334,9 @@ const CONFINED_ROUTE_EXACT: readonly string[] = [
    * all five targetMatchType values like anyone else, and nothing here validates that a field or
    * match id belongs to the caller's city.
    *
+   * REPLACED FOR WARSAW ON 2027-01-02 (Ryan): "only codes limited to Warsaw fields". The reads and create now enforce it
+   * themselves (promoCityScope.ts ownFieldsOnly); the paragraph above still holds for any US account.
+   *
    * EDIT AND DELETE STAY SHUT, and the reason is the same missing field: a promo has no owner, so
    * "his own codes" cannot be expressed, and opening delete would let one city's operator remove
    * another city's code. A follow-up, not this change.

@@ -12,6 +12,7 @@
 // the roster link and Veo control are SPANS with role + keyboard handling, because a
 // <button> cannot nest inside a <button> (it silently ends the outer one).
 
+import { accountMoney, cityObjectAccount, isUsAccount } from "@/lib/cityAccount";
 import { categoryTag } from "@/lib/matchCategories";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -621,7 +622,8 @@ export default function GamedayBoard({
 
   const drawerSiblings = useMemo(() => visible.map((m) => m.id), [visible]);
 
-  const money = (c: number | null | undefined) => (c == null ? "—" : "$" + centsToDollars(c));
+  // Warsaw's prices are in złoty (Ryan, 2027-01-02); a US price reads exactly as before.
+  const money = (c: number | null | undefined, city?: unknown) => { const acc = cityObjectAccount(city); return c == null ? "—" : isUsAccount(acc) ? "$" + centsToDollars(c) : accountMoney(c, acc); };
 
   // A read-only caller never opens the panel — it is not hidden, it is not built.
   /* ── DISCARD THE ONE MATCH'S DRAFT, NOT EVERY MATCH'S ─────────────────────────────────────────
@@ -2397,7 +2399,7 @@ function GRow({ m, now, selected, onOpen, onWaitlist, money, atRiskRow, expanded
   app: AppRow | null;
   m: ApiMatch; now: number; selected: boolean; onOpen: (id: number) => void;
   cut: CutMark | null; onCutSaved: (id: number, mark: CutMark | null) => void;
-  money: (c: number | null | undefined) => string; atRiskRow: boolean;
+  money: (c: number | null | undefined, city?: unknown) => string; atRiskRow: boolean;
   /* ── THE ROW'S OWN COPY OF THE CONTROLS ──────────────────────────────────────────────────────
    * `expanded` is per row and several may be open at once — see the board's `adjusting`.
    * `hasPending` is the stepped-but-unsaved mark, and it is rendered on a COLLAPSED row too:
@@ -2460,8 +2462,8 @@ function GRow({ m, now, selected, onOpen, onWaitlist, money, atRiskRow, expanded
               players pay. Only when the API sent a normal price for the row (matchDiscount.ts discountOn);
               every other row is the one price it has always been. */}
           {discountOn(m)
-            ? <span className="gpz" data-testid="gday-price"><span className="gpz-was" data-testid="gday-price-normal">{money(m.normalPrice)}</span> <b className="gpz-now" data-testid="gday-price-discounted">{money(m.registrationPrice)}</b></span>
-            : <span className="gpz" data-testid="gday-price">{money(m.registrationPrice)}</span>}
+            ? <span className="gpz" data-testid="gday-price"><span className="gpz-was" data-testid="gday-price-normal">{money(m.normalPrice, m.field?.city)}</span> <b className="gpz-now" data-testid="gday-price-discounted">{money(m.registrationPrice, m.field?.city)}</b></span>
+            : <span className="gpz" data-testid="gday-price">{money(m.registrationPrice, m.field?.city)}</span>}
           {/* FREE FIRST MATCH SWITCHED OFF. Only an explicit false — the field is absent on a
               backend without it, and absent is not "off". Inside .n, beside the price it qualifies,
               so it never competes with the cancels chip for the grid's one chip area. */}

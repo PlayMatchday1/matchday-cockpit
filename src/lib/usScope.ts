@@ -10,6 +10,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { HOME_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "./cityAccount";
 import { offUsCityCodes } from "./cityAccountLoad";
+import { cityNameFor } from "./cityScope";
 import type { ProfileRow } from "./growthFromViews";
 
 export type OffUs = { players: ReadonlySet<number>; cities: ReadonlySet<string> };
@@ -32,7 +33,7 @@ export async function offUsPlayers(sb: SupabaseClient, cities: Iterable<string>)
   }
 }
 export async function loadOffUs(sb: SupabaseClient, cityCodes: Iterable<string>): Promise<OffUs> {
-  const cities = await offUsCityCodes(sb, cityCodes);
+  const cities = await offUsCityCodes(sb, new Set([...cityCodes, "WAW"])); // Warsaw is always asked about, whatever the caller lists
   const players = await offUsPlayers(sb, cities);
   return { players, cities };
 }
@@ -74,3 +75,7 @@ export function usCells(cells: readonly CohortCell[], touched: readonly ProfileR
   return [...cells, ...fresh].filter((c) => c.city == null || !off.cities.has(c.city))
     .map((c) => ({ ...c, players: c.players + (delta.get(key(c.first_match_month, c.age, c.city)) ?? 0) })).filter((c) => c.players > 0);
 }
+
+/* ── SIGN-UPS. A registration is judged by the city the player declared. The daily view carries the name ("Warsaw"). ─── */
+export const offUsNames = (off: OffUs): ReadonlySet<string> => new Set([...off.cities].map((c) => (cityNameFor(c) ?? c).toLowerCase()));
+export const usDeclared = (declared: string | null | undefined, names: ReadonlySet<string>): boolean => !names.has((declared ?? "").trim().toLowerCase());

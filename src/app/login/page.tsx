@@ -18,10 +18,9 @@
 //      signin logic (app_users access check + last_login_at write)
 //      runs for OTP exactly like it does for magic-link arrivals
 //
-// shouldCreateUser:false locks out unknown emails at step 1. Trade-
-// off: new admins added to app_users must have a corresponding
-// auth.users row pre-created in the Supabase dashboard before
-// they can sign in for the first time.
+// shouldCreateUser:false locks out unknown emails at step 1. A new
+// staff member's sign-in is made, confirmed, by Add user on the
+// User access page (lib/staffSignIn.ts).
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import Image from "next/image";

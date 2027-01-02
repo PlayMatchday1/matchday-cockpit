@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { resolveSessionUser } from "@/lib/adminAuth";
 import { isConfined } from "@/lib/cityConfinement";
 import { VIEW_AS_READ_ONLY } from "@/lib/viewAs";
+import { loadOffUs, offUsNames, usDeclared } from "@/lib/usScope";
 import { selectAll } from "@/lib/supabasePagination";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { fetchPlayHistory } from "@/lib/playHistory";
@@ -59,8 +60,9 @@ export async function GET(req: Request) {
   try {
     const sb = s.supabase;
     // 1 — the card's number for the range
-    const acq = await selectAll<{ signup_date: string; declared_city_raw: string | null; registrations: number }>(() =>
-      sb.from("growth_acquisition_daily").select("signup_date, declared_city_raw, registrations").gte("signup_date", since).lte("signup_date", until).order("signup_date").order("declared_city_raw"));
+    const offNames = offUsNames(await loadOffUs(sb, [])); // US only, like the card (lib/usScope)
+    const acq = (await selectAll<{ signup_date: string; declared_city_raw: string | null; registrations: number }>(() =>
+      sb.from("growth_acquisition_daily").select("signup_date, declared_city_raw, registrations").gte("signup_date", since).lte("signup_date", until).order("signup_date").order("declared_city_raw"))).filter((r) => usDeclared(r.declared_city_raw, offNames));
     const cardCount = acq.reduce((a, r) => a + Number(r.registrations), 0);
 
     // 2 — the rows, from the same view with the same predicate. A UTC window a day wider on each
@@ -70,7 +72,7 @@ export async function GET(req: Request) {
         .eq("status", "counted").not("completed_sign_up_at", "is", null)
         .gte("completed_sign_up_at", `${addDays(since, -1)}T00:00:00Z`).lt("completed_sign_up_at", `${addDays(until, 2)}T00:00:00Z`)
         .order("account_id"));
-    const accounts = wide.filter((a) => inRange(a, since, until));
+    const accounts = wide.filter((a) => usDeclared(a.declared_city_raw, offNames) && inRange(a, since, until));
     if (accounts.length !== cardCount) {
       return Response.json({ error: `The file would have ${accounts.length} rows but the card shows ${cardCount}. Nothing was downloaded.` }, { status: 409 });
     }

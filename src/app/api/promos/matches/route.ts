@@ -4,6 +4,8 @@
 // by city. Same read client as the other promo routes.
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth"; // Part D round 2 — a Match Ops READ (was is_admin + MANAGE PROMOS)
 import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
+import { cityNameFor } from "@/lib/cityScope";
+import { ownFieldsOnly } from "@/lib/promoCityScope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,7 +35,9 @@ export async function GET(req: Request) {
      * /admin/subscriptions. Measured on production 2026-08-31: with "asc" this returns 100 of 467
      * for a September range. */
     const r = await client.get<{ data?: ApiMatch[]; totalItems?: number }>("/admin/matches", { fromDate: from, toDate: to, limit: 100, page: 1, sortColumn: "startDateUtc", sortDirection: "asc" });
-    const matches = (r.data ?? []).filter((m) => !m.isCancelled).map((m) => ({
+    // Warsaw: no other city's matches (Ryan, 2027-01-02). Its own codes are by field, so its screen does not open this picker.
+    const own = auth.confined && ownFieldsOnly(auth.confinedCity) ? cityNameFor(auth.confinedCity) : null;
+    const matches = (r.data ?? []).filter((m) => !m.isCancelled && (!own || m.field?.city?.name?.trim() === own)).map((m) => ({
       id: m.id, name: m.name ?? `Match ${m.id}`,
       venue: m.field?.title ?? "—", city: m.field?.city?.name ?? "—", cityId: m.field?.city?.id ?? null,
       kickoffUtc: m.startDateUtc ?? null, startDate: m.startDate ?? null, tz: m.field?.city?.timeZone?.abbr ?? "",
@@ -41,7 +45,7 @@ export async function GET(req: Request) {
     }));
     // distinct cities for the client's city filter
     const cities = [...new Map(matches.filter((m) => m.cityId != null).map((m) => [m.cityId, m.city])).entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
-    return Response.json({ matches, cities, totalItems: r.totalItems ?? matches.length });
+    return Response.json({ matches, cities, totalItems: own ? matches.length : r.totalItems ?? matches.length });
   } catch (e) {
     const msg = e instanceof MatchdayApiError ? `match search HTTP ${e.status}` : e instanceof Error ? e.message : String(e);
     return Response.json({ error: msg }, { status: 502 });

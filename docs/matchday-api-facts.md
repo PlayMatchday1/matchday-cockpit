@@ -11554,3 +11554,22 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
 - **Ban had no city check until 2027-01-02** (`lookup/[env]/ban`): an account held to one city could suspend, expel or lift any player
   by number. Credit everyone showed another city's preview. Both now ask the same rule as strikes and credits
   (`scripts/confined-player-writes-test.ts`, which fails on the code before). Found walking production as the Warsaw operator.
+
+## US counts, Warsaw promo codes, staff sign-ins and request load (2027-01-02)
+
+- **Acquisition, Churn and Data Room "All cities" are the US.** Before and after on production, December 2026: registrations
+  1,799 to 1,743, first-time players 1,066 to 1,034, Austin unchanged at 408 and 323; Churn people 19,090 to 18,827 (rows with
+  Warsaw 260 to 0); Data Room all time 17,622 players and 190,527 spots to 17,362 and 189,876. A Data Room table can still count
+  up to three Warsaw players on the US matches they played: the database function counts by field. Rule: `src/lib/usScope.ts`.
+- **A promo code has no currency and no city.** `discountType: "USD"` with `discountValue: 1000` is 1000 minor units of whatever the
+  match is priced in, so a US "$10 off" code with no field limit takes 10 zł off in Warsaw. Evidence: the checkout code in the
+  backend (read 2027-01-02, no currency check); never tried on a real booking.
+- **A code's fields come only from `GET /admin/promocodes/{id}`** (`fieldPromocodes[].fieldId`); our copy's `raw` has no field list
+  (14 keys read 2027-01-02). 138 of 6,698 codes are limited to fields. The Warsaw account sees and makes only codes whose every
+  field is in Warsaw (`src/lib/promoCityScope.ts` ownFieldsOnly).
+- **With Supabase sign-ups off (`disable_signup: true`), a code for an UNCONFIRMED sign-in is refused as a sign-up.** Staff sign-ins
+  are made confirmed by an admin and then sent a code (`src/lib/staffSignIn.ts`). All 21 staff sign-ins were confirmed on
+  2027-01-02. Not yet proven with a real new person.
+- **What filled the Supabase logs:** 429,261 requests in 24 h (Logs Explorer, 2027-01-01 to 02): 213,551 from the Heroku log drain
+  (about 79% of its batches had nothing to keep), about 40,000 from the partner badge. Nobody read the database without a login in
+  that time except one server-side script request (1 GET of app_users, 2027-01-02 14:03 UTC); the other 160 were browser pre-checks.

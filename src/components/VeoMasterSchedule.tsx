@@ -2496,7 +2496,7 @@ function MonthAgenda({ weeks, allMatches, showCx, picked, onOpen }: {
                   <span>{m.venue}</span>
                   {m.cancelled && <em className="cxtag">{cancelTag(m.cancel)}</em>}
                   <i className={band ? `vms-pill vms-pill-${band}` : undefined}>{countLabel(m)}</i>
-                  {priceLabel(m.price) !== null && <em className="pr">{priceLabel(m.price)}</em>}
+                  {priceLabel(m.price, m.city) !== null && <em className="pr">{priceLabel(m.price, m.city)}</em>}
                 </button>
               );
             })}
@@ -2670,7 +2670,7 @@ function MonthCell({ d, onOpen, selectedId, singleField, pick }: {
               onClick={(e) => { if (pick) { e.stopPropagation(); pick.onToggle(d.iso); return; } onOpen(m.apiId); }}
               /* THE TOOLTIP CARRIES THE UNTRUNCATED TEXT. The field ellipses in a narrow cell;
                  this is where the whole of it lives, count and price included. */
-              title={[m.time, m.venue, m.name, countLabel(m), priceLabel(m.price),
+              title={[m.time, m.venue, m.name, countLabel(m), priceLabel(m.price, m.city),
                 m.veo ? "Veo camera" : null,
                 m.cancelled ? cancelHover(m.cancel) : null].filter(Boolean).join(" · ")}>
               {m.veo && <CamIcon />}
@@ -2684,8 +2684,8 @@ function MonthCell({ d, onOpen, selectedId, singleField, pick }: {
               </i>
               {/* NULL RENDERS NOTHING — no element, no placeholder, no gap. priceLabel returns
                   null only for a missing price; a real 0 comes back "$0". */}
-              {priceLabel(m.price) !== null && (
-                <em className="vms-mprice" data-testid="month-price">{priceLabel(m.price)}</em>
+              {priceLabel(m.price, m.city) !== null && (
+                <em className="vms-mprice" data-testid="month-price">{priceLabel(m.price, m.city)}</em>
               )}
               {m.cancelled && <em className="vms-mcxtag" data-testid="month-cx-tag">{cancelTag(m.cancel)}</em>}
             </button>

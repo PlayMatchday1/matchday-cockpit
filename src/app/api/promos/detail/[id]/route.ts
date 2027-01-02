@@ -6,7 +6,7 @@ import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
 import { toPromoUsers, type PromoRow } from "@/lib/promoModel";
 import { createClient } from "@supabase/supabase-js";
 import { statsFor, type RedemptionStats } from "@/lib/promoRedemptions";
-import { promoInCity } from "@/lib/promoCityScope";
+import { cityFieldIds, onlyOnFields, ownFieldsOnly, promoInCity, promoScopeIds, PROMO_OWN_FIELDS } from "@/lib/promoCityScope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,7 +34,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     /* A CITY-CONFINED CALLER (a city manager, 2026-12-10): a field- or match-limited code outside its
      * city is refused, and the players linked to a SPECIFIC_USERS code (names, emails, phones, from
      * any city) are not sent, only how many there are. promoCityScope.ts. */
-    if (auth.confined) {
+    if (auth.confined && ownFieldsOnly(auth.confinedCity)
+        && !(d.targetMatchType === "SPECIFIC_FIELDS" && onlyOnFields(promoScopeIds(d as unknown as Record<string, unknown>).fieldIds, await cityFieldIds(client, auth.confinedCity)))) {
+      return Response.json({ error: PROMO_OWN_FIELDS }, { status: 403 });
+    }
+    if (auth.confined && !ownFieldsOnly(auth.confinedCity)) {
       const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim(), sbKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
       if (!auth.confinedCity || !sbUrl || !sbKey
           || !(await promoInCity(createClient(sbUrl, sbKey, { auth: { persistSession: false } }), d as unknown as Record<string, unknown>, auth.confinedCity))) {

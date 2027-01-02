@@ -344,12 +344,12 @@ console.log("\nTHE MONTH VIEW SHARES THE WEEK VIEW'S EDITOR, AND ITS ROWS GROW T
 
   console.log("  -- the price --");
   is("  the entry renders a price element", /data-testid="month-price"/.test(code), true);
-  is("  …only when priceLabel returns non-null", /priceLabel\(m\.price\) !== null &&/.test(code), true);
+  is("  …only when priceLabel returns non-null", /priceLabel\(m\.price, m\.city\) !== null &&/.test(code), true);
   is("  …and it never truncates", /\.vms-mprice\{flex:0 0 auto;[^}]*white-space:nowrap/.test(VIEW), true);
   is("  control: the price rule carries NO ellipsis", /\.vms-mprice\{[^}]*text-overflow/.test(VIEW), false);
   is("  control: the FIELD beside it is the one that ellipses", /\.vms-mitem span\{[^}]*text-overflow:ellipsis/.test(VIEW), true);
   is("  the tooltip carries the untruncated text, count and price included",
-    /title=\{\[m\.time, m\.venue, m\.name, countLabel\(m\), priceLabel\(m\.price\)/.test(code), true);
+    /title=\{\[m\.time, m\.venue, m\.name, countLabel\(m\), priceLabel\(m\.price, m\.city\)/.test(code), true);
   is("  the mirror read actually selects the column", /registration_price/.test(readFileSync("src/lib/veoSchedule.ts", "utf8")), true);
   is("  …and carries it through as null, never 0", /registration_price \?\? null/.test(readFileSync("src/lib/veoSchedule.ts", "utf8")), true);
 
@@ -383,6 +383,8 @@ console.log("\nTHE PRICE IS CENTS, AND NULL IS NOT ZERO");
   is("500 cents is $5", priceLabel(500), "$5");
   is("900 cents is $9", priceLabel(900), "$9");
   is("1200 cents is $12", priceLabel(1200), "$12");
+  is("a Warsaw match is in złoty, by name or code", [priceLabel(4900, "Warsaw"), priceLabel(4950, "WAW"), priceLabel(0, "Warsaw")], ["49 zł", "49.50 zł", "0 zł"]);
+  is("  control: an Austin match is in dollars", priceLabel(4900, "Austin"), "$49");
   is("990 cents keeps both decimals", priceLabel(990), "$9.90");
   is("  …and is NOT rounded to a price nobody is charged", priceLabel(990) === "$10", false);
   is("1250 cents keeps them too", priceLabel(1250), "$12.50");

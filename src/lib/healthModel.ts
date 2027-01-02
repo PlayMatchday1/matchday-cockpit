@@ -12,6 +12,7 @@
 // MATCHDAY MATCHES = real players ÷ 18 (Ryan, 2026-11-01). The desktop's "MD standard" tile is field
 //        spots ÷ 18 and is not changed.
 
+import { cityObjectAccount, isUsAccount } from "./cityAccount";
 import { fieldSpots, type ApiMatch } from "./gamedayModel";
 import { sortCities } from "./cityOrder";
 import { spotTiles, type MatchSpots } from "./gamedaySpots";
@@ -101,7 +102,9 @@ export function summarize(from: string, to: string, ms: HealthMatch[], c: Cancel
     const r = ratesOf(cms, c, nowMs);
     return { ...r, city, fields, reasonLine: reasonLine(withoutSlate(r.reasons)) };
   });
-  const total = ratesOf(ms, c, nowMs);
+  // ALL CITIES IS THE US (Ryan, 2027-01-02): Warsaw keeps its own row and is not in the total, unless it is all there is.
+  const us = ms.filter((m) => isUsAccount(cityObjectAccount(m.field?.city)));
+  const total = ratesOf(us.length ? us : ms, c, nowMs);
   return { from, to, cities, total: { ...total, reasonLine: reasonLine(withoutSlate(total.reasons)) } };
 }
 

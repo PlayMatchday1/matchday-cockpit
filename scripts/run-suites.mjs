@@ -392,6 +392,9 @@ const NODE_SUITES = [
   "scripts/dock-account-test.ts",
   "scripts/verify-checkin-model.ts",
   "scripts/fewer-requests-test.ts",
+  // A Warsaw account sees and makes only codes limited to Warsaw fields; a new hire can sign in with sign-ups off.
+  "scripts/promo-warsaw-test.ts",
+  "scripts/staff-sign-in-test.ts",
   /* GAMEDAY OPS' STAT STRIP AND METER. Here because the fill percentage is the number an operator
    * judges a day by and the wrong definition of it is plausible (an average of per-match
    * percentages), and because `atRisk` decides which matches the page shouts about — a match that

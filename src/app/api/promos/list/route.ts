@@ -10,17 +10,22 @@ import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
 import type { PromoRow } from "@/lib/promoModel";
 import { createClient } from "@supabase/supabase-js";
 import { statsFor } from "@/lib/promoRedemptions";
-import { isLimitedPromo, promoInCity, LIMITED_CHECKS } from "@/lib/promoCityScope";
+import { cityFirstMatch, isLimitedPromo, ownFieldCodes, ownFieldsOnly, promoInCity, LIMITED_CHECKS } from "@/lib/promoCityScope";
 
 /* A CITY-CONFINED CALLER (a city manager, Ryan 2026-12-10) GETS ITS CITY'S CODES: every code that
  * works in all cities, and a field- or match-limited code only once it is checked to include the
  * city (promoCityScope.ts). Browsing does not check limited codes (one detail read each) and reports
  * how many it left out; a code search checks up to LIMITED_CHECKS, one read at a time. */
 async function scopeRows(rows: PromoRow[], city: string, checkLimited: boolean): Promise<{ rows: PromoRow[]; hiddenLimited: number }> {
-  const out: PromoRow[] = [];
-  let hiddenLimited = 0, checks = 0;
   const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim(), key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   const sb = sbUrl && key ? createClient(sbUrl, key, { auth: { persistSession: false } }) : null;
+  // Warsaw: only codes limited to its own fields, always checked, and nothing said about the rest.
+  if (ownFieldsOnly(city)) {
+    const own = await ownFieldCodes(getMatchdayApiClient(), city, rows, sb ? await cityFirstMatch(sb, city) : null);
+    return { rows: rows.filter((r) => own.has(r.id)), hiddenLimited: 0 };
+  }
+  const out: PromoRow[] = [];
+  let hiddenLimited = 0, checks = 0;
   for (const r of rows) {
     if (!isLimitedPromo(r.targetMatchType)) { out.push(r); continue; }
     if (!checkLimited || !sb || checks >= LIMITED_CHECKS) { hiddenLimited++; continue; }
@@ -58,7 +63,9 @@ export async function GET(req: Request) {
     const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim(), key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
     if (!sbUrl || !key) return Response.json({ error: "Supabase env not configured" }, { status: 500 });
     try {
-      const m = await statsFor(createClient(sbUrl, key, { auth: { persistSession: false } }), ids);
+      const mine = auth.confined && ownFieldsOnly(auth.confinedCity)
+        ? [...await ownFieldCodes(getMatchdayApiClient(), auth.confinedCity, ids.map((id) => ({ id })), null)] : ids;
+      const m = await statsFor(createClient(sbUrl, key, { auth: { persistSession: false } }), mine);
       return Response.json({ redeemed: Object.fromEntries(m) }, { headers: { "Cache-Control": "no-store" } });
     } catch (e) {
       return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
@@ -123,7 +130,7 @@ export async function GET(req: Request) {
       const sc = city ? await scopeRows(all, city, false) : null;
       return Response.json({
         data: sc ? sc.rows : all,
-        ...(sc ? { scopeCity: city, hiddenLimited: sc.hiddenLimited } : {}),
+        ...(sc ? { scopeCity: city, hiddenLimited: sc.hiddenLimited, ownFieldsOnly: ownFieldsOnly(city) } : {}),
         totalItems,
         rawCount,                       // rows the API handed back, duplicates included
         distinctCount: byId.size,       // after dedupe — a gap between these two IS the trap firing
@@ -142,7 +149,7 @@ export async function GET(req: Request) {
     const r = await client.get<{ data?: PromoRow[]; totalItems?: number }>("/api/v1/admin/promocodes", query);
     const sc = city ? await scopeRows(r.data ?? [], city, !!code) : null;
     return Response.json({ data: sc ? sc.rows : (r.data ?? []), totalItems: r.totalItems ?? 0, nowIso, page, pageSize: PAGE,
-      ...(sc ? { scopeCity: city, hiddenLimited: sc.hiddenLimited } : {}) });
+      ...(sc ? { scopeCity: city, hiddenLimited: sc.hiddenLimited, ownFieldsOnly: ownFieldsOnly(city) } : {}) });
   } catch (e) {
     const msg = e instanceof MatchdayApiError ? `promo list HTTP ${e.status}` : e instanceof Error ? e.message : String(e);
     return Response.json({ error: msg }, { status: 502 });

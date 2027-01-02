@@ -9,7 +9,7 @@
 // it knows and nothing more: ACCEPTED at a timestamp, delivery unconfirmed.
 
 import { authenticateAdmin } from "@/lib/adminAuth";
-import { createClient } from "@supabase/supabase-js";
+import { readySignIn, sendSignInCode } from "@/lib/staffSignIn";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,15 +27,12 @@ export async function POST(req: Request) {
   const known = await auth.supabase.from("app_users").select("id").eq("email", email).maybeSingle();
   if (!known.data) return Response.json({ error: "That email is not a cockpit user." }, { status: 404 });
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
-  if (!url || !anonKey) return Response.json({ error: "Supabase env not configured" }, { status: 500 });
-  const anon = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  // With sign-ups off, a sign-in that was never confirmed cannot get a code: confirm it (or make it) first.
+  const ready = await readySignIn(auth.supabase, email);
+  if (!ready.ok) return Response.json({ ok: false, status: "send-failed", email, emailAccepted: false, deliveryConfirmed: false, error: `Their sign-in could not be prepared: ${ready.error}. Nothing was sent.` }, { status: 502 });
 
   const acceptedAt = new Date().toISOString();
-  // shouldCreateUser:false — this re-sends to an existing identity and must never quietly create
-  // a new one from a typo.
-  const { error } = await anon.auth.signInWithOtp({ email, options: { shouldCreateUser: false } });
+  const error = await sendSignInCode(email);
 
   if (error) {
     const msg = error.message ?? "";

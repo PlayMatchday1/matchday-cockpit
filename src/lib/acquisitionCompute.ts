@@ -1,3 +1,6 @@
+import { loadOffUs, offUsNames, usDeclared, usProfiles } from "./usScope";
+import { PROFILE } from "./growthViews";
+import type { ProfileRow } from "./growthFromViews";
 import "server-only"; // no-op under --conditions=react-server
 // THE BODY OF GET /api/lifecycle/acquisition, moved here unchanged (2026-11-02) so the staff app's
 // Players route can run it after its OWN gate (a city-confined account, filtered by city there). The
@@ -91,7 +94,10 @@ export async function acquisitionResponse(auth: { supabase: import("@supabase/su
     const metaFrom = [metaCur?.since, metaCmp?.since].filter(Boolean).sort()[0] as string | undefined;
     const oursFrom = oursCmp && oursCmp.since < since ? oursCmp.since : since;
     const none = <T,>() => Promise.resolve([] as T[]);
-    const [map, gsc, web, clicks, geo, flat, dim, acq, gscQ, dl] = await Promise.all([
+    /* US ONLY (Ryan, 2027-01-02, lib/usScope): Warsaw sign-ups and Warsaw players are not in any count here. They used to
+     * sit inside "Other cities" and the totals. */
+    const off = await loadOffUs(sb, []), offNames = offUsNames(off);
+    const [map, gsc, web, clicks, geo, flat, dim, acqAll, gscQ, dl] = await Promise.all([
       selectAll<PageMapRow>(() => sb.from("acq_page_map").select("match_kind, pattern, market_key, page_kind, label, sort_order").order("id")),
       selectAll<GscRow>(() => sb.from("acq_gsc_page_daily").select("day, page_url, clicks, impressions, position_x_impressions").gte("day", from).lte("day", to).order("day").order("page_url")),
       selectAll<WebRow>(() => sb.from("acq_web_page_daily").select("day, page_path, sessions").gte("day", from).lte("day", to).order("day").order("page_path")),
@@ -122,6 +128,7 @@ export async function acquisitionResponse(auth: { supabase: import("@supabase/su
             .order("day").order("report").order("download_type").order("source_type").order("source_info").order("campaign").order("territory"));
         }) : none<DlRow>(),
     ]);
+    const acq = acqAll.filter((r) => usDeclared(r.declared_city_raw, offNames));
     const ranksC = pageRanks(gscQ, windows.gsc.cur, map);
     const ranksP = windows.gsc.cmp ? pageRanks(gscQ, windows.gsc.cmp, map) : new Map<string, PageRank>();
 
@@ -157,9 +164,16 @@ export async function acquisitionResponse(auth: { supabase: import("@supabase/su
     /* FIRST-TIME PLAYERS, PLAYER ACTIVITY'S OWN ROWS (Ryan, 2026-10-05): growth_player_profile, a
      * person in the day of their first match ever and that match's city. first_match_date is already
      * a wall-clock DAY (growth_participation slices start_date), so it is compared as-is. */
-    const firsts = await selectAll<{ user_id: number; first_match_date: string; first_match_city: string | null }>(() =>
+    const allFirsts = await selectAll<{ user_id: number; first_match_date: string; first_match_city: string | null }>(() =>
       sb.from("growth_player_profile").select("user_id, first_match_date, first_match_city")
         .gte("first_match_date", oursFrom).lte("first_match_date", until).order("user_id"));
+    // A US player whose first match ever was in Warsaw is first-time in the US on their first US match.
+    const abroad: ProfileRow[] = [];
+    for (const c of off.cities) abroad.push(...await selectAll<ProfileRow>(() => sb.from("growth_player_profile").select(PROFILE).eq("first_match_city", c).order("user_id")));
+    const firsts = [
+      ...allFirsts.filter((f) => !off.players.has(Number(f.user_id)) && !off.cities.has(f.first_match_city ?? "")),
+      ...usProfiles(abroad, off).filter((p) => String(p.first_match_date) >= oursFrom && String(p.first_match_date) <= until),
+    ];
     /* What each of those first matches cost us (free spot, first-match or referral code), for "Fully
      * loaded cost per new player" (lib/firstMatchCost). */
     const spendOf = await firstMatchSpend(sb, firsts);
@@ -190,12 +204,12 @@ export async function acquisitionResponse(auth: { supabase: import("@supabase/su
      * accounts ('internal'), and a re-registered player's second account ('re_registration'). A few
      * hundred rows in all, so they are read whole and dated here on the same Chicago clock the
      * registrations use. */
-    const notCounted = await selectAll<{ account_id: number; status: string; completed_sign_up_at: string | null }>(() =>
-      sb.from("growth_account").select("account_id, status, completed_sign_up_at").neq("status", "counted").order("account_id"));
+    const notCounted = await selectAll<{ account_id: number; status: string; completed_sign_up_at: string | null; declared_city_raw: string | null }>(() =>
+      sb.from("growth_account").select("account_id, status, completed_sign_up_at, declared_city_raw").neq("status", "counted").order("account_id"));
     const excludedIn = (w: Window) => {
       const out = { internal: 0, reRegistrations: 0 };
       for (const a of notCounted) {
-        if (!a.completed_sign_up_at) continue;
+        if (!a.completed_sign_up_at || !usDeclared(a.declared_city_raw, offNames)) continue;
         const d = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date(a.completed_sign_up_at));
         if (d < w.since || d > w.until) continue;
         if (a.status === "internal") out.internal += 1; else out.reRegistrations += 1;

@@ -2,8 +2,8 @@
 //
 // Single-shot user provisioning for the Admin > User access table:
 // (a) upsert the app_users permissions row, then (b) create the
-// Supabase auth identity via inviteUserByEmail so the new user
-// receives a magic-link email. Both steps share the same lower-cased,
+// Supabase auth identity, confirmed, and email a sign-in code
+// (lib/staffSignIn.ts; sign-ups are off in Supabase). Both steps share the same lower-cased,
 // trimmed email so the app_users row and the auth.users row stay
 // joined by email.
 //
@@ -19,13 +19,14 @@
 // mirrors src/app/api/manager-pay/week/route.ts.
 //
 // Idempotency: re-running with the same email is safe. app_users
-// upserts onConflict=email, and inviteUserByEmail's "already
-// registered" error is caught and surfaced as a success with status
+// upserts onConflict=email, and an address that already has a
+// confirmed sign-in is surfaced as a success with status
 // "already-registered" — useful when a backfill or manual auth-panel
 // add happened between the row write and the invite call.
 
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { createClient } from "@supabase/supabase-js";
+import { readySignIn, sendSignInCode } from "@/lib/staffSignIn";
 import { mapAppUsersConstraint, cityManagerConstraintMessage } from "@/lib/appUsersConstraint";
 
 import { resolveCityScope } from "@/lib/cityScope";
@@ -177,47 +178,31 @@ export async function POST(req: Request) {
     );
   }
 
-  // Step 2: send the magic-link invite. The app is OTP-only, so we
-  // never set a password — inviteUserByEmail creates an auth user and
-  // emails them a one-click confirmation link that lands on the
-  // configured Site URL. After confirmation they can request OTP
-  // codes via the normal /login flow.
+  // Step 2: the sign-in, made already confirmed, then the same code email the login page sends. It was
+  // inviteUserByEmail until 2027-01-02: with sign-ups off, an invited person who asked for a code on the login page
+  // was refused (lib/staffSignIn.ts). The code is good for a short time; a new one is always a tap away on that page.
   // ── WHAT THIS ROUTE CAN AND CANNOT KNOW ───────────────────────────────────────────────────────
-  // inviteUserByEmail returning without an error means Supabase ACCEPTED the request. It does NOT
+  // A send without an error means Supabase ACCEPTED the request. It does NOT
   // mean an email was delivered — delivery happens downstream (SMTP relay, the recipient's spam
   // filter) and nothing here observes it. This used to return status "invited", the modal said
   // success, and a real invite silently never arrived. Same rule as every other write in this
   // codebase: a 2xx is not proof it landed.
+  const ready = await readySignIn(admin, email, fullName);
+  // ALREADY REGISTERED: their sign-in exists and is confirmed. The permissions are saved and NO EMAIL WAS SENT; say so.
+  if (ready.ok && !ready.created) {
+    return Response.json({
+      ok: true, status: "already-registered", email, rowCreated: true, emailSent: false, deliveryConfirmed: false,
+      message: "The permissions row is saved, but NO email was sent: this address already has a sign-in. They can sign in on the login page, or use Re-send on their row.",
+    });
+  }
   const acceptedAt = new Date().toISOString();
-  const { data: invited, error: inviteErr } = await admin.auth.admin.inviteUserByEmail(
-    email,
-    { data: { full_name: fullName } },
-  );
-
+  const inviteErr = ready.ok ? await sendSignInCode(email) : { message: `their sign-in could not be made (${ready.error})`, status: 502 };
   if (inviteErr) {
-    const msg = inviteErr.message ?? "";
-    const lower = msg.toLowerCase();
-    const alreadyExists = lower.includes("already") || lower.includes("registered") || lower.includes("exists");
-
-    // ALREADY REGISTERED — the auth identity exists (a prior invite, a backfill, the Supabase
-    // dashboard). The app_users row is now in sync, so the PERMISSIONS half succeeded. But NO
-    // EMAIL WAS SENT, and reporting a bare success here is what hid the problem: nothing arrives
-    // and the screen looks fine. Say it plainly and point at the recovery path.
-    if (alreadyExists) {
-      return Response.json({
-        ok: true,
-        status: "already-registered",
-        email,
-        rowCreated: true,
-        emailSent: false,
-        deliveryConfirmed: false,
-        message: "The permissions row is saved, but NO invite email was sent — this address already has a sign-in identity. Use Re-send on their row to send a fresh sign-in link.",
-      });
-    }
+    const msg = inviteErr.message;
 
     // RATE LIMITED — the one failure most likely to look like nothing happening. Named separately
     // so the modal can say "wait and retry" rather than "invite failed".
-    const rateLimited = /rate limit|too many|429/i.test(msg) || (inviteErr as { status?: number }).status === 429;
+    const rateLimited = /rate limit|too many|429/i.test(msg) || inviteErr.status === 429;
     return Response.json({
       ok: false,
       status: rateLimited ? "rate-limited" : "invite-failed",
@@ -235,12 +220,12 @@ export async function POST(req: Request) {
     ok: true,
     status: "invited",
     email,
-    user_id: invited?.user?.id ?? null,
+    user_id: ready.ok ? ready.userId : null,
     rowCreated: true,
     // ACCEPTED, not delivered. The distinction is the whole point of this change.
     emailAccepted: true,
     acceptedAt,
     deliveryConfirmed: false,
-    message: `Row created. Supabase accepted the invite at ${acceptedAt}. Delivery is NOT confirmed — the row shows Signed in once they actually arrive.`,
+    message: `Row created. Supabase accepted a sign-in code email at ${acceptedAt}. They enter the code on the login page, or ask for a new one there. Delivery is NOT confirmed — the row shows Signed in once they actually arrive.`,
   });
 }

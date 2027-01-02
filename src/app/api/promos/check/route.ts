@@ -13,6 +13,7 @@
 // On "inconclusive" the UI lets the save proceed and the server becomes the real check.
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth"; // Part D round 2 — a Match Ops READ (was is_admin + MANAGE PROMOS)
 import { getMatchdayApiClient, MatchdayApiError } from "@/lib/matchdayApi";
+import { ownFieldsOnly } from "@/lib/promoCityScope";
 import { dupeVerdict, promoState, type PromoRow } from "@/lib/promoModel";
 
 export const runtime = "nodejs";
@@ -35,6 +36,8 @@ export async function GET(req: Request) {
     const total = typeof r.totalItems === "number" ? r.totalItems : rows.length;
     const nowIso = new Date().toISOString();
     const verdict = dupeVerdict(rows, total, code);
+    // Warsaw learns that a name is taken, never whose code it is or whether it is live (Ryan, 2027-01-02).
+    if (verdict === "taken" && auth.confined && ownFieldsOnly(auth.confinedCity)) return Response.json({ result: "taken", existing: null });
     if (verdict === "taken") {
       const hit = rows.find((x) => x.code.toLowerCase() === code.toLowerCase())!;
       return Response.json({ result: "taken", existing: { id: hit.id, code: hit.code, state: promoState(hit, nowIso) } });

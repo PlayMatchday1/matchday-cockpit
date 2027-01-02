@@ -16,6 +16,7 @@
  * visible span (visibleSpan) so those cells have data to show.
  */
 
+import { accountMoney, isUsAccount, stripeAccountOf } from "./cityAccount";
 import { MASTER_SCHEDULE_WEEK_START, weekEndOnOrAfter, weekStartOnOrBefore } from "./weekStart";
 import type { CancelShown } from "./cancelReasons";
 
@@ -119,8 +120,10 @@ export function countLabel(m: GridMatch): string {
  * complementary count, `registration_price >= 0` returning all 10,170. The null branch is
  * therefore defensive rather than load-bearing, and it is kept because the column is nullable and
  * a create that omits the field would land one. */
-export function priceLabel(cents: number | null | undefined): string | null {
+/** `city` is the match's city, name or code: Warsaw's prices are złoty (lib/cityAccount). */
+export function priceLabel(cents: number | null | undefined, city?: string | null): string | null {
   if (cents == null || typeof cents !== "number" || !Number.isFinite(cents)) return null;
+  if (!isUsAccount(stripeAccountOf(null, city))) return accountMoney(cents, stripeAccountOf(null, city)).replace(/\.00(?= |$)/, "");
   return cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`;
 }
 

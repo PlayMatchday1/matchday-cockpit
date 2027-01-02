@@ -26,6 +26,7 @@
 //
 // THE LOG CARRIES THE EMAIL AND NOTHING ELSE. An account deletion is worth recording; the rest of
 // the row (name, phone, permissions) is PII with different access rules and is not written here.
+import { findAuthUserByEmail } from "@/lib/staffSignIn";
 import { randomUUID } from "node:crypto";
 import { authenticateAdmin } from "@/lib/adminAuth";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
@@ -33,26 +34,6 @@ import type { Change } from "@/lib/changeLogModel";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-type AuthUserLite = { id: string; email?: string };
-
-async function findAuthUserByEmail(
-  admin: { listUsers: (p: { page: number; perPage: number }) => Promise<{ data: { users: AuthUserLite[] } | null }> },
-  email: string,
-): Promise<string | null> {
-  const target = email.toLowerCase();
-  // Paged rather than a single big fetch: listUsers caps perPage, and a silent truncation here
-  // would report "no auth user" for somebody who has one — which is the failure this route exists
-  // to stop, in a new costume.
-  for (let page = 1; page <= 20; page++) {
-    const { data } = await admin.listUsers({ page, perPage: 200 });
-    const users = data?.users ?? [];
-    const hit = users.find((u) => (u.email ?? "").toLowerCase() === target);
-    if (hit) return hit.id;
-    if (users.length < 200) break;
-  }
-  return null;
-}
 
 export async function POST(req: Request) {
   const auth = await authenticateAdmin(req);

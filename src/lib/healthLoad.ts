@@ -165,7 +165,7 @@ async function sharedPeriod(sb: SupabaseClient, env: MatchdayEnv, from: string, 
       if (!p) { p = loadLive(sb, env, from, to, Date.now()).finally(() => inflight.delete(key)); inflight.set(key, p); }
       return p;
     },
-    ["health-range-v5", current ? "current" : "ended", env, from, to],
+    ["health-range-v6", current ? "current" : "ended", env, from, to],
     // Ended: no expiry; it is read once. Current: stale after CURRENT_TTL_S, refreshed in the background.
     { revalidate: current ? CURRENT_TTL_S : false, tags: ["health", `health:${env}:${from}:${to}`] },
   );

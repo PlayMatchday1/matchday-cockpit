@@ -195,17 +195,12 @@ console.log("\n── the route allowlist ──");
       assert.equal(assertConfinedRoute(WAW_PROMOS, "https://x/api/promos/edit").ok, false));
   }
 
-  /* ── NO CITY SCOPE WAS ADDED TO THE CREATE ROUTE, AND THIS IS THE ASSERTION THAT SAYS SO ──────
-   * An earlier draft of this brief called for forcing a confined account into SPECIFIC_FIELDS and
-   * validating every field id against their city. Ryan ruled against all of it: a promo carries no
-   * city, a code is not discoverable, and estate-wide redemption is acceptable. Nothing of that
-   * restriction was built — and this fails the day somebody adds it back. */
+  /* ── THE CREATE ROUTE AND THE CITY ─────────────────────────────────────────────────────────────
+   * Until 2027-01-02 this asserted the route read no city at all (Ryan's 2026-09 ruling). Ryan then asked for Warsaw's
+   * codes to be limited to Warsaw fields, so those two assertions are gone; scripts/promo-warsaw-test.ts runs the routes
+   * and checks the rule itself. US accounts keep all five scopes. */
   {
     const src = readFileSync("src/app/api/promos/create/route.ts", "utf8");
-    t("the create route imports no confinement helper", () =>
-      assert.equal(/from "@\/lib\/cityConfinement"/.test(src), false));
-    t("  …and reads no confined city", () =>
-      assert.equal(/confinedCity/.test(src), false));
     t("  …and all five match scopes stay allowed", () => {
       for (const v of ["ALL_MATCHES", "TOTAL_USAGE", "TIME_PERIOD", "SPECIFIC_FIELDS", "SPECIFIC_MATCHES"]) {
         assert.equal(src.includes(`"${v}"`), true, `${v} missing from the create route`);

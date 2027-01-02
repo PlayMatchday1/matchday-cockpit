@@ -44,6 +44,8 @@ type ListResp = {
   // A city-confined caller (a city manager, 2026-12-10): its city, and how many field- or
   // match-limited codes were left out (promoCityScope.ts).
   scopeCity?: string; hiddenLimited?: number;
+  // Warsaw (2027-01-02): only codes limited to its own fields exist for the account.
+  ownFieldsOnly?: boolean;
 };
 
 type Assembly = { raw: number; distinct: number; total: number; ms: number; complete: boolean };
@@ -160,7 +162,7 @@ export default function PromoCodes() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [justCreated, setJustCreated] = useState<PromoRow[]>([]);
-  const [scopeNote, setScopeNote] = useState<{ city: string; hidden: number; searching: boolean } | null>(null);
+  const [scopeNote, setScopeNote] = useState<{ city: string; hidden: number; searching: boolean; own?: boolean } | null>(null);
 
   const [detailId, setDetailId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -201,7 +203,7 @@ export default function PromoCodes() {
     try {
       const [l, p] = await Promise.all([getList({ bucket: "live", all: 1 }), getList({ bucket: "past", all: 1 })]);
       setLive({ rows: sortByCreatedDesc(l.data), total: l.totalItems, page: 1 });
-      setScopeNote(l.scopeCity ? { city: l.scopeCity, hidden: (l.hiddenLimited ?? 0) + (p.hiddenLimited ?? 0), searching: false } : null);
+      setScopeNote(l.scopeCity ? { city: l.scopeCity, hidden: (l.hiddenLimited ?? 0) + (p.hiddenLimited ?? 0), searching: false, own: l.ownFieldsOnly } : null);
       setPast({ rows: sortByCreatedDesc(p.data), total: p.totalItems, page: 1 });
       setAssembly({
         live: { raw: l.rawCount ?? l.data.length, distinct: l.distinctCount ?? l.data.length, total: l.totalItems, ms: l.elapsedMs ?? 0, complete: l.complete !== false },
@@ -219,7 +221,7 @@ export default function PromoCodes() {
     try {
       const r = await getList({ code: text, page: 1 });
       setSearch({ rows: r.data, total: r.totalItems, page: 1 });
-      setScopeNote(r.scopeCity ? { city: r.scopeCity, hidden: r.hiddenLimited ?? 0, searching: true } : null);
+      setScopeNote(r.scopeCity ? { city: r.scopeCity, hidden: r.hiddenLimited ?? 0, searching: true, own: r.ownFieldsOnly } : null);
       setNowIso(r.nowIso);
       // auto-expand PAST if the search hit there
       if (r.data.some((row) => promoBucket(row, r.nowIso) === "past")) setPastOpen(true);
@@ -336,7 +338,7 @@ export default function PromoCodes() {
               <h1 className="h1">Promo Codes</h1>
               {scopeNote ? (
                 <p className="sub" data-testid="promo-scope" style={{ margin: "4px 0 0", fontSize: 13, color: "#5f6b66" }}>
-                  {`Codes that work in ${cityNameOf(scopeNote.city)}, read only. `}
+                  {scopeNote.own ? `Codes limited to ${cityNameOf(scopeNote.city)} fields.` : `Codes that work in ${cityNameOf(scopeNote.city)}, read only. `}
                   {scopeNote.hidden > 0
                     ? scopeNote.searching
                       ? `${scopeNote.hidden} matching code${scopeNote.hidden === 1 ? " is" : "s are"} limited to other cities' fields or matches, or could not be checked.`
@@ -416,7 +418,7 @@ export default function PromoCodes() {
         onEdit={(row) => { setDetailId(null); setEditing(row); }}
         mayManage={mayManage} noWrite={noWrite}
         onChanged={() => setReloadKey((k) => k + 1)} />}
-      {createOpen && <CreateDrawer onClose={() => setCreateOpen(false)} onCreated={onCreated} />}
+      {createOpen && <CreateDrawer ownFieldsOnly={scopeNote?.own === true} onClose={() => setCreateOpen(false)} onCreated={onCreated} />}
       {editing && <CreateDrawer editing={editing} onClose={() => setEditing(null)} onCreated={onCreated}
         onEdited={(row) => { setEdited((m) => ({ ...m, [row.id]: row })); setReloadKey((k) => k + 1); say(`Saved ${row.code}`); }} />}
       {toast && <div className="toast" data-testid="promo-toast" role="status">{toast}</div>}
@@ -735,7 +737,8 @@ type Form = {
 // ONE drawer for CREATE and EDIT (Phase 18d). The brief was explicit: reuse the create form's
 // fields, validation and Chicago↔UTC helpers rather than author a second set — two copies of a
 // USD-×100 rule or a DST conversion is how they drift apart.
-function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
+function CreateDrawer({ onClose, onCreated, editing, onEdited, ownFieldsOnly = false }: {
+  ownFieldsOnly?: boolean;
   onClose: () => void; onCreated: (row: PromoRow) => void;
   editing?: PromoRow | null; onEdited?: (row: PromoRow) => void;
 }) {
@@ -748,7 +751,7 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
   const mp1 = toChicagoInputs(editing?.matchTimePeriodEnd || endIso);
   // The form holds DOLLARS for USD (the operator's unit); the wire is cents. One ×100, at submit.
   const initialValue = editing ? (editing.discountType === "USD" ? String(editing.discountValue / 100) : String(editing.discountValue)) : "";
-  const [f, setF] = useState<Form>({ code: editing?.code ?? "", type: editing?.discountType ?? "PERCENT", value: initialValue, sD: s0.date, sT: s0.time, eD: e0.date, eT: e0.time, who: editing?.targetUserType ?? "ALL_USERS", which: editing?.targetMatchType ?? "ALL_MATCHES", uses: String(editing?.numberOfUsesPerUser ?? 1), users: (editing?.users ?? []).map((u) => ({ ...u, city: "" })), matches: [], fields: [], mpSD: mp0.date, mpST: mp0.time, mpED: mp1.date, mpET: mp1.time });
+  const [f, setF] = useState<Form>({ code: editing?.code ?? "", type: editing?.discountType ?? "PERCENT", value: initialValue, sD: s0.date, sT: s0.time, eD: e0.date, eT: e0.time, who: editing?.targetUserType ?? "ALL_USERS", which: editing?.targetMatchType ?? (ownFieldsOnly ? "SPECIFIC_FIELDS" : "ALL_MATCHES"), uses: String(editing?.numberOfUsesPerUser ?? 1), users: (editing?.users ?? []).map((u) => ({ ...u, city: "" })), matches: [], fields: [], mpSD: mp0.date, mpST: mp0.time, mpED: mp1.date, mpET: mp1.time });
   const [writeResult, setWriteResult] = useState<{ status: string; fields: { key: string; sent: unknown; got: unknown; landed: boolean }[]; notApplied: string[] } | null>(null);
   /* ── ONE NOTE PER AXIS, BECAUSE THERE ARE TWO AXES ──────────────────────────────────────────
    * This was a single `scopeNote` written by BOTH setWho and setWhich and rendered in exactly one
@@ -901,7 +904,7 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
   };
 
   const WHO_OPTS: TargetUserType[] = ["ALL_USERS", "NEW_USERS", "CHURN_USERS", "SPECIFIC_USERS"];
-  const WHICH_OPTS: TargetMatchType[] = ["ALL_MATCHES", "TOTAL_USAGE", "TIME_PERIOD", "SPECIFIC_FIELDS", "SPECIFIC_MATCHES"];
+  const WHICH_OPTS: TargetMatchType[] = ownFieldsOnly ? ["SPECIFIC_FIELDS"] : ["ALL_MATCHES", "TOTAL_USAGE", "TIME_PERIOD", "SPECIFIC_FIELDS", "SPECIFIC_MATCHES"];
 
   return (
     <div className="scrim" onClick={(e) => { if ((e.target as HTMLElement).classList.contains("scrim")) onClose(); }}>
@@ -913,7 +916,8 @@ function CreateDrawer({ onClose, onCreated, editing, onEdited }: {
           <div className="fgrid one">
             <label className="fld"><span className="lb">CODE <span className="req">*</span></span>
               <input className="mono" data-testid="f-code" value={f.code} placeholder="e.g. augweekend" autoComplete="off" aria-invalid={dupe.state === "taken"} onChange={(e) => set({ code: e.target.value })} />
-              {dupe.state === "taken" ? <span className="dupe" data-testid="f-dupe"><b>{dupe.existing?.code}</b> already exists — ID {dupe.existing?.id}, {dupe.existing?.state}. Pick another.</span>
+              {dupe.state === "taken" && !dupe.existing ? <span className="dupe" data-testid="f-dupe">That code name is taken. Pick another.</span>
+               : dupe.state === "taken" ? <span className="dupe" data-testid="f-dupe"><b>{dupe.existing?.code}</b> already exists — ID {dupe.existing?.id}, {dupe.existing?.state}. Pick another.</span>
                : dupe.state === "checking" ? <span className="help" data-testid="f-checking">Checking availability…</span>
                : dupe.state === "free" ? <span className="help ok" data-testid="f-free">Available. Stored exactly as typed (case is kept).</span>
                : dupe.state === "inconclusive" ? <span className="help" data-testid="f-inconclusive">Too many similar codes to check here — the server will reject a duplicate on save.</span>
@@ -1107,12 +1111,14 @@ function FieldPicker({ selected, onChange }: { selected: PickedField[]; onChange
   /* THE CALLER'S OWN CITY, WHEN THEY HAVE ONE. Null for everybody else, and everybody else's
    * picker is byte-for-byte what it was. */
   const [defaultCity, setDefaultCity] = useState<string | null>(null);
+  const [ownOnly, setOwnOnly] = useState(false);
   useEffect(() => { (async () => {
     try { const res = await authFetch(`/api/promos/fields`); const j = await res.json();
       if (!res.ok) setErr(j.error || "couldn't load fields");
       else {
         setData((j.fields ?? []).map((f: Record<string, unknown>) => ({ id: Number(f.id), title: String(f.title), city: String(f.city) })));
         setDefaultCity(typeof j.defaultCity === "string" && j.defaultCity ? j.defaultCity : null);
+        setOwnOnly(j.ownFieldsOnly === true);
       }
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); }
   })(); }, []);
@@ -1129,8 +1135,8 @@ function FieldPicker({ selected, onChange }: { selected: PickedField[]; onChange
   const toggle = (fl: PickedField) => selected.some((s) => s.id === fl.id) ? onChange(selected.filter((s) => s.id !== fl.id)) : onChange([...selected, fl]);
   return (
     <div className="pk" data-testid="field-picker">
-      <input className="pk-search" data-testid="field-search" placeholder={defaultCity ? `Showing ${defaultCity} — type to search every city` : "Filter fields by name or city"} value={q} onChange={(e) => setQ(e.target.value)} />
-      {defaultCity && !term && (
+      <input className="pk-search" data-testid="field-search" placeholder={ownOnly ? `Filter ${defaultCity} fields` : defaultCity ? `Showing ${defaultCity} — type to search every city` : "Filter fields by name or city"} value={q} onChange={(e) => setQ(e.target.value)} />
+      {defaultCity && !term && !ownOnly && (
         <div className="pk-empty" data-testid="field-default-note" style={{ padding: "4px 0 0" }}>
           {defaultCity} fields by default. Search to reach any other city.
         </div>

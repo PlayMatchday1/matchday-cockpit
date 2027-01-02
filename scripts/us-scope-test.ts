@@ -2,8 +2,10 @@ import "server-only";
 /* US COUNTS LEAVE WARSAW OUT (Ryan, 2027-01-02): lib/usScope. A match, field and spot by the match's city, a player by
  * their own city, and both for who played. Made-up rows, no network. */
 import { checks } from "./lib-fake-supabase";
-import { usCells, usProfile, usProfiles, cellsOf, NOTHING_LEFT_OUT, type CohortCell } from "../src/lib/usScope";
+import { usCells, usProfile, usProfiles, usDeclared, offUsNames, cellsOf, NOTHING_LEFT_OUT, type CohortCell } from "../src/lib/usScope";
 import type { ProfileRow } from "../src/lib/growthFromViews";
+import { summarize, type HealthMatch } from "../src/lib/healthModel";
+import { cityObjectAccount, accountMoney } from "../src/lib/cityAccount";
 const t = checks("us-scope");
 const P = (id: number, ev: string[], over: Partial<ProfileRow> = {}): ProfileRow => {
   const at = ev.map((e) => e.split("|")), cc: Record<string, number> = {}; for (const a of at) cc[a[1]] = (cc[a[1]] ?? 0) + 1;
@@ -24,4 +26,14 @@ const count = (ps: ProfileRow[]): CohortCell[] => { const m = new Map<string, Co
 const all = [austin, ny, elp, warsaw, warsawInUs, usInWarsaw, both], sorted = (c: CohortCell[]) => c.map((x) => JSON.stringify(x)).sort();
 t.is("retention after taking people off equals retention counted without them", sorted(usCells(count(all), all.filter((p) => usProfile(p, off) !== p), off)), sorted(count(usProfiles(all, off))));
 t.yes("  control: it was different before", JSON.stringify(sorted(count(all))) !== JSON.stringify(sorted(count(usProfiles(all, off)))));
+// Sign-ups, judged by the declared city: the daily view has the name.
+const names = offUsNames(off);
+t.is("a Warsaw sign-up is out; US, unknown and blank ones stay", ["Warsaw", " warsaw ", "Austin", "New York", "Somewhere", "", null].map((c) => usDeclared(c, names)), [false, false, true, true, true, true, true]);
+// The phone app's Health: "All cities" is the US, and Warsaw keeps its own row.
+const hm = (id: number, city: string, isCancelled: boolean) => ({ id, startDateUtc: "2026-12-10T20:00:00.000Z", startDate: "2026-12-10T20:00:00.000Z", endDate: "2026-12-10T21:00:00.000Z", isCancelled, fieldId: id, field: { title: `F${id}`, city: { name: city } } }) as unknown as HealthMatch;
+const inputs = { updatedAtOf: new Map(), stored: new Map(), logged: new Set<number>() }, now = Date.parse("2027-01-02T00:00:00Z");
+const h = summarize("2026-12-01", "2026-12-31", [hm(1, "Austin", false), hm(2, "Austin", false), hm(3, "Warsaw", false)], inputs, now);
+t.is("Health: the total is the US matches, and Warsaw is still listed", [h.total.played, h.cities.map((c) => [c.city, c.played]).sort()], [2, [["Austin", 2], ["Warsaw", 1]]]);
+t.is("  a Warsaw-only answer keeps its own total", summarize("2026-12-01", "2026-12-31", [hm(3, "Warsaw", false)], inputs, now).total.played, 1);
+t.is("a match's price follows its city, by the name alone", [accountMoney(4900, cityObjectAccount({ name: "Warsaw" })), accountMoney(1299, cityObjectAccount({ name: "Austin" }))], ["49.00 zł", "$12.99"]);
 t.done();

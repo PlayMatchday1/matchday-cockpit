@@ -10,6 +10,7 @@
  * field list falls back to every venue in range and says so. */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { loadOffUs } from "./usScope";
 import { buildPeople, isScrubbed, type FieldRow, type Person, type Winback } from "./churnModel";
 
 type Row = Record<string, unknown>;
@@ -40,7 +41,9 @@ async function buildBase(sb: SupabaseClient): Promise<Base> {
   const rows = await all<FieldRow & { refreshed_at: string }>((f, t) =>
     sb.from("churn_player_field").select("person_id, venue_key, venue_label, city, matches, managed, booking_cents, membership_cents, first_played, last_played, ever_member, refreshed_at")
       .order("person_id").order("venue_key").range(f, t));
-  const people = buildPeople(rows.map((r) => ({ ...r, booking_cents: Number(r.booking_cents), membership_cents: Number(r.membership_cents) })));
+  // US only (Ryan, 2027-01-02, lib/usScope): a Warsaw player is not here, and a US player's Warsaw play is not counted.
+  const off = await loadOffUs(sb, new Set(rows.flatMap((r) => r.city ?? [])));
+  const people = buildPeople(rows.filter((r) => !off.players.has(Number(r.person_id)) && !off.cities.has(r.city ?? "")).map((r) => ({ ...r, booking_cents: Number(r.booking_cents), membership_cents: Number(r.membership_cents) })));
   const refreshedAt = rows.reduce<string | null>((a, r) => (!a || r.refreshed_at > a ? r.refreshed_at : a), null);
 
   const contact = new Map<number, Contact>();

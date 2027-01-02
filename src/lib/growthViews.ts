@@ -50,7 +50,7 @@ export type CohortMatrixPayload = {
 
 /* EVERY COHORT CELL, US ONLY (lib/usScope). The view is added up already, so the people who are not in a US count
  * (and the off-US months of one who is) are read from their profiles and taken back off it. */
-const PROFILE = "user_id, first_match_date, first_match_month, first_match_city, first_match_field_title, first_match_field_id, last_match_date, last_match_city, last_match_field_title, last_match_field_id, matches_played, city_counts, ev";
+export const PROFILE = "user_id, first_match_date, first_match_month, first_match_city, first_match_field_title, first_match_field_id, last_match_date, last_match_city, last_match_field_title, last_match_field_id, matches_played, city_counts, ev";
 async function usCohorts(sb: SupabaseClient): Promise<{ cells: CohortCell[]; off: OffUs; touched: ProfileRow[] }> {
   const cells = await selectAllRange<CohortCell>((from, to) => sb.from("growth_cohort_matrix").select("first_match_month, age, city, players")
     .order("first_match_month").order("age").order("city").range(from, to));
