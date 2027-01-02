@@ -2,6 +2,7 @@
 --
 -- APPLIED by Ryan on 2027-01-02: 2,746 rows before and after, security_invoker still on (Ryan's result). Read back
 -- the same day: 2,746 rows, none from Warsaw, same column order as mdapi_subscriptions, 192 members in each list.
+-- Ryan checked the live definition against this file the same day: it matches.
 -- 0235's definition with one condition added at the end:
 -- a city on its own Stripe account (raw.cityStripeAccountId, stamped by the subscriptions sync; lib/cityAccount)
 -- is left out. A row without the stamp is US, except Warsaw.

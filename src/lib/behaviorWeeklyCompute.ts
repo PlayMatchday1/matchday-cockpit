@@ -74,11 +74,14 @@ import { normalizeDeclared, normalizeMatchCity, UNASSIGNED_CITY } from "@/lib/gr
  * canonicalVenueName is the SAME function the monthly path calls, not a second map, so the two
  * agree by construction rather than by being kept in step. */
 import { canonicalVenueName } from "@/lib/venueResolver";
+import { loadOffUs, NOTHING_LEFT_OUT } from "@/lib/usScope";
 
 
 export type WeekPoint = { w: string; registrations: number; newPlayers: number; totalPlayers: number; spots: number };
 
-export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js").SupabaseClient, qs: URLSearchParams): Promise<Response> {
+export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js").SupabaseClient, qs: URLSearchParams,
+  /** Only for the Warsaw account's own screens: nothing is left out. */
+  everyCity = false): Promise<Response> {
   const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
   const start = qs.get("start");
   const end = qs.get("end");
@@ -200,6 +203,11 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
      * the same rows the monthly grain counts (0208): one per PERSON at their earliest signup, with
      * staff, @matchday.com and fake accounts already out. No exclusion is re-applied here — a second
      * copy of the rule is how the two grains drifted apart. Only completed signups count. */
+    /* US ONLY (lib/usScope), the monthly grain's own rule: a registration by its declared city, a player by their own
+     * city and the match's, spots by the match's. growth_play_dims has every city anyone has played in. */
+    const played = everyCity ? [] : await selectAll<Record<string, unknown>>(() => sb.from("growth_play_dims").select("city_identifier, match_month, field_title, field_id")
+      .gte("match_month", first.slice(0, 7)).order("match_month").order("city_identifier").order("field_title").order("field_id"));
+    const offUs = everyCity ? NOTHING_LEFT_OUT : await loadOffUs(sb, played.map((r) => String(r.city_identifier ?? "")));
     const users = await selectAll<Record<string, unknown>>(() =>
       sb.from("growth_registration")
         .select("user_id, completed_sign_up_at, declared_city_raw")
@@ -210,6 +218,7 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
     const regByWeek = new Map<string, number>();
     const regByWeekCity = new Map<string, Map<string, number>>();
     for (const u of users) {
+      if (offUs.players.has(Number(u.user_id))) continue;
       /* CHICAGO DAY FIRST, then the bucket. The window test uses the DAY, because a window is a day
        * range; the bucket test is separate and can legitimately exclude a row a window includes. */
       const regDay = chicagoYmd(String(u.completed_sign_up_at));
@@ -254,6 +263,7 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
      * and never a pitch, so a per-field registration figure would be invented. */
     const matchField = new Map<number, string>();
     for (const m of matches) {
+      if (offUs.cities.has(String(m.city_identifier ?? ""))) continue;
       const day = wallClockYmd(String(m.start_date));
       /* THE DAY IS RECORDED BEFORE THE AXIS GUARD. A window can legitimately reach outside the
        * displayed axis - the previous period's matched window does exactly that - and dropping the
@@ -337,14 +347,15 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
           const wField = matchField.get(Number(p.match_api_id)) ?? "";
           windowSpec.forEach((wd, wi) => {
             if (dayOfMatch0 >= wd.from && dayOfMatch0 <= wd.to) {
-              winActive[wi].add(uid0);
+              const isUs = !offUs.players.has(uid0);
+              if (isUs) winActive[wi].add(uid0);
               winSpots[wi] += 1;
               if (wCity) {
-                addTo(winActiveCity[wi], wCity, uid0);
+                if (isUs) addTo(winActiveCity[wi], wCity, uid0);
                 bump(winSpotsCity[wi], wCity);
               }
               if (wField) {
-                addTo(winActiveField[wi], wField, uid0);
+                if (isUs) addTo(winActiveField[wi], wField, uid0);
                 bump(winSpotsField[wi], wField);
               }
             }
@@ -354,6 +365,7 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
         if (!w) continue;
         const city = matchCity.get(Number(p.match_api_id)) ?? "";
         const uid = Number(p.user_id);
+        const isUs = !offUs.players.has(uid);
 
         spotsByWeek.set(w, (spotsByWeek.get(w) ?? 0) + 1);
         if (city) {
@@ -361,10 +373,10 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
           m.set(w, (m.get(w) ?? 0) + 1); spotsByWeekCity.set(city, m);
         }
         // TOTAL PLAYERS IS DISTINCT PEOPLE, not spots — one player on three matches is one.
-        (activeByWeek.get(w) ?? activeByWeek.set(w, new Set()).get(w)!).add(uid);
+        if (isUs) (activeByWeek.get(w) ?? activeByWeek.set(w, new Set()).get(w)!).add(uid);
         if (city) {
           const cm = activeByWeekCity.get(city) ?? new Map<string, Set<number>>();
-          (cm.get(w) ?? cm.set(w, new Set()).get(w)!).add(uid);
+          if (isUs) (cm.get(w) ?? cm.set(w, new Set()).get(w)!).add(uid);
           activeByWeekCity.set(city, cm);
         }
         const field = matchField.get(Number(p.match_api_id)) ?? "";
@@ -372,7 +384,7 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
           const fm = spotsByWeekField.get(field) ?? new Map<string, number>();
           fm.set(w, (fm.get(w) ?? 0) + 1); spotsByWeekField.set(field, fm);
           const fa = activeByWeekField.get(field) ?? new Map<string, Set<number>>();
-          (fa.get(w) ?? fa.set(w, new Set()).get(w)!).add(uid);
+          if (isUs) (fa.get(w) ?? fa.set(w, new Set()).get(w)!).add(uid);
           activeByWeekField.set(field, fa);
         }
       }
@@ -397,6 +409,7 @@ export async function behaviorWeeklyResponse(sb: import("@supabase/supabase-js")
         .order("user_id"),
     );
     for (const f of firsts) {
+      if (offUs.players.has(Number(f.user_id)) || offUs.cities.has(String(f.first_match_city ?? ""))) continue;
       const day = String(f.first_match_date);
       const city = normalizeMatchCity(String(f.first_match_city ?? ""));
       const field = canonicalVenueName(String(f.first_match_field_title ?? ""));

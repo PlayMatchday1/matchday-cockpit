@@ -132,11 +132,11 @@ export default function MobileAppBar() {
           carry a proper 44px target would otherwise be padded to 56. Three stacked bands is a
           budget, and that one spent 12px on nothing. */}
       <div
-        className="sticky top-0 z-[12] flex items-center border-b px-3"
+        className="sticky z-[12] flex items-center border-b px-3"
         /* minHeight INCLUDES the padding under border-box, so a bare 44px here gave a 44px TOTAL
            on a notched phone: 59px of inset and a 36px band squeezed inside it. The band under the
            inset is 44px because the inset is added to it. */
-        style={{ background: "#f8faf9", borderColor: "#e6ebe8", paddingTop: "var(--sat)",
+        style={{ top: "var(--va-h)", background: "#f8faf9", borderColor: "#e6ebe8", paddingTop: "var(--sat)",
           minHeight: "calc(44px + var(--sat))" }}
       >
         {hasSiblings ? (

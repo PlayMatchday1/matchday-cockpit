@@ -373,7 +373,7 @@ function SnapshotStrip({ snapshot }: { snapshot: Snapshot | null }) {
       k: "Monthly players",
       v: snapshot.monthlyPlayers.toLocaleString("en-US"),
       u: "unique players",
-      title: `Distinct real players (user_is_fake_player = false) in non-cancelled matches with start_date in ${mo}, month-to-date.`,
+      title: `Distinct real players (user_is_fake_player = false) with a US home city, in non-cancelled US matches with start_date in ${mo}, month-to-date.`,
     });
   if (snapshot.activeMembers != null)
     cells.push({
@@ -396,7 +396,7 @@ function SnapshotStrip({ snapshot }: { snapshot: Snapshot | null }) {
       // "this month", so the tile agrees with the header above it and with its three neighbours.
       u: "this month",
       title:
-        "Distinct mapped field IDs (fin_venue_fields) with a non-cancelled match dated this " +
+        "Distinct mapped US field IDs (fin_venue_fields) with a non-cancelled match dated this " +
         "calendar month, 1st to today — scheduled as well as ran. Counts pitches, not venues: " +
         "Soccer Central's three fields count as three." +
         (snapshot.activeFieldsUnmapped

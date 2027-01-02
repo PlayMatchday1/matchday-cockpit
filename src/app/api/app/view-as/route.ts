@@ -9,61 +9,23 @@
 // unconfined admin, or a 403. A non-admin is refused here and at every other route that sees the
 // header.
 
-import { randomUUID } from "node:crypto";
-import { resolveSessionUser } from "@/lib/adminAuth";
-import { type SupabaseClient } from "@supabase/supabase-js";
-import { confinedCity } from "@/lib/cityConfinement";
-import { cityNameFor } from "@/lib/cityScope";
-import { appAccess } from "@/lib/appModel";
 import { reviewMasked } from "@/lib/reviewAccount";
-import { canViewAs, claimsForStop, issueViewAs, VIEW_AS_ADMINS_ONLY, VIEW_AS_HEADER, VIEW_AS_INVALID } from "@/lib/viewAs";
+import { claimsForStop, issueViewAs, VIEW_AS_HEADER, VIEW_AS_INVALID } from "@/lib/viewAs";
+import { describe, labelOf, logViewAs, realAdmin, str, viewAsPeople, type Row } from "@/lib/viewAsStart";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const SOURCE = "Staff app · View as";
-type Row = Record<string, unknown>;
-
-const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
-const nameOf = (r: Row) => str(r.full_name) ?? str(r.email) ?? String(r.id);
-const ROLE: Record<string, string> = { operator: "Operations", confined: "Operations, one city", city_manager: "City manager", none: "No Match Ops access" };
-
-/** "Garrett Suits (Austin)"; an unconfined account has no city in brackets. */
-function labelOf(r: Row): { name: string; city: string | null; label: string } {
-  const raw = str(r.city_identifier);
-  const city = raw ? cityNameFor(confinedCity(r)) ?? raw : null;
-  const name = nameOf(r);
-  return { name, city, label: city ? `${name} (${city})` : name };
-}
-
-function describe(r: Row) {
-  const l = labelOf(r);
-  const a = appAccess(r, confinedCity(r));
-  return {
-    id: String(r.id), name: l.name, email: str(r.email), city: l.city, label: l.label,
-    role: r.is_admin === true ? "Admin" : ROLE[a.tier], tier: a.tier,
-  };
-}
-
-async function realAdmin(req: Request) {
-  const r = await resolveSessionUser(req, { ignoreViewAs: true });
-  if (!r.ok) return r;
-  if (!canViewAs(r.row)) return { ok: false as const, status: 403, error: VIEW_AS_ADMINS_ONLY };
-  return r;
-}
+const FROM = { source: "Staff app · View as", endpoint: "/api/app/view-as" };
 
 const envOf = (v: unknown) => (v === "staging" ? "staging" : "production");
 
 async function getRoute(req: Request) {
   const a = await realAdmin(req);
   if (!a.ok) return Response.json({ error: a.error }, { status: a.status });
-  const q = await a.supabase.from("app_users").select("*");
-  if (q.error) return Response.json({ error: q.error.message }, { status: 500 });
-  const users = (q.data as Row[])
-    .filter((r) => r.is_service_account !== true && String(r.id) !== String(a.row.id) && str(r.email))
-    .map(describe)
-    .sort((x, y) => x.name.localeCompare(y.name));
-  return Response.json({ users }, { headers: { "Cache-Control": "no-store" } });
+  const q = await viewAsPeople(a);
+  if ("error" in q) return Response.json({ error: q.error }, { status: 500 });
+  return Response.json(q, { headers: { "Cache-Control": "no-store" } });
 }
 
 // The review account is never an admin, so this answers it 403; wrapped like every app GET.
@@ -90,7 +52,7 @@ export async function POST(req: Request) {
   try {
     await logViewAs(a, "POST", envOf(body?.env), { viewAs: viewing.label, targetId }, [
       { key: "viewAs", field: "View as", before: null, after: `${viewing.label} · ${viewing.role}` },
-    ], now);
+    ], now, FROM);
   } catch (e) {
     return Response.json({ error: `View as was not started: change_log refused it (${e instanceof Error ? e.message : String(e)}).` }, { status: 500 });
   }
@@ -112,23 +74,9 @@ export async function DELETE(req: Request) {
   try {
     await logViewAs(a, "DELETE", envOf(body?.env), { viewAs: label, targetId: c.t, reason, startedAt: new Date(c.s).toISOString() }, [
       { key: "viewAs", field: "View as", before: label, after: `ended (${reason === "exit" ? "Exit" : reason === "relaunch" ? "app relaunched" : "4 hours up"}) after ${minutes} min` },
-    ], now);
+    ], now, FROM);
   } catch (e) {
     return Response.json({ error: `The stop was not logged: ${e instanceof Error ? e.message : String(e)}` }, { status: 500 });
   }
   return Response.json({ stopped: true, viewAs: label, minutes });
-}
-
-async function logViewAs(
-  a: { row: Row; email: string; supabase: SupabaseClient }, method: string, env: string, body: Record<string, unknown>,
-  changes: { key: string; field: string; before: unknown; after: unknown }[], now: number,
-) {
-  // A direct insert (not recordWrite: there is no MatchDay write to read back, and the shared store
-  // drops insert errors). An error is thrown so the caller refuses rather than run an unlogged View as.
-  const w = await a.supabase.from("change_log").insert({
-    save_id: randomUUID(), created_at: new Date(now).toISOString(), actor_name: nameOf(a.row), actor_email: a.email,
-    source: SOURCE, env, match_id: null, match_name: null, method, endpoint: "/api/app/view-as",
-    request_body: body, outcome: "landed", server_said: null, changes,
-  });
-  if (w.error) throw new Error(w.error.message);
 }

@@ -14,6 +14,7 @@
 import { useEffect, useState } from "react";
 import type { Firestore } from "firebase/firestore";
 import { supabase } from "@/lib/supabase";
+import { viewingAs } from "@/lib/viewAsBrowser";
 import { signInForMatchChats } from "@/lib/firebaseClient";
 import type { FirebaseTokenResponse } from "@/lib/matchChats";
 
@@ -96,7 +97,9 @@ export function useFirebaseSession(): FirebaseSessionState {
   useEffect(() => {
     subscribers.add(setState);
     setState(cached);
-    if (cached.status === "idle") {
+    // During a View as the browser never opens Firebase: it would be on the admin's own sign-in. ChatPane reads the
+    // Clubhouse's route instead, which checks the viewed person's city.
+    if (cached.status === "idle" && !viewingAs()) {
       inflight = inflight ?? bootstrap();
     }
     return () => {

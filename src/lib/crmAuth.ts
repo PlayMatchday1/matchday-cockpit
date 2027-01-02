@@ -15,7 +15,7 @@ import "server-only";
 import { timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { confinedCity, assertConfinedRoute } from "./cityConfinement";
-import { applyViewAs, VIEW_AS_HEADER, VIEW_AS_ADMINS_ONLY } from "./viewAs";
+import { applyViewAs, viewAsToken, VIEW_AS_ADMINS_ONLY } from "./viewAs";
 import { isOpsAdmin, withOpsLead } from "./opsLead";
 
 export type CrmAuthOk = {
@@ -82,7 +82,7 @@ export async function authenticateCrm(req: Request): Promise<CrmAuthResult> {
   const cronSecret = process.env.CRON_SECRET;
   if (cronSecret && constantTimeMatch(token, cronSecret)) {
     // Cron is not a person and cannot View as anyone.
-    if (req.headers.get(VIEW_AS_HEADER)) return { ok: false, status: 403, error: VIEW_AS_ADMINS_ONLY };
+    if (viewAsToken(req)) return { ok: false, status: 403, error: VIEW_AS_ADMINS_ONLY };
     const sb = createClient(supabaseUrl, serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });

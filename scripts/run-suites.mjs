@@ -432,6 +432,12 @@ const NODE_SUITES = [
   "scripts/members-page-test.ts",
   // Warsaw on the Members page: złoty amounts, the first price, what an end may claim, and who may change it.
   "scripts/warsaw-members-test.ts",
+  // Who can change staff rights: every route that writes app_users is called by each kind of non-admin.
+  "scripts/app-users-writers-test.ts",
+  // View as on the website: read only on the server, two hours, logged, and nothing read as the admin.
+  "scripts/view-as-web-test.ts",
+  // US player counts leave Warsaw out, by the right city for each thing.
+  "scripts/us-scope-test.ts",
   "scripts/promo-edit-model-test.ts",
   // The 🎥 name transform — a MatchDay match-name write that reaches players in the live app.
   "scripts/veo-name-sync-test.ts",

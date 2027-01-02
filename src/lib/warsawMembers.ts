@@ -8,6 +8,7 @@
  * off, and is never used. DATES are UTC instants printed in the member's own time zone.
  *
  * TWO KINDS OF MEMBER. A card member renews on their own date. A BLIK month is paid once and ends. */
+import { isStripeRefusal, PAST_DUE_END } from "./endMembershipWords";
 import { accountMoney } from "./cityAccount";
 import { csvCell, durationLabel, personTag, strikesLabel, type Chip, type Fact, type MemberRow, type NextCell, type PersonTag } from "./membersPageModel";
 
@@ -205,7 +206,7 @@ export function paidLabel(m: readonly PaidMonth[]): string {
 export function endCopy(r: WarsawRow, name: string, now: number): string {
   const first = name.split(" ")[0] || "This member";
   const paid = r.periodEnd && !isPastDueW(r) && !isWaiting(r) ? ` ${first} paid to ${dayNear(r.periodEnd, r.timeZone, now)} and is not refunded automatically.` : " Nothing is refunded automatically.";
-  return `${isBlik(r) ? "" : "Cancels the card membership in Stripe immediately. "}Member pricing stops today.${paid}`;
+  return `${isBlik(r) ? "" : "Cancels the card membership in Stripe immediately. "}Member pricing stops today.${paid}${!isBlik(r) && isPastDueW(r) ? ` ${PAST_DUE_END}` : ""}`;
 }
 export type WResult = { title: string; facts: Fact[]; allGood: boolean; note?: string };
 /** WHAT THE BACKEND SAYS STRIPE DID, AND NOTHING MORE. `true` comes back only once Stripe has answered that the
@@ -237,8 +238,7 @@ export function endResult(a: EndAnswer, m: { blik: boolean; stripeId: string | n
   return { title: not, allGood: false, facts: [{ who: "MatchDay", state: "bad", text: a.kind === "nothing" ? "Found no membership to end. Nothing was changed." : a.message }] };
 }
 export const shortId = (id: string) => (id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-3)}` : id);
-/** The refusal inside a rejected write's body, read from its error code. The body may be cut short, so no JSON.parse. */
-export const isStripeRefusal = (status: number, body: string): boolean => status === 409 && /"errorCode"\s*:\s*"MEMBERSHIP_NOT_ENDED"/.test(body);
+export { isStripeRefusal };
 
 /** A card member's price change. MatchDay's row is read back. MatchDay does not pass on a Stripe refusal for this
  *  one (updateUserSubscriptionPrice, subscriptions.service.ts:1666 at 4d24b12f), so Stripe is never claimed. */

@@ -15,6 +15,8 @@ import { useCrmUnreadCount } from "@/lib/useCrmUnreadCount";
 import { useCrmAwaitingCount } from "@/lib/useCrmAwaitingCount";
 import { useFaviconUnreadDot } from "@/lib/useFaviconUnreadDot";
 import UnreadCountCircle from "@/components/UnreadCountCircle";
+import { isConfined } from "@/lib/cityConfinement";
+import { useViewing, ViewAsList } from "@/components/ViewAs";
 
 type Tab = {
   href: string;
@@ -140,11 +142,12 @@ export default function TopNav() {
     // z-[35]: above the rails (z-30) so content and rail scroll under it, below every scrim and
     // drawer (z-40 and up) so a modal still covers the nav.
     <header
-      className="sticky top-0 z-[35] hidden bg-deep-green text-cream md:block"
-      style={{ paddingTop: "env(safe-area-inset-top)" }}
+      className="sticky z-[35] hidden bg-deep-green text-cream md:block"
+      // Under the View as bar when there is one (--va-h, 0 otherwise); the bar then pays the notch.
+      style={{ top: "var(--va-h)", paddingTop: "var(--sat)" }}
     >
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <div className="flex items-center justify-between gap-2 sm:gap-4" style={{ height: "var(--nav-h)" }}>
+        <div className="flex items-center justify-between gap-2 sm:gap-4" style={{ height: "calc(var(--nav-h) - var(--va-bar))" }}>
           <Link href="/home" className="flex shrink-0 items-center gap-2">
             {/* Inlined SVG (fill=currentColor) tinted with the header's `mint`
                 accent token via text-mint; 22px tall, width auto. The svg
@@ -181,6 +184,7 @@ export default function TopNav() {
             <UserMenu
               name={displayName(appUser)}
               isAdmin={isAdmin}
+              showViewAs={isAdmin && !isConfined(appUser)}
               adminActive={adminActive}
               pathname={pathname}
               canAccessSecondary={(page: PageName) => canAccess(appUser, page)}
@@ -259,6 +263,7 @@ function PrimaryLink({
 function UserMenu({
   name,
   isAdmin,
+  showViewAs,
   adminActive,
   pathname,
   canAccessSecondary,
@@ -267,6 +272,7 @@ function UserMenu({
 }: {
   name: string;
   isAdmin: boolean;
+  showViewAs: boolean;
   adminActive: boolean;
   pathname: string | null;
   canAccessSecondary: (page: PageName) => boolean;
@@ -301,6 +307,9 @@ function UserMenu({
     canAccessSecondary(t.page),
   );
   const showAdmin = isAdmin;
+  const viewing = useViewing();
+  const [picking, setPicking] = useState(false);
+  useEffect(() => { if (!open) setPicking(false); }, [open]);
 
   return (
     <div ref={ref} className="relative shrink-0">
@@ -385,6 +394,12 @@ function UserMenu({
               SMS Log
             </Link>
           )}
+          {showViewAs && !viewing && (
+            <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={picking} data-testid="view-as-open" onClick={() => setPicking((p) => !p)}
+              className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-sm transition hover:bg-[#e8f7ef] ${picking ? "bg-[#e8f7ef]" : ""}`}>
+              View as <span aria-hidden className="text-xs text-[#82948d]">›</span>
+            </button>
+          )}
           {(visibleSecondary.length > 0 || showAdmin) && (
             <div aria-hidden className="my-1 h-px bg-cream-line" />
           )}
@@ -401,6 +416,11 @@ function UserMenu({
           </button>
           <div aria-hidden className="my-1 h-px bg-cream-line" />
           <BuildStamp />
+        </div>
+      )}
+      {open && picking && !viewing && (
+        <div role="menu" aria-label="View as" className="absolute right-[212px] top-[125px] z-20 w-[242px] rounded border border-[#dde5e1] bg-white shadow-[0_6px_18px_rgba(0,0,0,0.14)]">
+          <ViewAsList />
         </div>
       )}
     </div>

@@ -18,6 +18,7 @@
 // No pipeline card is bound to a field yet (0 of 27 in Confirmed), so the first thing anybody sees
 // here is the empty state. It says how a plan starts rather than sitting blank.
 
+import { readStaff } from "@/lib/staffClient";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
@@ -148,7 +149,7 @@ export default function LaunchIndex() {
          * launch_plan_disabled_at would 42703 the whole query and take the page down until the
          * migration runs; an absent column reads as undefined, which is "not removed". */
         supabase.from("fin_venues").select("*").in("id", venueIds),
-        supabase.from("app_users").select("id, full_name, email"),
+        readStaff().then((data) => ({ data }), () => ({ data: [] })),
         loadTasksForVenues(venueIds),
       ]);
       if (venuesRes.error) throw new Error(venuesRes.error.message);

@@ -6,6 +6,7 @@
 // so there is no server route to maintain. Reloads on mount and on
 // window focus (pull-on-focus is enough — realtime is optional).
 
+import { readStaff } from "@/lib/staffClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import {
@@ -103,14 +104,8 @@ export function useKanbanBoard(boardType: BoardType): KanbanApi {
         setChecklists({});
       }
 
-      const ownersRes = await supabase
-        .from("app_users")
-        .select("id, email, full_name")
-        .eq("is_admin", true)
-        .order("full_name", { ascending: true, nullsFirst: false });
-      if (!ownersRes.error) {
-        setOwners((ownersRes.data ?? []) as KanbanOwner[]);
-      }
+      const staff = await readStaff().catch(() => null);
+      if (staff) setOwners(staff.filter((u) => u.is_admin) as KanbanOwner[]);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

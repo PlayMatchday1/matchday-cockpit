@@ -8,6 +8,7 @@
 import "server-only";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { applyViewAs } from "./viewAs";
 import { CONFINED_ERROR, isConfined } from "./cityConfinement";
 
 export type CitiesAuthOk = { ok: true; email: string; supabase: SupabaseClient };
@@ -45,18 +46,20 @@ export async function authenticateLifecycle(
   });
   const appUser = await sb
     .from("app_users")
-    .select("is_admin, can_access_lifecycle, city_identifier")
+    .select("*")
     .ilike("email", email)
     .maybeSingle();
   if (appUser.error || !appUser.data) {
     return { ok: false, status: 403, error: "Not a cockpit user" };
   }
-  if (appUser.data.is_admin !== true && appUser.data.can_access_lifecycle !== true) {
+  const va = await applyViewAs(req, sb, appUser.data as Record<string, unknown>, email);
+  if (!va.ok) return { ok: false, status: va.status, error: va.error };
+  if (va.row.is_admin !== true && va.row.can_access_lifecycle !== true) {
     return { ok: false, status: 403, error: "Player Lifecycle access required" };
   }
   /* A CITY-CONFINED ACCOUNT IS REFUSED (Ryan, 2026-11-02), as /api/lifecycle/behavior-weekly already
    * refuses it: these routes return company-wide figures and filter by no city. The staff app's
    * Players route reads the same computations after its own gate and filters to the account's city. */
-  if (isConfined(appUser.data)) return { ok: false, status: 403, error: CONFINED_ERROR };
-  return { ok: true, email, supabase: sb };
+  if (isConfined(va.row)) return { ok: false, status: 403, error: CONFINED_ERROR };
+  return { ok: true, email: va.email, supabase: sb };
 }

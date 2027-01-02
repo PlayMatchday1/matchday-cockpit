@@ -24,6 +24,7 @@ import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { envBadge } from "@/lib/matchEnvBadge";
 import { centsFromDollars, dollarsFromCents, priceRefusal, endRefusal } from "@/lib/membershipAdminModel";
 import { strikeControl, strikeReasonLabel, removalEffect, STRIKE_LIMIT } from "@/lib/playerLookupModel";
+import { PAST_DUE_END } from "@/lib/endMembershipWords";
 import { attemptsLabel, failureReason, stripeLine as stripePastDueLine, type PastDue } from "@/lib/pastDue";
 import {
   TABS, dayCT, dateCT, usd, trimPct, strikesLabel, scheduledEnd, endConfirmCopy, pageList, rangeLabel,
@@ -709,12 +710,13 @@ function EndDialog({ row, cancelling, end, onClose, onResult }: { row: ViewRow; 
     try {
       const r = await authFetch(`/api/matchday/${ENV}/memberships/${row.membershipId}/end`, { method: "POST", body: JSON.stringify({ playerId: row.userId, reason: reason.trim(), playerName: row.name, source: "Members" }) });
       const j = await r.json().catch(() => ({}));
-      onResult(r.ok ? factsFromVerdict("end", j, { reason }) : { title: "Membership not ended", facts: [{ who: "MatchDay", state: j.ambiguous ? "unknown" : "bad", text: j.error ?? `HTTP ${r.status}` }], allGood: false });
+      onResult(r.ok ? factsFromVerdict("end", j, { reason }) : { title: "Membership not ended", facts: [{ who: j.stripeRefused ? "Stripe" : "MatchDay", state: j.ambiguous ? "unknown" : "bad", text: j.error ?? `HTTP ${r.status}` }], allGood: false });
     } finally { setBusy(false); }
   };
   return (
     <Modal title={`End ${row.name}'s membership now?`} onClose={onClose} testid="end-dialog">
       <div className="mbr-box bad">{endConfirmCopy(row.name, cancelling, end)}</div>
+      {(row.status.toUpperCase() === "PAST_DUE" || row.pastDue) && <div className="mbr-box bad" data-testid="end-pastdue">{PAST_DUE_END}</div>}
       <label className="mbr-lbl">Reason (required)</label>
       <input className="mbr-in" data-testid="end-reason" list="mbr-end-reasons" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Pick or type a reason" autoFocus />
       <datalist id="mbr-end-reasons">{END_REASONS.map((x) => <option key={x} value={x} />)}</datalist>

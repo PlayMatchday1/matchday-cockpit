@@ -20,6 +20,7 @@
 // ══ NOTHING HERE MESSAGES ANYONE ═════════════════════════════════════════════════════════════
 // No texts, no emails, no chat writes. This is a checklist.
 
+import { readStaff } from "@/lib/staffClient";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
@@ -281,8 +282,7 @@ export default function LaunchPlanView({ venueId }: { venueId: number }) {
     try {
       const [vRes, uRes, cRes] = await Promise.all([
         supabase.from("fin_venues").select("id, venue_name, city, launch_date").eq("id", venueId).maybeSingle(),
-        supabase.from("app_users").select("id, full_name, email").eq("is_admin", true)
-          .order("full_name", { ascending: true, nullsFirst: false }),
+        readStaff().then((data) => ({ data: data.filter((u) => u.is_admin) }), () => ({ data: [] })),
         supabase.from("kanban_cards").select("venue_id, owner_user_id")
           .eq("board_type", "field_pipeline").not("venue_id", "is", null),
       ]);

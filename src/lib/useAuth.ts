@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { User as SupabaseUser } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
+import { stopViewing, viewingAs } from "./viewAsBrowser";
 
 import { isConfined } from "./cityConfinement";
 import { isOpsAdmin as rowIsOpsAdmin, withOpsLead } from "./opsLead";
@@ -66,6 +67,7 @@ function publish(s: AuthState) {
 }
 
 async function applyUser(user: SupabaseUser | null) {
+  if (viewingAs()) return applyViewed(user);
   if (!user || !user.email) {
     publish({ user: null, appUser: null, isLoading: false });
     return;
@@ -82,6 +84,18 @@ async function applyUser(user: SupabaseUser | null) {
     appUser: data ? withOpsLead(data as AppUser) : null,
     isLoading: false,
   });
+}
+
+/** DURING A VIEW AS the row every page draws itself from is the viewed person's, read from the server. Signed out: the
+ *  View as ends too. If the row cannot be read the page keeps waiting, and never falls back to your own. */
+async function applyViewed(user: SupabaseUser | null, tries = 0): Promise<void> {
+  if (!user) { await stopViewing("signout", "/login").catch(() => {}); return; }
+  const { data } = await supabase.auth.getSession();
+  const r = await fetch("/api/view-as", { headers: { Authorization: `Bearer ${data.session?.access_token ?? ""}` } }).catch(() => null);
+  const j = r?.ok ? ((await r.json().catch(() => null)) as { appUser?: AppUser } | null) : null;
+  if (j?.appUser) { publish({ user, appUser: withOpsLead(j.appUser), isLoading: false }); return; }
+  if (r?.status === 403) { await stopViewing("exit").catch(() => {}); return; }
+  setTimeout(() => void applyViewed(user, tries + 1), Math.min(30_000, 2_000 * (tries + 1)));
 }
 
 function init() {
@@ -110,6 +124,7 @@ export function useAuth() {
   }, []);
 
   async function signOut() {
+    // A View as ends with it, and is logged: applyViewed hears the sign out.
     await supabase.auth.signOut();
   }
 

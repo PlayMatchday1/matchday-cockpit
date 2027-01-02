@@ -11,6 +11,7 @@
 // UTC instants (DST-correct — the offset is resolved from the zone, never a naive
 // local compare).
 
+import { staffCaller } from "@/lib/adminSession";
 import { createClient } from "@supabase/supabase-js";
 import { normalizeEmail } from "@/lib/calendarSync";
 
@@ -139,7 +140,9 @@ export async function GET(req: Request) {
   }
   // Normalize the SAME way stored attendee emails are (dot/plus for google domains),
   // so an alias variant of the caller still matches their meetings (item 2).
-  const callerEmail = normalizeEmail(userData.user.email);
+  const staff = await staffCaller(req, userData.user.email); // a staff row, and the viewed person during a View as
+  if (staff.refusal) return staff.refusal;
+  const callerEmail = normalizeEmail(staff.email);
 
   const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
 

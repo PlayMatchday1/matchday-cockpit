@@ -15,7 +15,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { computeManagerPayForWeek, ISO_DATE_RX, mondayOf } from "@/lib/managerPayCompute";
 import { getArrivalInfo } from "@/lib/managerPayArrival";
-import { refuseUnlessStaff } from "@/lib/adminSession";
+import { staffCaller } from "@/lib/adminSession";
 import { isConfined, confinedCity, type ConfinableRow } from "@/lib/cityConfinement";
 import { scopeWeekToCity } from "@/lib/appManagerPayScope";
 
@@ -50,9 +50,9 @@ async function requireSession(req: Request): Promise<{ ok: true; email: string |
   });
   const { data, error } = await sessionClient.auth.getUser(token);
   if (error || !data?.user) return { ok: false, status: 401, error: "Invalid session" };
-  const staffRefusal = await refuseUnlessStaff(data.user.email);
-  if (staffRefusal) return { ok: false, status: staffRefusal.status, error: "Not a cockpit user" };
-  return { ok: true, email: data.user.email ?? null };
+  const staff = await staffCaller(req, data.user.email);
+  if (staff.refusal) return { ok: false, status: staff.refusal.status, error: ((await staff.refusal.json()) as { error: string }).error };
+  return { ok: true, email: staff.email };
 }
 
 export async function GET(req: Request) {

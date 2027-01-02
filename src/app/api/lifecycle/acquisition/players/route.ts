@@ -23,6 +23,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveSessionUser } from "@/lib/adminAuth";
 import { isConfined } from "@/lib/cityConfinement";
+import { VIEW_AS_READ_ONLY } from "@/lib/viewAs";
 import { selectAll } from "@/lib/supabasePagination";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { fetchPlayHistory } from "@/lib/playHistory";
@@ -45,6 +46,7 @@ const addDays = (ymd: string, n: number) => { const d = new Date(`${ymd}T00:00:0
 export async function GET(req: Request) {
   const s = await resolveSessionUser(req);
   if (!s.ok) return Response.json({ error: s.error }, { status: s.status });
+  if (s.viewAs) return Response.json({ error: VIEW_AS_READ_ONLY }, { status: 403 }); // a download writes its own Change Log line
   if (isConfined(s.row)) return Response.json({ error: "Admin access required" }, { status: 403 });
   const gate = playerExportGate(s.row, s.email);
   if (!gate.ok) return Response.json({ error: gate.error }, { status: gate.status });

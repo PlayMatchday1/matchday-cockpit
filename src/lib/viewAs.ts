@@ -21,7 +21,16 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { type SupabaseClient } from "@supabase/supabase-js";
 
+/** warsawMembersAccess.ts, restated so this file loads in the bare node test runner. */
+const WARSAW_MEMBERS_COLUMN = "can_edit_warsaw_members", WARSAW_PREVIEW_KEY = "__clubhouseWarsawPreview";
+
 export const VIEW_AS_HEADER = "x-clubhouse-view-as";
+/** THE WEBSITE'S VIEW AS (Ryan, 2027-01-02) carries the same token in a cookie no script can read, set by
+ *  /api/view-as, so every tab, refresh and request has it. src/proxy.ts copies it into the header and refuses every
+ *  write before a route runs; viewAsToken reads it here too, so a request that missed the proxy is still a View as. */
+export const VIEW_AS_COOKIE = "clubhouse_view_as";
+/** The website's ends by itself after this long; the staff app's after VIEW_AS_TTL_MS. */
+export const VIEW_AS_WEB_TTL_MS = 2 * 60 * 60_000;
 /** A View as lasts at most this long; after it every call is refused until Exit. */
 export const VIEW_AS_TTL_MS = 4 * 60 * 60_000;
 
@@ -31,7 +40,15 @@ export type ViewAsInfo = { adminId: string; adminEmail: string; adminName: strin
 export const VIEW_AS_READ_ONLY = "View as is read-only. Exit View as to make changes.";
 export const VIEW_AS_ADMINS_ONLY = "View as is for admins only.";
 export const VIEW_AS_INVALID = "This View as is not valid. Exit View as and start it again.";
-export const VIEW_AS_EXPIRED = "This View as has ended (4 hours). Exit View as and start it again.";
+export const VIEW_AS_EXPIRED = "This View as has ended. Exit View as and start it again.";
+
+/** The View as token of a request, from the header or the website's cookie. null when it carries none. */
+export function viewAsToken(req: Request): string | null {
+  const h = req.headers.get(VIEW_AS_HEADER)?.trim();
+  if (h) return h;
+  const c = (req.headers.get("cookie") ?? "").split(/;\s*/).find((x) => x.startsWith(`${VIEW_AS_COOKIE}=`));
+  return c ? decodeURIComponent(c.slice(VIEW_AS_COOKIE.length + 1)).trim() || null : null;
+}
 
 const b64u = (b: Buffer) => b.toString("base64url");
 
@@ -77,19 +94,23 @@ export function canViewAs(row: Record<string, unknown> | null | undefined): bool
 /** PURE: may this method run while viewing as? Reads only. */
 export const viewAsMethodAllowed = (method: string) => method === "GET" || method === "HEAD";
 
-export function issueViewAs(adminId: string, targetId: string, now: number): string | null {
+export function issueViewAs(adminId: string, targetId: string, now: number, ttlMs = VIEW_AS_TTL_MS): string | null {
   const secret = serverSecret();
   if (!secret) return null;
-  return signViewAs({ a: adminId, t: targetId, s: now, e: now + VIEW_AS_TTL_MS }, secret);
+  return signViewAs({ a: adminId, t: targetId, s: now, e: now + ttlMs }, secret);
 }
 
 /** For the stop route: the claims of a token this admin holds, expired or not (an Exit after expiry
  *  is still logged). null when the signature or the admin does not match. */
 export function claimsForStop(token: string, adminId: string): ViewAsClaims | null {
-  const secret = serverSecret();
-  if (!secret) return null;
-  const c = verifyViewAs(token, secret);
+  const c = claimsOf(token);
   return c && c.a === adminId ? c : null;
+}
+/** The claims of any token the server signed, expired or not. For the website's stop, which must work after the
+ *  sign-in itself has ended: ending a View as only takes access away. */
+export function claimsOf(token: string): ViewAsClaims | null {
+  const secret = serverSecret();
+  return secret ? verifyViewAs(token, secret) : null;
 }
 
 export type ViewAsApplied =
@@ -104,7 +125,7 @@ export type ViewAsApplied =
 export async function applyViewAs(
   req: Request, sb: SupabaseClient, realRow: Record<string, unknown>, realEmail: string, now = Date.now(),
 ): Promise<ViewAsApplied> {
-  const token = req.headers.get(VIEW_AS_HEADER)?.trim();
+  const token = viewAsToken(req);
   if (!token) return { ok: true, row: realRow, email: realEmail, viewAs: null };
   if (!canViewAs(realRow)) return { ok: false, status: 403, error: VIEW_AS_ADMINS_ONLY };
   const secret = serverSecret();
@@ -115,7 +136,9 @@ export async function applyViewAs(
   if (!viewAsMethodAllowed(req.method.toUpperCase())) return { ok: false, status: 403, error: VIEW_AS_READ_ONLY };
   const t = await sb.from("app_users").select("*").eq("id", c.t).maybeSingle();
   if (t.error || !t.data) return { ok: false, status: 403, error: "The account you are viewing as no longer exists. Exit View as." };
-  const row = t.data as Record<string, unknown>;
+  // Warsaw's members before Ryan opens the page (warsawMembersAccess.ts): the admin who may see it sees it as the
+  // viewed person will. The mark is never a column, so no stored row can carry it.
+  const row = (realRow[WARSAW_MEMBERS_COLUMN] === true ? { ...t.data, [WARSAW_PREVIEW_KEY]: true } : t.data) as Record<string, unknown>;
   const email = typeof row.email === "string" ? row.email.toLowerCase() : "";
   if (!email) return { ok: false, status: 403, error: "The account you are viewing as has no email. Exit View as." };
   return {

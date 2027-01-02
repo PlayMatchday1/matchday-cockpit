@@ -83,7 +83,7 @@ export function areaOf(r: { source: string; env: string; method: string; endpoin
   if (/^Match panel · (teams|reduce|convert|team size)/.test(s)) return "Roster";
   if (/^\/admin\/(matches\/user-matches|user-matches)/.test(e) || /^\/admin\/matches\/\d+\/(players|fake-players|batch\/fake-players)/.test(e)) return "Roster";
   if (/^\/admin\/matches(\/\d+)?(\/cancel|\/cover)?$/.test(e)) return "Matches";
-  if (/^\/admin\/users\//.test(e) || e.startsWith("/app_users") || e.startsWith("/city-managers") || e.startsWith("/api/app/view-as")
+  if (/^\/admin\/users\//.test(e) || e.startsWith("/app_users") || e.startsWith("/city-managers") || e.startsWith("/api/app/view-as") || e === "/api/view-as"
     || /^(User admin|Admin · User access|City manager|Match managers)/.test(s)) return "Staff access";
   if (/^\/admin\/fields/.test(e) || e.startsWith("/fin_venue_fields") || /^(Fields|Admin · Fields|Venues & Fields|Match Ops · Fields|Field covers|Veo)/.test(s)) return "Fields";
   return "Other";
@@ -97,6 +97,7 @@ const SOURCE_LABELS: [RegExp, string][] = [
   [/^Player Chats · draft action$/, "Player Chats · suggested reply"],
   [/^(crm-auto-send|crm-human-push|Player Chats · auto-send)$/, "Auto-send"],
   [/^Staff app( · |$)/, "Staff app"],
+  [/^Clubhouse · View as$/, "View as"],
   [/^crm-auto-close$/, "Auto-close"],
   [/^Player Chats · bulk done/, "Player Chats"],
   [/^(User admin|Admin · User access|City manager|Match managers)/, "User admin"],
@@ -313,6 +314,7 @@ export function describe(e: LogEntry, en: Enrich): Described {
     const id = endpoint.slice("stripe:disputes/".length);
     return { kind: "other", what: `${e.method === "COPY" ? "Copied the evidence for" : "Viewed"} dispute ${id}`, sub: null, player: null, link: { href: `/match-ops/disputes?d=${encodeURIComponent(id)}`, label: "Open in Disputes ›" } };
   }
+  if (endpoint === "/api/view-as") return { kind: "other", what: e.method === "DELETE" ? "Stopped viewing the Clubhouse as someone else" : "Viewed the Clubhouse as someone else", sub: ch[0] ? str(ch[0].after) : null, player: null, link: null };
   if (endpoint === "/api/app/view-as") return { kind: "other", what: e.method === "DELETE" ? "Stopped viewing the app as someone else" : "Viewed the app as someone else", sub: ch[0] ? str(ch[0].after) : null, player: null, link: null };
 
   // Offers & pushes

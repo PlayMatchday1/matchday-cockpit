@@ -102,15 +102,15 @@ export default function AdminUsersView() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const { data, error: loadErr } = await supabase
-      .from("app_users")
-      .select("*");
-    if (loadErr) {
-      setError(loadErr.message);
+    const { data: sess } = await supabase.auth.getSession();
+    const r = await fetch("/api/admin/users/list", { headers: { Authorization: `Bearer ${sess.session?.access_token ?? ""}` }, cache: "no-store" }).catch(() => null);
+    const j = (await r?.json().catch(() => null)) as { users?: AppUser[]; error?: string } | null;
+    if (!r?.ok || !j?.users) {
+      setError(j?.error ?? "The list could not be read.");
       setLoading(false);
       return;
     }
-    setUsers(sortUsers((data ?? []) as AppUser[]));
+    setUsers(sortUsers(j.users));
     setLoading(false);
   }, []);
 

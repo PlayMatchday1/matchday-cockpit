@@ -1,11 +1,20 @@
 "use client";
 
 import { createClient } from "@supabase/supabase-js";
+import { dbFetch, viewingAs } from "./viewAsBrowser";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL!.trim();
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!.trim();
 
-export const supabase = createClient(url, key);
+export const supabase = createClient(url, key, { global: { fetch: dbFetch } });
+
+// DURING A VIEW AS THERE ARE NO LIVE UPDATES: they arrive on the admin's own sign-in and would carry every city's rows to
+// a page drawn for somebody else. A channel that never says anything stands in for each.
+if (viewingAs()) {
+  const quiet = { on: () => quiet, subscribe: () => quiet, unsubscribe: async () => "ok" as const } as unknown as ReturnType<typeof supabase.channel>;
+  supabase.channel = (() => quiet) as typeof supabase.channel;
+  supabase.removeChannel = (async () => "ok") as typeof supabase.removeChannel;
+}
 
 // ── TEST-ONLY realtime capture seam (Phase 19 Step 0b) ──────────────────────────────────────
 // STRIPPED FROM THE PRODUCTION BUILD. The whole block is guarded by

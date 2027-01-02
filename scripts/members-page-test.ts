@@ -360,5 +360,22 @@ const gateAt = strikeRoute.indexOf("if (!STRIKE_BACKEND_FIX_LIVE)"), firstCall =
 yes("POSITIVE: the strikes route refuses while the switch is off", gateAt > 0);
 yes("NEGATIVE: and no MatchDay call comes before that refusal", firstCall > gateAt, `gate ${gateAt}, first call ${firstCall}`);
 
+// ENDING: Stripe's refusal in plain words, and the unpaid invoice said before the confirm (2027-01-02).
+async function endWords() {
+  const { errToResponse } = await import("../src/lib/membershipRouteErrors"), { WriteFailedError } = await import("../src/lib/matchdayStageApi");
+  const { STRIPE_REFUSED_END } = await import("../src/lib/endMembershipWords");
+  const body = '{"statusCode":409,"message":"Stripe did not end this membership, so nothing was changed.","errorCode":"MEMBERSHIP_NOT_ENDED"}';
+  const made = (status: number, b: string) => Object.assign(Object.create(WriteFailedError.prototype), { name: "WriteFailedError", message: "x", status, bodySnippet: b }) as Error;
+  const r = errToResponse(made(409, body)), j = (await r.json()) as { error: string; stripeRefused?: boolean };
+  is("a Stripe refusal is a 409 staff can read", [r.status, j.error, j.stripeRefused], [409, STRIPE_REFUSED_END, true]);
+  yes("  it says the player is still a member and can still be charged", /still a member and can still be charged/.test(j.error));
+  const other = (await errToResponse(made(409, '{"message":"busy"}')).json()) as { stripeRefused?: boolean };
+  yes("  another 409 is not called a Stripe refusal", other.stripeRefused !== true);
+  const view = readFileSync("src/components/MembersView.tsx", "utf8");
+  yes("Members says it before the confirm for a past due member", /PAST_DUE" \|\| row\.pastDue\) && <div[^>]*>\{PAST_DUE_END\}/.test(view));
+  yes("Player Lookup says it too", /\{IF_PAST_DUE_END\}/.test(readFileSync("src/components/PlayerLookup.tsx", "utf8")));
+}
+void endWords().then(() => {
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail > 0 || pass === 0) process.exit(1);
+}, (e) => { console.error(e); process.exit(1); });

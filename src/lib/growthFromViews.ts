@@ -14,7 +14,7 @@
 // file normalises + canonicalises exactly as computeGrowth does, so raw rows that
 // collapse together (venue aliases, city codes) collapse here too.
 
-import { offUsCityCodes } from "./cityAccountLoad";
+import { loadOffUs, NOTHING_LEFT_OUT, usProfiles } from "./usScope";
 import { CITY_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "./cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { canonicalVenueName, venueCategory } from "./venueResolver";
@@ -914,12 +914,14 @@ export async function readGrowthFromViews(
   sb: SupabaseClient,
   now: string,
   timing?: { fetchMs?: number; computeMs?: number },
+  /** Only for the Warsaw account's own screens: nothing is left out. */
+  everyCity = false,
 ): Promise<GrowthData> {
   const tFetch = Date.now();
   /* NO fin_revenue READ ON THIS ROUTE ANY MORE (Ryan, 2026-11-05): every revenue figure the Lifecycle
    * payload carries — the ARPP card, the arppOverall / arppByCity series, the revenue floor and the
    * diagnostics — comes from readFinTxnAsRevenue, Finance > Revenue's own definition. */
-  const [profiles, playDims, registrations, allSubscriptions, downloadsMonth, rowCounts, revenue] = await Promise.all([
+  const [allProfiles, allPlayDims, allRegistrations, allSubscriptions, downloadsMonth, rowCounts, revenue] = await Promise.all([
     selectAll<ProfileRow>(
       sb,
       "growth_player_profile",
@@ -944,12 +946,17 @@ export async function readGrowthFromViews(
   } catch {
     iosDownloadsMonth = [];
   }
-  const offUs = await offUsCityCodes(sb, profiles.flatMap((p) => (p.ev ?? []).map((e) => e.split("|")[1])));
+  // US ONLY (lib/usScope), before anything is counted, so every figure on the payload agrees.
+  const offUs = everyCity ? NOTHING_LEFT_OUT
+    : await loadOffUs(sb, [...allPlayDims.map((d) => d.city_identifier ?? ""), ...allProfiles.flatMap((p) => (p.ev ?? []).map((e) => e.split("|")[1]))]);
+  const profiles = usProfiles(allProfiles, offUs);
+  const playDims = allPlayDims.filter((d) => !offUs.cities.has(d.city_identifier ?? ""));
+  const registrations = allRegistrations.filter((r) => !offUs.players.has(r.user_id));
   const [playSync, appleSync] = await Promise.all([readPlaySyncStatus(sb), readAppleSyncStatus(sb)]);
   if (timing) timing.fetchMs = Date.now() - tFetch;
   const tCompute = Date.now();
   const out = computeGrowthFromViews({ profiles, playDims, registrations, subscriptions, revenue, downloadsMonth, iosDownloadsMonth, playSync, appleSync, now, rowCounts });
-  out.arppCard = computeArppCard(profiles, subscriptions, revenue, now, offUs);
+  out.arppCard = computeArppCard(allProfiles, subscriptions, revenue, now, offUs.cities);   // its own rule: who it divides by is who played in the US
   if (timing) timing.computeMs = Date.now() - tCompute;
   return out;
 }

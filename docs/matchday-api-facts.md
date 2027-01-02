@@ -11519,10 +11519,11 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
 ## Warsaw on the Members page (2027-01-02, staging; `backend-poland-pay docs/poland/CLUBHOUSE.md`)
 
 - **Ready test:** `GET /admin/subscriptions?cityIdentifier=WAW` carries `totalMatching` beside `data` on the new backend. Production
-  read once 2027-01-02: keys data, limit, page, totalItems, so the Warsaw button is hidden there. `totalItems` is not the count.
+  read again 2027-01-02 on v466 (bdd65508): `totalMatching` is there and is 0, for ACTIVE and for CANCELED.
 - **List:** `amountCents` is exact grosze; `price` is whole and cut off, never shown. Card: `nextChargeAt`. BLIK (`ONE_TIME_MONTH`):
   `currentPeriodEnd`. `status=CANCELED` also lists PAST_DUE. Some ended BLIK rows have no `canceledAt`; the period end is used.
-- **No price yet** is a 404 on `GET /admin/subscriptions/cities/WAW` (CLUBHOUSE.md; not seen on staging, which has one).
+- **No price yet** is a 404 `SUBSCRIPTION_NOT_FOUND` on `GET /admin/subscriptions/cities/WAW`, and no fine is `null` on
+  `GET /strikes/cities/WAW` (production, 2027-01-02).
 - **Writes proven on staging through `lib/warsawActions`:** fine 2000 to 2150 and back; plan 19900 to 19950 and back (a new
   `stripePriceId` each time); card price on 1419 to 18950 and back; comment on 1419; end 1411 (BLIK) and 1426 (card). All read back.
 - **End** answers `true` only after Stripe ended it; a Stripe refusal is 409 `MEMBERSHIP_NOT_ENDED` and nothing changed
@@ -11531,3 +11532,22 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
 - **The right** is `can_edit_warsaw_members` (0300), apart from EDIT MEMBERSHIPS: Ryan and João. It also decides price and end on a
   Warsaw member from Player Lookup.
 - **Not sent by the backend:** what a card member has paid since they started.
+- **Until Ryan has checked it the page is the admin holder's alone** (`warsawMembersAccess.ts` `WARSAW_OPEN`, 2027-01-02). The backend
+  does not limit its membership endpoints by city, so the Clubhouse does: `lib/warsawActions` refuses a row that is not WAW.
+- **Ending a US member answers 409 `MEMBERSHIP_NOT_ENDED` too** since v466, and ending a past due one cancels the unpaid invoice
+  (Ryan, 2027-01-02). `lib/endMembershipWords` has both sentences. No live refusal has been seen.
+
+## US counts leave Warsaw out (2027-01-02, `lib/usScope.ts`)
+
+- A match, field or spot by the match's city; a registration by the declared city; who played needs a US home city and a US match.
+  Three Warsaw players have only played in the US and two US players only in Warsaw (mirror, 2027-01-02).
+- **Find off-US players by `preferable_city_normalized`** (indexed, about 0.1 s). A filter on `raw->preferableCity` opens every stored
+  record: it hit the statement timeout when four pages asked at once.
+
+## View as on the website (2027-01-02, `lib/viewAs.ts`, `src/proxy.ts`)
+
+- The proxy refuses every method but GET and HEAD, and every `/api/sync/*`, while the View as cookie is present, before a route runs.
+- Pages that read tables from the browser go through `/api/view-as/db`. What each table's row security allows is in `lib/viewAsDb.ts`;
+  22 tables have no rule in the repo (`RULE_NOT_IN_REPO`), so what a one-city account can read of those is UNKNOWN.
+- **`app_users` refuses a browser write without an error**, so "last login" was never saved from the website: 10 of 20 staff had
+  none (2027-01-02). `POST /api/auth/signed-in` writes it now.

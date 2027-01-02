@@ -8,6 +8,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { CITY_CODE_TO_DISPLAY } from "./scheduleReconcile";
 import { canonicalVenueName } from "./venueResolver";
 import { isPaidMemberSubscription } from "./membershipStats";
+import { loadOffUs, usCells, usProfile, type CohortCell, type OffUs } from "./usScope";
+import type { ProfileRow } from "./growthFromViews";
 
 const UNKNOWN_CITY = "Unknown city";
 export function cityDisplay(abbr: string | null): string {
@@ -46,33 +48,36 @@ export type CohortMatrixPayload = {
   generatedAt: string;
 };
 
+/* EVERY COHORT CELL, US ONLY (lib/usScope). The view is added up already, so the people who are not in a US count
+ * (and the off-US months of one who is) are read from their profiles and taken back off it. */
+const PROFILE = "user_id, first_match_date, first_match_month, first_match_city, first_match_field_title, first_match_field_id, last_match_date, last_match_city, last_match_field_title, last_match_field_id, matches_played, city_counts, ev";
+async function usCohorts(sb: SupabaseClient): Promise<{ cells: CohortCell[]; off: OffUs; touched: ProfileRow[] }> {
+  const cells = await selectAllRange<CohortCell>((from, to) => sb.from("growth_cohort_matrix").select("first_match_month, age, city, players")
+    .order("first_match_month").order("age").order("city").range(from, to));
+  const off = await loadOffUs(sb, cells.map((c) => c.city ?? ""));
+  const touched = new Map<number, ProfileRow>();
+  const ids = [...off.players];
+  for (let i = 0; i < ids.length; i += 300) {
+    const { data, error } = await sb.from("growth_player_profile").select(PROFILE).in("user_id", ids.slice(i, i + 300));
+    if (error) throw new Error(error.message);
+    for (const p of (data ?? []) as unknown as ProfileRow[]) touched.set(p.user_id, p);
+  }
+  for (const c of off.cities) for (const p of await selectAllRange<ProfileRow>((from, to) => sb.from("growth_player_profile").select(PROFILE)
+    .not(`city_counts->>${c}`, "is", null).order("user_id").range(from, to) as unknown as PromiseLike<{ data: ProfileRow[] | null; error: { message: string } | null }>)) touched.set(p.user_id, p);
+  return { cells: usCells(cells, [...touched.values()], off), off, touched: [...touched.values()] };
+}
+
 // The cohort/curve payload for one city (or all-cities when cityAbbr is null).
 export async function fetchCohortMatrix(sb: SupabaseClient, cityAbbr: string | null): Promise<CohortMatrixPayload> {
   const nowMonth = new Date().toISOString().slice(0, 7);
   // The all-cities rollup is stored as city IS NULL; a specific city as city = abbr.
   // ALL ages (not capped at 12): the retention CURVE runs 0..(months since first
   // match), well past 12. The cohort TABLE still caps at 12 client-side.
-  const base = () =>
-    sb
-      .from("growth_cohort_matrix")
-      .select("first_match_month, age, players")
-      .order("first_match_month", { ascending: true })
-      .order("age", { ascending: true })
-      .order("city", { ascending: true });
-  const rows = await selectAllRange<{ first_match_month: string; age: number; players: number }>((from, to) => {
-    let q = base().range(from, to);
-    q = cityAbbr == null ? q.is("city", null) : q.eq("city", cityAbbr);
-    return q;
-  });
-  // distinct cohort months + distinct cities (from the per-city rows) for filters.
-  const monthsSet = new Set<string>();
-  for (const r of rows) monthsSet.add(r.first_match_month);
-  const cityRows = await selectAllRange<{ city: string | null }>((from, to) =>
-    sb.from("growth_cohort_matrix").select("city").not("city", "is", null).eq("age", 0).order("first_match_month").order("age").order("city").range(from, to),
-  );
-  const cities = [...new Set(cityRows.map((r) => cityDisplay(r.city)))].sort((a, b) => a.localeCompare(b));
+  const { cells } = await usCohorts(sb);
+  const rows = cells.filter((c) => c.city === cityAbbr);
+  const cities = [...new Set(cells.filter((c) => c.city != null && c.age === 0).map((c) => cityDisplay(c.city)))].sort((a, b) => a.localeCompare(b));
   return {
-    cohortMonths: [...monthsSet].sort(),
+    cohortMonths: [...new Set(rows.map((r) => r.first_match_month))].sort(),
     nowMonth,
     cities,
     city: cityAbbr == null ? "all" : cityDisplay(cityAbbr),
@@ -83,40 +88,24 @@ export async function fetchCohortMatrix(sb: SupabaseClient, cityAbbr: string | n
 
 // One cohort split across cities (the city-detail drill-down), ages 0..12.
 export async function fetchCohortCities(sb: SupabaseClient, cohort: string) {
-  const rows = await selectAllRange<{ age: number; city: string | null; players: number }>((from, to) =>
-    sb
-      .from("growth_cohort_matrix")
-      .select("age, city, players")
-      .eq("first_match_month", cohort)
-      .lte("age", 12)
-      .order("first_match_month").order("age").order("city")
-      .range(from, to),
-  );
-  const nowMonth = new Date().toISOString().slice(0, 7);
+  const { cells } = await usCohorts(sb);
   return {
     cohort,
-    nowMonth,
-    rows: rows.map((r) => ({ age: r.age, city: r.city == null ? null : cityDisplay(r.city), players: r.players })),
+    nowMonth: new Date().toISOString().slice(0, 7),
+    rows: cells.filter((r) => r.first_match_month === cohort && r.age <= 12).map((r) => ({ age: r.age, city: r.city == null ? null : cityDisplay(r.city), players: r.players })),
   };
 }
 
 // Drill-down: cohort roster (age 0) / churned players (age >= 1) — SQL set
 // subtraction via the growth_cohort_players function. cityAbbr null = all cities.
 export async function fetchCohortPlayers(sb: SupabaseClient, cohort: string, age: number, cityAbbr: string | null) {
-  const { data, error } = await sb.rpc("growth_cohort_players", {
-    p_cohort: cohort,
-    p_age: age,
-    p_city: cityAbbr,
-  });
-  if (error) throw new Error(error.message);
-  return (data ?? []).map((r: {
-    user_id: number;
-    first_match_city: string | null;
-    first_match_field_title: string | null;
-    first_match_field_id: number | null;
-    last_match_date: string;
-    matches_played: number;
-  }) => ({
+  type Row = { user_id: number; first_match_city: string | null; first_match_field_title: string | null; first_match_field_id: number | null; last_match_date: string; matches_played: number };
+  // PAGED (2027-01-02): one call stops at 1,000 rows, and December 2026's cohort is 1,066.
+  const data = await selectAllRange<Row>((from, to) => sb.rpc("growth_cohort_players", { p_cohort: cohort, p_age: age, p_city: cityAbbr })
+    .order("last_match_date", { ascending: false }).order("user_id").range(from, to) as unknown as PromiseLike<{ data: Row[] | null; error: { message: string } | null }>);
+  const { off, touched } = await usCohorts(sb);
+  const gone = new Set(touched.filter((p) => !usProfile(p, off)).map((p) => p.user_id));
+  return data.filter((r) => !gone.has(r.user_id) && !off.cities.has(r.first_match_city ?? "")).map((r) => ({
     u: r.user_id,
     city: cityDisplay(r.first_match_city),
     field: fieldDisplay(r.first_match_field_title, r.first_match_field_id),

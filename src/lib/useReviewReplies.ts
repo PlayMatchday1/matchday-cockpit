@@ -17,6 +17,7 @@
 //     false: replied marks work as before, the "No reply needed" action is hidden
 //     until 0093 is applied. Neither ever throws.
 
+import { readStaff } from "@/lib/staffClient";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "./supabase";
 import { useAuth } from "./useAuth";
@@ -87,12 +88,7 @@ export function useReviewReplies() {
     const ids = [...new Set(rows.map((r) => r.replied_by as string))];
     const names = new Map<string, string>();
     if (ids.length) {
-      const { data: us } = await supabase
-        .from("app_users")
-        .select("id, full_name, email")
-        .in("id", ids);
-      for (const u of us ?? [])
-        names.set(u.id as string, (u.full_name as string) || (u.email as string));
+      for (const u of await readStaff().catch(() => [])) if (u.full_name || u.email) names.set(u.id, u.full_name || u.email);
     }
     const m = new Map<number, ReplyMark>();
     for (const r of rows) {

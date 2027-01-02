@@ -7,6 +7,7 @@ import { supabase } from "@/lib/supabase";
 import MobileAppBar from "./MobileAppBar";
 import { SectionNavProvider } from "./SectionNav";
 import TopNav from "./TopNav";
+import { ViewAsBar } from "./ViewAs";
 import MobileBottomNav from "./MobileBottomNav";
 
 const PUBLIC_PATHS = ["/login", "/auth/callback"];
@@ -50,11 +51,11 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
   }
 
   if (isLoading || !user || !appUser) {
-    return <FullPageSpinner />;
+    return <><ViewAsBar /><FullPageSpinner /></>;
   }
 
   if (!hasAnyAccess(appUser) && pathname !== "/no-access") {
-    return <FullPageSpinner />;
+    return <><ViewAsBar /><FullPageSpinner /></>;
   }
 
   // Chat shells (/chats, /match-chats) render their own MobileBottomNav
@@ -73,6 +74,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
     /* THE PROVIDER WRAPS BOTH THE BAR AND <main>, because the bar READS what the section shells
      * inside main PUBLISH. Anything narrower and the bar cannot see them. */
     <SectionNavProvider>
+      <ViewAsBar />
       <TopNav />
       {/* THE ONE MOBILE APP BAR, ABOVE <main> AND NOT INSIDE IT. Five section shells used to render
           their own copy from inside main, and main also paid the notch inset, so a Dynamic Island

@@ -9,9 +9,10 @@
 // weekend_start is a SQL date kept as a "YYYY-MM-DD" string throughout — see the
 // date-trap note in src/lib/pdSchedule.ts. Nothing here calls new Date(string).
 
+import { readStaff, type StaffName } from "@/lib/staffClient";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { canAccess, useAuth, type AppUser } from "@/lib/useAuth";
+import { useAuth } from "@/lib/useAuth";
 import { todayBusinessDate } from "@/lib/goalPace";
 import { classifyWeekends, weekendsOf } from "@/lib/pdSchedule";
 
@@ -33,7 +34,7 @@ export default function PdSchedulePanel() {
   const [year, setYear] = useState(curY);
   const [month0, setMonth0] = useState(curM0);
   const [assignments, setAssignments] = useState<Record<string, string | null>>({});
-  const [owners, setOwners] = useState<AppUser[]>([]);
+  const [owners, setOwners] = useState<StaffName[]>([]);
   // Which weekend's owner box is open for editing. Resting state shows a clean
   // owner box + a pencil; the dropdown only appears once you choose to change it.
   const [editing, setEditing] = useState<string | null>(null);
@@ -49,10 +50,10 @@ export default function PdSchedulePanel() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const { data } = await supabase.from("app_users").select("*");
+      const data = await readStaff().catch(() => []);
       if (cancelled) return;
-      const list = ((data ?? []) as AppUser[])
-        .filter((u) => canAccess(u, "home"))
+      const list = data
+        .filter((u) => u.can_access_home)
         .sort((a, b) =>
           (a.full_name ?? a.email).localeCompare(b.full_name ?? b.email),
         );

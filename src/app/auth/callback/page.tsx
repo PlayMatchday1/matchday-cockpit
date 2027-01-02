@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { firstAllowedPath, type AppUser } from "@/lib/useAuth";
 import { supabase } from "@/lib/supabase";
+import { stopViewing, viewingAs } from "@/lib/viewAsBrowser";
 
 export default function AuthCallbackPage() {
   return (
@@ -24,6 +25,8 @@ function CallbackContent() {
 
     async function processUser(email: string | undefined) {
       if (handled || !mounted || !email) return;
+      // A View as left behind by an earlier sign-in ends before anyone new comes in; this page then loads again.
+      if (viewingAs()) { handled = true; await stopViewing("signout").catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))); return; }
       handled = true;
 
       const { data, error: lookupErr } = await supabase
@@ -45,22 +48,9 @@ function CallbackContent() {
         return;
       }
 
-      // Fire-and-forget last_login_at update. The Supabase query builder is
-      // lazy — without .then() / await it never sends a request, which is
-      // why this was silently failing on every sign-in. Log the error path
-      // so RLS or auth issues surface in the console.
-      supabase
-        .from("app_users")
-        .update({ last_login_at: new Date().toISOString() })
-        .eq("id", appUser.id)
-        .then(({ error: updateErr }) => {
-          if (updateErr) {
-            console.error(
-              "Failed to update last_login_at:",
-              updateErr.message,
-            );
-          }
-        });
+      // "Last login", written by the server. Nothing waits for it.
+      void supabase.auth.getSession().then(({ data: d }) => fetch("/api/auth/signed-in", { method: "POST", keepalive: true, headers: { Authorization: `Bearer ${d.session?.access_token ?? ""}` } }))
+        .then((r) => { if (!r.ok) console.error("last login was not saved:", r.status); }, () => {});
 
       const next = sp.get("next");
       router.replace(next ?? firstAllowedPath(appUser));

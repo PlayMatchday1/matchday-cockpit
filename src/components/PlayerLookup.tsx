@@ -13,6 +13,7 @@
 // EDIT MATCHES gate, deny-lists and recordWrite already on it. canEdit here is only a
 // courtesy gate — the server refuses regardless (zero-network 403 for read-only users).
 
+import { IF_PAST_DUE_END } from "@/lib/endMembershipWords";
 import { ADD_OFF_US, NOT_CHECKABLE, OTHER_ACCOUNT, PAYMENTS_NOT_CHECKABLE, accountDay, accountMoney, currencyWord, isUsAccount, stripeAccountOf } from "@/lib/cityAccount";
 import FormerStaffCard from "@/components/FormerStaffCard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1463,6 +1464,7 @@ function EndDialog({ m, comped, playerName, busy, onCancel, onGo }: {
               {playerName} paid through {fmtDayUTC(m.renews)} and <b>that remainder is not refunded</b>.
               If they should get it back, refund in Stripe separately.</>}
         </div>
+        {!comped && <p className="hint" data-testid="end-pastdue"><b>{IF_PAST_DUE_END}</b></p>}
         <label className="lbl" htmlFor="rs">Why (required)</label>
         <input className="fld" id="rs" type="text" data-testid="reason" disabled={busy}
           placeholder="Duplicate account, moved city, agreed refund…" value={reason}

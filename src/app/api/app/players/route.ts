@@ -20,6 +20,8 @@ import { todayBusinessDate } from "@/lib/goalPace";
 import { acquisitionPeriod, activityPeriods, androidPeriod, downloadSyncStale, periodOf, scopeNames, stepOf, type Kind, type Period } from "@/lib/appPlayers";
 import { reviewMasked } from "@/lib/reviewAccount";
 import { isOpsAdmin } from "@/lib/opsLead";
+import { isUsAccount } from "@/lib/cityAccount";
+import { cityCodeAccount } from "@/lib/cityAccountLoad";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -69,7 +71,7 @@ async function getRoute(req: Request) {
     let out: Record<string, unknown>[];
     if (page === "activity") {
       const [act, activeCities] = await Promise.all([
-        timed("activity", activityPeriods(auth.supabase, periods, today)),
+        timed("activity", activityPeriods(auth.supabase, periods, today, scope != null && !isUsAccount(await cityCodeAccount(auth.supabase, auth.scopeCity!)))),
         loadActiveCities(auth.supabase), // growth_cities: the one active-city list (lib/activeCities)
       ]);
       const activeNames = activeCities.map((c) => c.name);

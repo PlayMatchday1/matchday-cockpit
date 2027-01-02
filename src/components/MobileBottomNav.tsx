@@ -14,6 +14,8 @@
 // All routes are gated by the same canAccess() / is_admin predicates
 // that govern TopNav, so the mobile surface mirrors desktop access.
 
+import { useViewing, ViewAsList } from "@/components/ViewAs";
+import { isConfined } from "@/lib/cityConfinement";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -343,6 +345,9 @@ function MoreSheet({
   onClose: () => void;
   onSignOut: () => void | Promise<void>;
 }) {
+  const { appUser } = useAuth();
+  const canViewAs = !useViewing() && appUser?.is_admin === true && !isConfined(appUser);
+  const [picking, setPicking] = useState(false);
   return (
     <div
       role="dialog"
@@ -428,6 +433,13 @@ function MoreSheet({
             );
           })}
         </ul>
+        {canViewAs && (
+          <div className="border-t border-cream-line">
+            <button type="button" aria-expanded={picking} onClick={() => setPicking((p) => !p)} data-testid="view-as-open-phone" style={{ touchAction: "manipulation" }}
+              className="flex min-h-[48px] w-full items-center justify-between px-4 py-3 text-left text-[15px] font-medium text-deep-green">View as <span aria-hidden>{picking ? "⌄" : "›"}</span></button>
+            {picking && <ViewAsList />}
+          </div>
+        )}
         <div className="border-t border-cream-line bg-cream-soft p-4">
           <button
             type="button"

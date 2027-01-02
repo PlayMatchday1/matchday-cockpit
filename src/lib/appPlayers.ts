@@ -47,7 +47,7 @@ export const stepOf = (p: Period, by: number): Period =>
 /* CACHE LIFE (2026-11-02), as Health: current 5 minutes (stale-while-revalidate, kept warm by
  * the warm cron, removed 2026-11-17; route deleted 2026-11-18), ended in the last 2 days 1 hour, older 7 days. `to` is the last day covered. */
 const cached = <T,>(key: string[], current: boolean, fn: () => Promise<T>, to?: string) =>
-  unstable_cache(fn, ["app-players-v2", ...key], { revalidate: to ? ttlFor(to, current, todayBusinessDate(new Date())) : current ? 300 : 6 * 3600, tags: ["app-players"] })();
+  unstable_cache(fn, ["app-players-v3", ...key], { revalidate: to ? ttlFor(to, current, todayBusinessDate(new Date())) : current ? 300 : 6 * 3600, tags: ["app-players"] })();
 const monthEnd = (ym: string) => addDays(addMonths(`${ym}-01`, 1), -1);
 
 /* ── PLAYER ACTIVITY ──────────────────────────────────────────────────────────────────────────── */
@@ -64,27 +64,28 @@ export type ActivityPeriod = { overall: Activity; cities: Record<string, Activit
 /* THE DESKTOP'S OWN COMPUTATIONS, CALLED DIRECTLY (2026-11-02): the desktop lifecycle routes now refuse
  * a city-confined account, so this module runs what they run (readGrowthFromViews, acquisitionResponse)
  * after the app route's own gate, and the app route filters to the account's city. */
-async function monthly(sb: SupabaseClient): Promise<Row> {
-  return cached(["lifecycle-monthly"], true, async () => {
-    const j = (await readGrowthFromViews(sb, new Date().toISOString(), {})) as unknown as Row;
+/** `every`: the Warsaw account reads Warsaw's own rows, which a US figure leaves out (lib/usScope). */
+async function monthly(sb: SupabaseClient, every: boolean): Promise<Row> {
+  return cached(["lifecycle-monthly", every ? "every" : "us"], true, async () => {
+    const j = (await readGrowthFromViews(sb, new Date().toISOString(), {}, every)) as unknown as Row;
     return { behaviorOverall: j.behaviorOverall, behaviorByCity: j.behaviorByCity, behaviorByField: j.behaviorByField };
   });
 }
 
 /** The desktop weekly route body for months [start..end] at a grain. */
-async function weekly(sb: SupabaseClient, grain: "weekly" | "daily", start: string, end: string, current: boolean): Promise<Row> {
-  return cached(["behavior", grain, start, end], current, async () => {
-    const res = await behaviorWeeklyResponse(sb, new URLSearchParams({ grain, start, end }));
+async function weekly(sb: SupabaseClient, grain: "weekly" | "daily", start: string, end: string, current: boolean, every: boolean): Promise<Row> {
+  return cached(["behavior", every ? "every" : "us", grain, start, end], current, async () => {
+    const res = await behaviorWeeklyResponse(sb, new URLSearchParams({ grain, start, end }), every);
     const j = (await res.json()) as Row;
     if (!res.ok) throw new Error(`behavior-weekly: ${res.status} ${String(j.error ?? "")}`);
     return { overall: j.overall, byCity: j.byCity, byField: j.byField };
   }, monthEnd(end));
 }
 
-export async function activityPeriods(sb: SupabaseClient, periods: Period[], today: string): Promise<ActivityPeriod[]> {
+export async function activityPeriods(sb: SupabaseClient, periods: Period[], today: string, every = false): Promise<ActivityPeriod[]> {
   const kind = periods[0].kind;
   if (kind === "month") {
-    const m = await monthly(sb);
+    const m = await monthly(sb, every);
     const pick = (ps: unknown, key: string) => ((ps as (Point & { m: string })[]) ?? []).find((x) => x.m === key);
     return periods.map((p) => {
       const key = p.from.slice(0, 7);
@@ -102,7 +103,7 @@ export async function activityPeriods(sb: SupabaseClient, periods: Period[], tod
   const grain = kind === "week" ? "weekly" : "daily";
   const months = [...new Set(periods.map((p) => (kind === "week" ? p.from : p.from).slice(0, 7)))].sort();
   const spans: [string, string][] = kind === "week" ? [[months[0], months[months.length - 1]]] : months.map((x) => [x, x]);
-  const payloads = await Promise.all(spans.map(([a, b]) => weekly(sb, grain, a, b, b >= today.slice(0, 7))));
+  const payloads = await Promise.all(spans.map(([a, b]) => weekly(sb, grain, a, b, b >= today.slice(0, 7), every)));
   const pick = (ps: unknown, key: string) => ((ps as (Point & { w: string })[]) ?? []).find((x) => x.w === key);
   return periods.map((p) => {
     const j = payloads[spans.findIndex(([a, b]) => p.from.slice(0, 7) >= a && p.from.slice(0, 7) <= b)] ?? {};

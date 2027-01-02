@@ -21,7 +21,7 @@
 
 import { resolveSessionUser } from "@/lib/adminAuth";
 import { GET as reviewsGet } from "@/app/api/reviews/route";
-import { VIEW_AS_HEADER } from "@/lib/viewAs";
+import { VIEW_AS_HEADER, viewAsToken } from "@/lib/viewAs";
 import { todayBusinessDate } from "@/lib/goalPace";
 import { canonCity } from "@/lib/reviewsDerive";
 import { managerKey, managerDisplayName } from "@/lib/reviewStats";
@@ -44,7 +44,7 @@ const AT_RX = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
 
 async function loadRows(req: Request, sb: Awaited<ReturnType<typeof resolveSessionUser>> & { ok: true }, from: string, to: string) {
   const headers: Record<string, string> = { authorization: req.headers.get("authorization") ?? "" };
-  const va = req.headers.get(VIEW_AS_HEADER);
+  const va = viewAsToken(req);
   if (va) headers[VIEW_AS_HEADER] = va;
   // start_date is a wall clock: widen by a day either side, then filter on the string exactly.
   const url = `${new URL(req.url).origin}/api/reviews?from=${addDays(from, -1)}&to=${addDays(to, 1)}`;
@@ -105,7 +105,7 @@ export async function GET(req: Request) {
   const from = loadFrom(period, today, months);
   const to = period.to < today ? period.to : today;
 
-  const key = `${sess.row.id}|${req.headers.get(VIEW_AS_HEADER) ?? ""}|${from}|${to}`;
+  const key = `${sess.row.id}|${viewAsToken(req) ?? ""}|${from}|${to}`;
   let hit = cache.get(key);
   const cached = !!hit && Date.now() - hit.at < TTL_MS;
   if (!cached) {

@@ -52,7 +52,9 @@ const VIEW_AS_HEADER = "x-clubhouse-view-as";
  */
 export function forwardedAuth(from: Request): Record<string, string> {
   const h: Record<string, string> = { authorization: from.headers.get("authorization") ?? "" };
-  const va = from.headers.get(VIEW_AS_HEADER);
+  // The website's View as arrives as a cookie (viewAs.ts viewAsToken); it travels on as the header.
+  const cookie = /(?:^|;\s*)clubhouse_view_as=([^;]+)/.exec(from.headers.get("cookie") ?? "")?.[1];
+  const va = from.headers.get(VIEW_AS_HEADER) ?? (cookie ? decodeURIComponent(cookie) : null);
   if (va) h[VIEW_AS_HEADER] = va;
   const fwd = appForwardValue();
   if (fwd) h[APP_FORWARD_HEADER] = fwd;

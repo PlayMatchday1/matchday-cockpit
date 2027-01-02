@@ -15,6 +15,8 @@
 // Realtime listener, Load-older pagination, and reply/compose behaviour are
 // carried over from the previous pane unchanged.
 
+import { viewingAs } from "@/lib/viewAsBrowser";
+import type { MessageOut } from "@/lib/matchChats";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
@@ -232,6 +234,28 @@ function ChatPaneInner({
     );
     return () => unsub();
   }, [chatId, validId, session]);
+
+  // DURING A VIEW AS: the newest messages from the Clubhouse's route, which checks the viewed person's city, every 20s.
+  useEffect(() => {
+    if (!validId || !viewingAs()) return;
+    let on = true;
+    const read = async () => {
+      const headers = await bearerHeaders();
+      const r = headers ? await fetch(`/api/match-chats/${chatId}/messages`, { headers }).catch(() => null) : null;
+      const j = (await r?.json().catch(() => null)) as { messages?: MessageOut[]; error?: string } | null;
+      if (!on) return;
+      if (!r?.ok || !j?.messages) { setListenError(j?.error ?? "The messages could not be read."); return; }
+      setListenError(null); setHasMore(false);
+      setMessages(j.messages.map((m) => ({
+        __docId: m.id, _id: m.messageId ?? m.id, text: m.text, messageType: m.kind, sentBy: m.sentBy ?? "", sentTo: "",
+        image: m.imageUrl, media: m.media && { url: m.media.url, type: m.media.type, thumbnailUrl: m.media.thumbnailUrl },
+        user: { _id: m.user.id ?? undefined, name: m.user.name ?? undefined, avatar: m.user.avatar }, createdAt: m.sentAt,
+      })));
+    };
+    void read();
+    const every = setInterval(() => void read(), 20_000);
+    return () => { on = false; clearInterval(every); };
+  }, [chatId, validId]);
 
   const loadOlder = useCallback(async () => {
     if (loadingOlder || !hasMore || !oldestCursor || session.status !== "ready") return;

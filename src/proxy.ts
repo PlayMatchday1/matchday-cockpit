@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { localModeOn } from "@/lib/localMode";
+import { VIEW_AS_COOKIE, VIEW_AS_HEADER, VIEW_AS_READ_ONLY } from "@/lib/viewAs";
 import { isReviewToken, reviewRefusal } from "@/lib/reviewAccount";
 
 // Next 16: this file replaces the historical `middleware.ts`. Today
@@ -26,6 +27,18 @@ export function proxy(request: NextRequest) {
         { ok: false, error: "Sync is disabled in local mode (MATCHDAY_LOCAL_API=1 under next dev). Nothing ran." },
         { status: 503 },
       );
+    }
+    // VIEW AS IS READ ONLY, on every API route at once (lib/viewAs.ts), whatever the route checks itself: nothing
+    // but a read passes, and no sync. The website's cookie is copied into the header the routes read. Only the
+    // routes that start and stop a View as are let through.
+    const viewing = request.headers.get(VIEW_AS_HEADER) || request.cookies.get(VIEW_AS_COOKIE)?.value;
+    if (viewing && pathname !== "/api/view-as" && pathname !== "/api/app/view-as") {
+      if ((request.method !== "GET" && request.method !== "HEAD") || pathname.startsWith("/api/sync/")) {
+        return NextResponse.json({ error: VIEW_AS_READ_ONLY }, { status: 403 });
+      }
+      const headers = new Headers(request.headers);
+      headers.set(VIEW_AS_HEADER, viewing);
+      return NextResponse.next({ request: { headers } });
     }
     return NextResponse.next();
   }

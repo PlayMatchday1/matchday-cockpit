@@ -7,6 +7,10 @@
  *           grant.
  * IT IS NOT EDIT MEMBERSHIPS ON PURPOSE. That grant also works from Player Lookup on any player who has PLAYED in
  * the account's city, so giving it to the Warsaw account would reach a US member who once played in Warsaw.
+ * UNTIL RYAN HAS CHECKED THE PAGE it is Ryan's alone (2027-01-02): WARSAW_OPEN is false, and only an admin holding
+ * the column passes, on the server and in the menu. Set it to true to open it to the rest of the rule above. While
+ * it is false, a View as started by that same admin shows the page as the viewed person will have it (viewAs.ts
+ * marks the row), and a View as can change nothing.
  * A confined account only ever gets its own city, whatever it holds. Until the migration runs the column is
  * missing and every answer is no. */
 import { can, E2E_SERVICE_EMAIL, type CapRow } from "./capabilities";
@@ -14,18 +18,24 @@ import { confinedCity, isConfined } from "./cityConfinement";
 
 export const WARSAW = "WAW";
 export const WARSAW_MEMBERS_COLUMN = "can_edit_warsaw_members";
+export const WARSAW_OPEN: boolean = false;
+/** Set by viewAs.ts on the viewed row, never a column: the admin viewing may see this page before it opens. */
+export const WARSAW_PREVIEW_KEY = "__clubhouseWarsawPreview";
 export const NO_WARSAW_EDIT = "You can see Warsaw's members but not change them. Only the people Ryan has named can.";
 
 const machine = (row: CapRow, email?: string | null) =>
   row.is_service_account === true || (email ?? (row.email as string | undefined) ?? "").toLowerCase() === E2E_SERVICE_EMAIL;
 const insideWarsaw = (row: CapRow) => !isConfined(row) || confinedCity(row) === WARSAW;
 
-export function canEditWarsawMembers(row: CapRow | null | undefined, email?: string | null): boolean {
-  return !!row && row[WARSAW_MEMBERS_COLUMN] === true && !machine(row, email) && insideWarsaw(row);
+const shown = (row: CapRow, open: boolean) =>
+  open || (row.is_admin === true && row[WARSAW_MEMBERS_COLUMN] === true) || row[WARSAW_PREVIEW_KEY] === true;
+
+export function canEditWarsawMembers(row: CapRow | null | undefined, email?: string | null, open = WARSAW_OPEN): boolean {
+  return !!row && shown(row, open) && row[WARSAW_MEMBERS_COLUMN] === true && !machine(row, email) && insideWarsaw(row);
 }
-export function canSeeWarsawMembers(row: CapRow | null | undefined, email?: string | null): boolean {
-  if (!row) return false;
-  return isConfined(row) ? canEditWarsawMembers(row, email) : can(row, "membership", email);
+export function canSeeWarsawMembers(row: CapRow | null | undefined, email?: string | null, open = WARSAW_OPEN): boolean {
+  if (!row || !shown(row, open)) return false;
+  return isConfined(row) ? canEditWarsawMembers(row, email, open) : can(row, "membership", email);
 }
 /** The Warsaw account on this page: Warsaw only, no city buttons. */
 export const warsawOnly = (row: CapRow | null | undefined): boolean => !!row && isConfined(row);
