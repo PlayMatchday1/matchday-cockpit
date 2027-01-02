@@ -693,7 +693,7 @@ async function scenarios() {
     const five = await burst(5), forty = await burst(40);
     is("40 chats in one minute: one push each to Deonna and Ryan, and the silent correction once per other phone", [forty.pushes, forty.silent], [80, 4]);
     is("  Miguel is not pushed yet, and his icon still says 40", forty.miguel, 40);
-    is("  the queue's drafts are read once for the pass and once for every badge together: five reads, for 5 chats as for 40", [five.drafts, forty.drafts], [5, 5]);
+    is("  the queue's drafts are read once for the pass and once for every badge together: three reads (five until 2027-01-02, when the three flag reads became one), for 5 chats as for 40", [five.drafts, forty.drafts], [3, 3]);
     const db = world(); for (let i = 0; i < 1500; i++) chat(db, `m${i}`, T); db.asked = {};
     is("1,500 open chats: counted in full", await num(db, "miguel"), 1500);
     yes("  the reads are asked for in parts, not per chat", (db.asked.crm_thread_reads ?? 0) <= 15, String(db.asked.crm_thread_reads));
