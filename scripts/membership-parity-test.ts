@@ -198,7 +198,7 @@ console.log("\nthe wiring, so the folds above are the ones that ship");
    * repo before; a check that reads prose as code is a check that goes red for being well
    * documented, and the fix people reach for is deleting the comment. */
   const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  const home = stripComments(readFileSync("src/lib/homeStats.ts", "utf8"));
+  const home = stripComments(readFileSync("src/lib/homeUsCounts.ts", "utf8")) /* moved from homeStats.ts to the server, 2027-01-02 */;
   const route = stripComments(readFileSync("src/app/api/membership/route.ts", "utf8"));
   const view = stripComments(readFileSync("src/components/MembershipView.tsx", "utf8"));
   // CONTROL: the stripper must actually remove a comment AND leave code alone, or every "must not

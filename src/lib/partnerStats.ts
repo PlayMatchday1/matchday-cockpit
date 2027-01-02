@@ -132,17 +132,6 @@ export function partnerLabelForType(type: string): string {
   return type;
 }
 
-export function makeAnonServerClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
-  if (!url || !key) {
-    throw new Error("Supabase env vars missing");
-  }
-  return createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
-
 // Full partner_dashboards configuration, returned by fetchPartnerBySlug.
 // All payment fields are optional — only revenueSharePct has a default
 // (50%). paymentStartDate=null means the payment-tracking feature is

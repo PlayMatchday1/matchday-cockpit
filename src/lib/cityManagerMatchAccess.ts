@@ -50,6 +50,8 @@ export const CITY_MANAGER_MATCH_ROUTES: readonly RegExp[] = [
   // Slate Review (the Last Week by City report since 2026-12-14): the report and its Notes, both scoped to the session's city.
   /^\/api\/last-week-by-city(\/notes)?$/,
   /^\/api\/match-promotion$/,
+  // The cancel history on both pages above: slots and counts of the session's city, no person.
+  /^\/api\/matchops\/cancel-history$/,
   /* OPS FOR THEIR OWN CITY, BY DEFAULT (Ryan, 2026-12-10; CLAUDE.md "City managers"). Each route below
    * scopes to the session's city in its own handler:
    *   Field Ops: board, write and schedule files keep to fields whose city resolves to the session's.

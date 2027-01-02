@@ -11597,3 +11597,17 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   `JoinMatchBottomModal.tsx:1616`, `QuickJoinBottomModal.tsx:1541`).
 - Production 22743 (Invicto Futsal), `GET /admin/matches/22743`, 2027-01-02: `maxPlayerCount` 12, `maxTeamSize2Team` 12,
   `maxTeamSize4Team` 20, `minPlayerCount` 8, `guestCount` 10, `isAutoBump` false, `holdRules` true, 0 players.
+
+## What a browser may read by itself (2027-01-02)
+
+- Every page's direct database reads, derived from the code: `scripts/direct-tables-test.ts` (run it with `SHOW=1` for the
+  list). The same list is in migration 0303 with the permission each table needs, and the test fails when they differ.
+  **Adding a `.from("x")` or `.rpc("x")` to a page needs the table or function on that list and a migration.**
+- No page a one-city account (Warsaw, a city manager) opens reads a table itself. Moved to the server for it: cancel history
+  (`/api/matchops/cancel-history`, was every booking with emails plus the finance tables), review reply marks
+  (`/api/reviews/replies`). Measured on 2026-09-26 to 2027-01-16: 18,188 KB of bookings became 315 KB of slots, and the chips
+  and heatmaps for five cities were identical.
+- Home's revenue and active members are worked out in `/api/home/us-counts`: `fin_txn_sums` runs with the caller's rights, so a
+  Home viewer without Finance would have read $0 once the transactions ask for Finance.
+- A sync an admin starts by hand saves with the server's key in all six routes that used the person's own sign-in
+  (`api/sync/{matches,subscriptions,promocodes,stripe,snapshots,cron}`), `scripts/server-reads-test.ts`.

@@ -1,7 +1,11 @@
-/* HOME'S PLAYER AND FIELD COUNTS, US ONLY (lib/usScope; Ryan, 2027-01-02). Read on the server by /api/home/us-counts
- * because the rule needs each player's own city. Moved whole from homeStats.ts; only the US rule is new. */
+/* HOME'S FIGURES. Players and fields are US only (lib/usScope; Ryan, 2027-01-02). Read on the server by
+ * /api/home/us-counts: the US rule needs each player's own city, and since 2027-01-02 a Home viewer has no right to read
+ * the transactions or subscriptions behind revenue and members. Moved whole from homeStats.ts. */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isUsRow, MATCH_ACCOUNT_SELECT, type CityAccountRow } from "./cityAccount";
+import { CITY_ACCOUNT_SELECT, isUsRow, MATCH_ACCOUNT_SELECT, type CityAccountRow } from "./cityAccount";
+import { countActiveMembers } from "./membershipStats";
+import { pagedRpc } from "./pagedRpc";
+import { RATES_FOR_SQL, type RollupRow } from "./revenueTxn";
 import { offUsPlayers } from "./usScope";
 
 // Current month + windows in America/Chicago (the app's business tz).
@@ -146,3 +150,52 @@ export async function fetchMonthlyPlayers(supabase: SupabaseClient): Promise<num
   }
 }
 
+// Revenue — FINANCE > REVENUE'S "GROSS COLLECTED" for the current Central month (Ryan, 2026-11-05):
+// the same fin_txn_sums rows the Finance page sums, charges and Venmo, test and internal rows out,
+// sales tax in, refunds and fees untouched. It read SUM(fin_revenue.gross) before, which was $561
+// short in October 2026 on charges that ledger never imported ($94,369 against $94,930). Basis is
+// still the payment date, month-to-date as charges land, in Central time like every Finance page.
+export async function fetchRevenueGross(supabase: SupabaseClient, now = new Date()): Promise<number | null> {
+  const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(now);
+  const from = `${ymd.slice(0, 7)}-01`;
+  let data: RollupRow[];
+  try { data = await pagedRpc<RollupRow>(supabase, "fin_txn_sums", {
+    p_from: from, p_to: ymd, p_grain: "month", p_by_venue: false, p_venue_id: null, ...RATES_FOR_SQL,
+  }); }
+  catch { return null; }
+  let cents = 0;
+  for (const r of data) if (!r.excluded && (r.kind === "charge" || r.kind === "manual")) cents += r.gross_cents;
+  return cents / 100;
+}
+
+// Active members — COUNT(mdapi_subscriptions WHERE status='ACTIVE' AND price>0).
+// States counted active: ACTIVE only (paid: price>0). Point-in-time (now).
+/* ACTIVE MEMBERS — paying, external, activated. THE SAME PREDICATE THE MEMBERSHIP PAGE USES,
+ * imported rather than restated: countActiveMembers -> memberLikeFromSubscription + isActiveAsOf,
+ * the same two functions members_monthly_snapshots.active_count is built from.
+ *
+ * IT USED TO BE `status='ACTIVE' AND price>0`, which read 391 against the Membership tile's 387.
+ * The four were @playmatchday.com staff subscriptions at $66 — real rows, correctly excluded
+ * there and not here. Two tiles, one label, two answers, and neither said which it meant.
+ *
+ * WHY THIS PAGES INSTEAD OF COUNTING. The old form was a HEAD count, one round trip and immune to
+ * the 1,000-row cap. The predicate cannot be expressed in PostgREST without writing it a second
+ * time — the internal-email rule, the cents conversion and the city map are all code — and a
+ * second copy that can drift is exactly what produced the 4. So we fetch and fold.
+ *
+ * THE ONE SERVER-SIDE NARROWING IS PROVABLY FREE: isActiveAsOf returns false unless
+ * status === "ACTIVE", so filtering to ACTIVE first cannot change the answer, only the row count
+ * (455 instead of 2,680 — one page, not three). membership-parity-test.ts asserts that the
+ * narrowed fold equals the unnarrowed one rather than leaving it as a claim.
+ *
+ * asOf is NOW, matching refreshMembershipSnapshots' own refDates[0]. */
+export async function fetchActiveMembers(supabase: SupabaseClient): Promise<number | null> {
+  const rows = await pageAll<{
+    status: string | null; price: number | null; member_email: string | null;
+    activation_date: string | null; canceled_at: string | null; city_identifier: string | null; city_account: string | null;
+  }>((from, to) => supabase.from("mdapi_subscriptions")
+    .select(`status,price,member_email,activation_date,canceled_at,city_identifier,${CITY_ACCOUNT_SELECT}`)
+    .eq("status", "ACTIVE").order("membership_id").range(from, to)).catch(() => null);
+  if (!rows) return null;
+  return countActiveMembers(rows, new Date());
+}

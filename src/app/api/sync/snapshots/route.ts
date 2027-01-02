@@ -88,6 +88,8 @@ export async function POST(req: Request) {
     }
     const adminRefusal = await refuseUnlessAdmin(userData.user.email);
     if (adminRefusal) return adminRefusal;
+    // An admin asked; the server saves. The person's own sign-in has no right to write these tables (2027-01-02).
+    supabase = createClient(supabaseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY!.trim(), { auth: { persistSession: false, autoRefreshToken: false } });
   }
 
   // Membership price snapshot — per-city MAX(active price), insert-

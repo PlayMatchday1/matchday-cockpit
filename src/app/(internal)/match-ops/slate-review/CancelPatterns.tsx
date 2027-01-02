@@ -2,13 +2,13 @@
 
 // CANCEL PATTERNS, moved here unchanged from the old Slate Review view (2026-12-14) when the page became
 // Last Week by City. It sits at the very bottom of that page, collapsed, and mounts (and reads) only when
-// opened. Same reads as before: useMatchWindowData(12, city) and getCancelHeatmap over the last 4
-// completed weeks.
+// opened. The server sends one city's slots (api/matchops/cancel-history) and getCancelHeatmap reads the
+// last 4 completed weeks.
 
 import { useMemo } from "react";
 import { usePhone } from "@/lib/usePhone";
 import CancelRanking, { type RankTone } from "@/components/CancelRanking";
-import { useMatchWindowData } from "@/lib/useMatchData";
+import { useCancelHistory } from "@/lib/useCancelHistory";
 import { getCancelHeatmap, type SlotRow } from "@/lib/cityStats";
 import { fieldCodeMap } from "@/lib/slateFieldCodes";
 import { fmtWk, wkKeyToDate } from "@/lib/notes";
@@ -36,7 +36,8 @@ const DAYS: Day[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /** The section's body for one city (a cockpit city name: "Dallas", "OKC"). */
 export default function CancelPatterns({ city }: { city: string }) {
-  const { rows, scheduledMatches, loading } = useMatchWindowData(12, city);
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const { rows, scheduledMatches, loading, error } = useCancelHistory(day(-98), day(14), city);
   const fields = useMemo(() => {
     const set = new Set<string>();
     for (const m of scheduledMatches) if (m.city === city && m.field) set.add(m.field);
@@ -48,6 +49,7 @@ export default function CancelPatterns({ city }: { city: string }) {
   // Cancelled-only heatmap over the last 4 completed weeks (Patterns' window).
   // THE SCHEDULE TOO, so a cancellation with 0 bookings shows (STAR Thu/Fri Oct 1 to 2, 8:30pm).
   const hmCx = useMemo(() => getCancelHeatmap(rows, city, 8, new Date(), { includeAllSlots: false, scheduled: scheduledMatches }), [rows, scheduledMatches, city]);
+  if (error) return <p className="m-0 text-[12.5px]" style={{ color: C.muted }}>Cancel patterns did not load. {error}</p>;
   if (loading && rows.length === 0) return <p className="m-0 text-[12.5px]" style={{ color: C.muted }}>Loading cancel patterns…</p>;
   return <Patterns hm={hmCx} codes={codes} city={city} />;
 }

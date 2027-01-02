@@ -202,7 +202,8 @@ is("authenticateMatchOpsRead is imported by EXACTLY the 24 intended routes", imp
    * it carries real names and phones, so it needs the same identity check the player data does.
    * The route has no write half — the API exposes no add and no remove. */
   "match-managers/route.ts",
-  "matchops/checkin/[matchId]/route.ts",
+  // Match Promotion's and Slate Review's cancel history, per slot, cut to a one-city account's city (2027-01-02).
+  "matchops/cancel-history/route.ts", "matchops/checkin/[matchId]/route.ts",
   // round 1
   "lookup/[env]/route.ts", "matchday/[env]/gameday/route.ts", "promos/list/route.ts",
   // round 2 — reads moved whole

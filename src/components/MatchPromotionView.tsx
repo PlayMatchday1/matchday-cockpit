@@ -20,9 +20,8 @@ import { supabase } from "@/lib/supabase";
 import PageComments from "@/components/PageComments";
 import { useAuth, isCityManager } from "@/lib/useAuth";
 import MatchPromotionMobile from "@/components/MatchPromotionMobile";
-import { useMatchData } from "@/lib/useMatchData";
+import { useCancelHistory } from "@/lib/useCancelHistory";
 import { canonicalVenueName } from "@/lib/venueResolver";
-import { useFinanceData } from "@/lib/useFinanceData";
 import { getCancelPatterns, rollUpSlotRisk, clustersForField, slotRiskKey, type SlotRisk } from "@/lib/cancelPatterns";
 import { normalizeMatchName } from "@/lib/venueNormalization";
 import { TAG_KEYS, TAG_KEY_ORDER, TAG_META, splitTags, tagTitle, tagTitleWithDates, tagLiveOn, tagRangeLabel, tagsAtScope, tagsInUse, isTagKey, type TagDates, type TagKey } from "@/lib/promoTags";
@@ -1906,9 +1905,10 @@ const RAMP_INK: Record<1 | 2 | 3 | 4, string> = { 1: "#3A2A00", 2: "#2E1B00", 3:
  * anchoring on today; the anchor is passed in.
  */
 function useTileCancelHistory(weekStart: string | null) {
-  const { rows, scheduledMatches, meta, loading } = useMatchData();
-  const { data: finData } = useFinanceData();
-  const aliases = useMemo(() => finData?.venueAliases ?? new Map<string, string>(), [finData]);
+  /* The five weeks before the displayed week, from the server (api/matchops/cancel-history): four are
+   * counted, the fifth is slack for the window's edge. No booking and no finance table reaches the page. */
+  const back = (n: number) => (weekStart ? new Date(Date.parse(`${weekStart}T12:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10) : null);
+  const { rows, scheduledMatches, aliases, loading, error } = useCancelHistory(back(35), back(0));
 
   /* THE DISPLAYED WEEK'S MONDAY, AS A LOCAL DATE. mostRecentCompletedWeekMonday then returns that
    * Monday minus seven, so the window is the four weeks ending the Sunday BEFORE the week on
@@ -1929,7 +1929,7 @@ function useTileCancelHistory(weekStart: string | null) {
   const canonicalOf = useCallback(
     (fieldRaw: string) => normalizeMatchName(fieldRaw, aliases).canonical, [aliases]);
 
-  return { result, canonicalOf, ready: !loading && !!meta && !!result };
+  return { result, canonicalOf, ready: !loading && !error && !!result };
 }
 
 function Stat({ label, value, note, small, testid }: { label: string; value: string; note: string; small?: boolean; testid: string }) {

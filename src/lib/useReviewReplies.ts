@@ -6,16 +6,10 @@
 //                             optional short note for the reason.
 //   (no row)                → still open; the only state counted as owed.
 //
-// Stored in review_replies (migration 0089), keyed by the review's api_id (PK →
-// one mark per review, so a double-click can't duplicate). `kind`/`note` land in
-// migration 0093. Optimistic writes; RLS (0090) gates them to any authenticated
-// app_user. replied_at is a server default — never a browser timestamp.
-//
-// DEGRADE, two levels:
-//   - table missing (pre-0089) → enabled=false, the column renders read-only.
-//   - kind column missing (0089/0090 applied, 0093 not) → noReplyNeededEnabled=
-//     false: replied marks work as before, the "No reply needed" action is hidden
-//     until 0093 is applied. Neither ever throws.
+// Stored in review_replies (0089, 0093), keyed by the review's api_id (PK: one mark per review, so a
+// double-click can't duplicate). Read and written through /api/reviews/replies since 2027-01-02: this
+// page is open to one-city accounts, and the table carries every city's marks. Optimistic writes;
+// replied_at is a server default, never a browser timestamp.
 
 import { readStaff } from "@/lib/staffClient";
 import { useCallback, useEffect, useState } from "react";
@@ -38,16 +32,9 @@ export type ReviewRepliesState = {
   loading: boolean;
 };
 
-function isMissingTable(msg: string | undefined): boolean {
-  if (!msg) return false;
-  return (
-    /review_replies/i.test(msg) &&
-    /(does not exist|schema cache|relation|could not find)/i.test(msg)
-  );
-}
-function isMissingKindColumn(msg: string | undefined): boolean {
-  if (!msg) return false;
-  return /\b(kind|note)\b/i.test(msg) && /(does not exist|schema cache|could not find)/i.test(msg);
+async function call(method: "GET" | "POST" | "DELETE", body?: unknown): Promise<Response> {
+  const { data } = await supabase.auth.getSession();
+  return fetch("/api/reviews/replies", { method, headers: { Authorization: `Bearer ${data.session?.access_token ?? ""}`, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 }
 
 export function useReviewReplies() {
@@ -61,29 +48,9 @@ export function useReviewReplies() {
   const [writeError, setWriteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    // Try the full shape first; fall back to the pre-0093 columns so the page
-    // still works (replied-only) before the kind/note migration is applied.
-    let rows: Record<string, unknown>[] | null = null;
-    let kindEnabled = true;
-    const full = await supabase
-      .from("review_replies")
-      .select("review_id, replied_at, replied_by, kind, note");
-    if (full.error && isMissingKindColumn(full.error.message)) {
-      kindEnabled = false;
-      const legacy = await supabase
-        .from("review_replies")
-        .select("review_id, replied_at, replied_by");
-      if (legacy.error) {
-        setState({ replies: new Map(), enabled: !isMissingTable(legacy.error.message), noReplyNeededEnabled: false, loading: false });
-        return;
-      }
-      rows = legacy.data ?? [];
-    } else if (full.error) {
-      setState({ replies: new Map(), enabled: !isMissingTable(full.error.message), noReplyNeededEnabled: false, loading: false });
-      return;
-    } else {
-      rows = full.data ?? [];
-    }
+    const res = await call("GET").catch(() => null);
+    if (!res?.ok) { setState({ replies: new Map(), enabled: false, noReplyNeededEnabled: false, loading: false }); return; }
+    const rows = ((await res.json()) as { replies: Record<string, unknown>[] }).replies;
 
     const ids = [...new Set(rows.map((r) => r.replied_by as string))];
     const names = new Map<string, string>();
@@ -100,7 +67,7 @@ export function useReviewReplies() {
         note: (r.note as string | null) ?? null,
       });
     }
-    setState({ replies: m, enabled: true, noReplyNeededEnabled: kindEnabled, loading: false });
+    setState({ replies: m, enabled: true, noReplyNeededEnabled: true, loading: false });
   }, []);
 
   useEffect(() => {
@@ -125,20 +92,13 @@ export function useReviewReplies() {
       setState((s) => ({ ...s, replies: optimistic }));
       setWriteError(null);
 
-      const payload: Record<string, unknown> = { review_id: reviewId, replied_by: appUser.id };
-      if (state.noReplyNeededEnabled) {
-        payload.kind = kind;
-        payload.note = note?.trim() ? note.trim() : null;
-      }
-      const res = await supabase
-        .from("review_replies")
-        .upsert(payload, { onConflict: "review_id", ignoreDuplicates: true });
-      if (res.error) {
+      const res = await call("POST", { reviewId, kind, note: note?.trim() || null }).catch(() => null);
+      if (!res?.ok) {
         setWriteError("Couldn’t save that mark — it was undone. You may not have permission.");
         void load();
       }
     },
-    [appUser, state.replies, state.noReplyNeededEnabled, load],
+    [appUser, state.replies, load],
   );
 
   // Undo any mark → back to open. Attribution of the undo is the delete itself.
@@ -149,8 +109,8 @@ export function useReviewReplies() {
       optimistic.delete(reviewId);
       setState((s) => ({ ...s, replies: optimistic }));
       setWriteError(null);
-      const res = await supabase.from("review_replies").delete().eq("review_id", reviewId);
-      if (res.error) {
+      const res = await call("DELETE", { reviewId }).catch(() => null);
+      if (!res?.ok) {
         setWriteError("Couldn’t undo that mark — it was restored. You may not have permission.");
         void load();
       }
