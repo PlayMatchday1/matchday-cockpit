@@ -19,6 +19,7 @@ import { isEnv, cityStripeAccount } from "@/lib/membershipRouteCommon";
 import { accountMoney, isUsAccount } from "@/lib/cityAccount";
 import { errToResponse } from "@/lib/membershipRouteErrors";
 import { resolveCityScope, cityNameFor } from "@/lib/cityScope";
+import { WARSAW } from "@/lib/warsawMembersAccess";
 import { getStripe } from "@/lib/stripePayments";
 import { planPriceRefusal, planName, twoFacts, type StripeVerdict } from "@/lib/membersPageModel";
 import type { Change } from "@/lib/changeLogModel";
@@ -36,6 +37,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; c
   if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
   const city = resolveCityScope(cityAbbr);
   if (!city) return Response.json({ error: "Unknown city." }, { status: 400 });
+  // The limits here are in dollars. Warsaw's price and fine have their own route, limits and right.
+  if (city.identifier === WARSAW) return Response.json({ error: "Set this on the Members page, under Warsaw." }, { status: 400 });
 
   if (!auth.isOpsAdmin || auth.confinedCity) {
     console.warn(`[members] 403: ${auth.email} attempted to set the ${city.identifier} member price without admin`);

@@ -18,6 +18,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import WarsawMembers from "./WarsawMembers"; // it draws with this file's parts; both are only used at render
 import { useAuth, canEditMemberships, canManagePlayers, isOpsAdmin } from "@/lib/useAuth";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { envBadge } from "@/lib/matchEnvBadge";
@@ -36,15 +37,16 @@ const usd0 = (cents: number) => `$${Math.round(cents / 100).toLocaleString("en-U
 
 const ENV = FULL_EDITOR_ENV;
 const CITY_KEY = "members.city";
+const WARSAW_KEY = "WAW";
 
-async function authFetch(path: string, init?: RequestInit): Promise<Response> {
+export async function authFetch(path: string, init?: RequestInit): Promise<Response> {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
   return fetch(path, { ...init, headers: { ...(init?.headers ?? {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), "Content-Type": "application/json" }, cache: "no-store" });
 }
 
 /* ── shapes the routes return ───────────────────────────────────────────────────────────────── */
-type ViewRow = {
+export type ViewRow = {
   membershipId: number; userId: number; city: string; cityName: string; slug: string | null;
   name: string; email: string | null; phone: string | null; status: string; priceDollars: number | null;
   activationDate: string | null; canceledAt: string | null; cancelReason: string | null; comment: string | null; suspendedTo: string | null;
@@ -53,6 +55,8 @@ type ViewRow = {
   tag: PersonTag; custom: boolean;
   /** MatchDay's own status (the mirror's), before the Stripe correction; the write checks use it. */
   mirrorStatus?: string; pastDue?: PastDue | null;
+  /** Warsaw only: a BLIK month, and dates already printed in the member's own time zone. */
+  blik?: boolean; sinceLabel?: string; cancelLabel?: string;
 };
 type Settings = {
   city: string; planCents: number | null; taxRatePct: number | null; fineCents: number | null;
@@ -72,12 +76,12 @@ type Extras = {
   stored: { failedAt?: string | null; failedAmountCents?: number | null; nextRetryAt?: string | null; cancelAt?: string | null; cancelAtPeriodEnd?: boolean | null; currentPeriodEnd?: string | null; endReadAt?: string | null } | null;
   comment: { text: string | null; by: string | null; at: string | null };
 };
-type StrikeLog = { id: number | null; userMatchId: number | null; penaltyPoint: number; active: boolean; reason: string | null; matchName: string | null; when: string | null; hoursBefore: number | null };
-type Profile = {
+export type StrikeLog = { id: number | null; userMatchId: number | null; penaltyPoint: number; active: boolean; reason: string | null; matchName: string | null; when: string | null; hoursBefore: number | null };
+export type Profile = {
   membership: { id: number | null; statusRaw: string | null; stripeSubscriptionId: string | null; price: number | null; canceledAt: string | null; renews: string | null } | null;
   strikes: { activeCount: number; isSuspended: boolean; suspendedTo: string | null; expiredAt: string | null; logs: StrikeLog[] };
 };
-type Result = { title: string; facts: Fact[]; allGood: boolean; note?: string };
+export type Result = { title: string; facts: Fact[]; allGood: boolean; note?: string };
 
 export default function MembersView() {
   const { appUser } = useAuth();
@@ -101,8 +105,20 @@ export default function MembersView() {
   const [dlg, setDlg] = useState<null | "plan" | "fine">(null);
   const [result, setResult] = useState<Result | null>(null);
   const reqRef = useRef(0);
+  /* WARSAW: its own members, money and routes (WarsawMembers). `warsaw` is null until its route answers and while
+   * the MatchDay backend does not have it yet, and then there is no button. The US page never waits for it. */
+  const [onWarsaw, setOnWarsaw] = useState(false);
+  const [warsaw, setWarsaw] = useState<number | null>(null);
+  useEffect(() => {
+    let on = true;
+    authFetch(`/api/membership/warsaw?env=${ENV}&status=1`).then(async (r) => {
+      const j = await r.json().catch(() => null);
+      if (on && r.ok && j?.live) setWarsaw(j.count as number); else if (on) setOnWarsaw(false);
+    }).catch(() => { if (on) setOnWarsaw(false); });
+    return () => { on = false; };
+  }, []);
 
-  useEffect(() => { try { const c = window.localStorage.getItem(CITY_KEY); if (c) setCity(c); } catch { /* storage blocked */ } }, []);
+  useEffect(() => { try { const c = window.localStorage.getItem(CITY_KEY); if (c === WARSAW_KEY) setOnWarsaw(true); else if (c) setCity(c); } catch { /* storage blocked */ } }, []);
 
   const load = useCallback(async (fresh = false) => {
     const my = ++reqRef.current;
@@ -137,14 +153,18 @@ export default function MembersView() {
   // A new search text starts on its first page.
   useEffect(() => { setQPage(1); }, [q]);
 
+  function pickWarsaw() {
+    setOnWarsaw(true); setSel(null);
+    try { window.localStorage.setItem(CITY_KEY, WARSAW_KEY); } catch { /* storage blocked */ }
+  }
   function pickCity(c: string) {
-    setCity(c); setPage(1); setSel(null);
+    setOnWarsaw(false); setCity(c); setPage(1); setSel(null);
     try { window.localStorage.setItem(CITY_KEY, c); } catch { /* storage blocked */ }
   }
   const searchFresh = !!search && search.q === q.trim() && search.page === qPage;
   const searching = q.trim().length >= SEARCH_MIN;
   const isAll = city === ALL_CITIES;
-  const cityName = list?.city === city ? list.cityName : isAll ? "All cities" : city;
+  const cityName = list?.city === city ? list.cityName : isAll ? "All US cities" : city;
   const s = list?.settings ?? null;
 
   const downloadCsv = async () => {
@@ -161,6 +181,30 @@ export default function MembersView() {
 
   const afterWrite = (res: Result) => { setResult(res); void load(true); };
 
+  const cityButtons = (
+    <div className="mbr-pills" role="tablist" aria-label="City" data-testid="members-cities">
+      {list && !list.confinedTo && (
+        <button role="tab" aria-selected={isAll && !onWarsaw} className={`mbr-tab${isAll && !onWarsaw ? " on" : ""}`} data-testid="city-ALL" onClick={() => pickCity(ALL_CITIES)}>
+          All US cities<span>{list.pills.all.toLocaleString()}</span>
+        </button>
+      )}
+      {(list?.pills.cities ?? []).map((c) => (
+        <button key={c.identifier} role="tab" aria-selected={city === c.identifier && !onWarsaw} className={`mbr-tab${city === c.identifier && !onWarsaw ? " on" : ""}`}
+          data-testid={`city-${c.identifier}`} onClick={() => pickCity(c.identifier)}>
+          {c.name}<span>{c.count.toLocaleString()}</span>
+        </button>
+      ))}
+      {!list && <span className="mbr-tab">Loading cities…</span>}
+      {list && !list.confinedTo && warsaw != null && <>
+        <span className="mbr-div" aria-hidden />
+        <button role="tab" aria-selected={onWarsaw} className={`mbr-tab${onWarsaw ? " on" : ""}`} data-testid="city-WAW" onClick={pickWarsaw}>
+          Warsaw<span>{warsaw.toLocaleString()}</span>
+        </button>
+      </>}
+    </div>
+  );
+  if (onWarsaw && warsaw != null) return <WarsawMembers cityButtons={cityButtons} onCount={setWarsaw} />;
+
   return (
     <div className="mbr" data-testid="members-page">
       <style>{CSS}</style>
@@ -174,20 +218,7 @@ export default function MembersView() {
 
         {/* CITY PILLS — each count is that city's Current tab count (cityPills). A confined account
           * gets its own city only, and no All cities. Scrolls sideways at phone width. */}
-        <div className="mbr-pills" role="tablist" aria-label="City" data-testid="members-cities">
-          {list && !list.confinedTo && (
-            <button role="tab" aria-selected={isAll} className={`mbr-tab${isAll ? " on" : ""}`} data-testid="city-ALL" onClick={() => pickCity(ALL_CITIES)}>
-              All cities<span>{list.pills.all.toLocaleString()}</span>
-            </button>
-          )}
-          {(list?.pills.cities ?? []).map((c) => (
-            <button key={c.identifier} role="tab" aria-selected={city === c.identifier} className={`mbr-tab${city === c.identifier ? " on" : ""}`}
-              data-testid={`city-${c.identifier}`} onClick={() => pickCity(c.identifier)}>
-              {c.name}<span>{c.count.toLocaleString()}</span>
-            </button>
-          ))}
-          {!list && <span className="mbr-tab">Loading cities…</span>}
-        </div>
+        {cityButtons}
 
         <div className="mbr-settings" data-testid="members-settings">
           {!isAll && <><div className="mbr-set">
@@ -223,7 +254,7 @@ export default function MembersView() {
           ))}
           <span className="mbr-sp" />
           <input className="mbr-search" data-testid="members-search" value={q} onChange={(e) => setQ(e.target.value)}
-            placeholder="Search all cities: name, email or phone" aria-label="Search members in every city" />
+            placeholder="Search all US cities: name, email or phone" aria-label="Search members in every city" />
         </div>
 
         {loadErr && <div className="mbr-err" role="alert">{loadErr}</div>}
@@ -259,7 +290,7 @@ export default function MembersView() {
           </div>
         )}
         <p className="mbr-fine">
-          {isAll ? "All cities shows each price in whole dollars with no Custom price chip, because the city plan prices are only read for a picked city. " : ""}
+          {isAll ? "All US cities shows each price in whole dollars with no Custom price chip, because the city plan prices are only read for a picked city. " : ""}
           {list?.source === "mirror" ? `From our copy of MatchDay's member list, synced ${list.syncedAt ? `${dayCT(list.syncedAt)} ${new Date(list.syncedAt).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" })} CT` : "at an unknown time"}. ` : list ? "Read live from the staging member list. " : ""}
           The list knows prices in whole dollars only; a member at the city plan&apos;s dollars is shown at the plan price, and the panel shows each member&apos;s exact amount.
           {" "}Paid since start is every membership charge for this membership, tax included, less refunds and chargebacks. Staff marks @playmatchday.com accounts, which do not count as paying. @matchday.com accounts are fake players and are left out entirely.
@@ -275,9 +306,9 @@ export default function MembersView() {
   );
 }
 
-const sortQs = (s: Sort | null) => (s ? `&sort=${s.key}&dir=${s.dir}` : "");
+export const sortQs = (s: Sort | null) => (s ? `&sort=${s.key}&dir=${s.dir}` : "");
 /** A click on the sorted column flips it; a click on another sorts it ascending. */
-const nextSort = (cur: Sort | null, key: SortKey): Sort => (cur?.key === key ? { key, dir: cur.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" });
+export const nextSort = (cur: Sort | null, key: SortKey): Sort => (cur?.key === key ? { key, dir: cur.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" });
 
 type Col = { key: SortKey; label: string; cls: string; w: string };
 const COL: Record<SortKey, Col> = {
@@ -304,12 +335,12 @@ function columnsFor(cityCol: boolean, cancelCols: boolean): Col[] {
 
 /* ═══ THE TABLE — every tab and the search results alike ════════════════════════════════════════
  * Sorting and paging happen on the server over the whole tab or search; this draws one page. */
-function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPage, showCity, pickedCity, rowTestId, cityCol = false, cancelCols = false, lowPlanTag = false }: {
+export function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPage, showCity, pickedCity, rowTestId, cityCol = false, cancelCols = false, lowPlanTag = false, leaveOut }: {
   rows: ViewRow[]; sort: Sort | null; sel: ViewRow | null; onSel: (r: ViewRow) => void; onSort: (k: SortKey) => void;
   page: number; pages: number; total: number; onPage: (p: number) => void; showCity?: boolean; pickedCity?: string; rowTestId: string;
-  cityCol?: boolean; cancelCols?: boolean; lowPlanTag?: boolean;
+  cityCol?: boolean; cancelCols?: boolean; lowPlanTag?: boolean; leaveOut?: SortKey;
 }) {
-  const cols = columnsFor(cityCol, cancelCols);
+  const cols = columnsFor(cityCol, cancelCols).filter((c) => c.key !== leaveOut);
   const grid = { gridTemplateColumns: cols.map((c) => c.w).join(" ") };
   const cell = (r: ViewRow, k: SortKey) => {
     switch (k) {
@@ -317,6 +348,7 @@ function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPa
         <span key={k} className="c-m">
           <span className="mbr-nm"><b>{r.name}</b>
             {r.tag && <span className={`mbr-chip ${r.tag === "Staff" ? "staff" : "test"}`} data-testid="person-tag">{r.tag}</span>}
+            {r.blik && <span className="mbr-chip warn" data-testid="blik-chip">BLIK month</span>}
             {r.chip && <ChipView c={r.chip} />}
             {lowPlanTag && r.priceDollars != null && r.priceDollars <= LOW_PLAN_MAX_DOLLARS && <span className="mbr-chip info" data-testid="low-plan">$1 plan</span>}
             {r.custom && r.chip?.label !== "Custom price" && <span className="mbr-chip info">Custom price</span>}
@@ -327,13 +359,13 @@ function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPa
         </span>);
       case "city": return <span key={k} className="c-c" data-testid="city-cell">{r.cityName}</span>;
       case "phone": return <span key={k} className="c-p">{r.phone ?? "—"}</span>;
-      case "since": return <span key={k} className="c-s">{dateCT(r.activationDate)}</span>;
+      case "since": return <span key={k} className="c-s">{r.sinceLabel ?? dateCT(r.activationDate)}</span>;
       case "duration": return <span key={k} className="c-d">{r.duration}</span>;
       case "price": return <span key={k} className="c-r">{r.listPrice ?? "—"}</span>;
       case "next": return <span key={k} className={`c-n t-${r.next.tone}`}>{r.next.main}{r.next.sub && <small>{r.next.sub}</small>}</span>;
       case "paid": return <span key={k} className={`c-y${r.paidCents ? "" : " dim"}`}>{r.paidCents != null ? usd(r.paidCents) : "—"}</span>;
       case "strikes": return <span key={k} className={`c-k${r.strikePoints > 0 ? " hot" : " dim"}`}>{strikesLabel(r.strikePoints)}</span>;
-      case "canceled": return <span key={k} className={`c-x${r.canceledAt ? "" : " dim"}`} data-testid="cancel-date">{r.canceledAt ? dateCT(r.canceledAt) : "—"}</span>;
+      case "canceled": return <span key={k} className={`c-x${r.canceledAt ? "" : " dim"}`} data-testid="cancel-date">{r.cancelLabel ?? (r.canceledAt ? dateCT(r.canceledAt) : "—")}</span>;
       case "reason": return <span key={k} className={`c-why one${r.cancelReason?.trim() ? "" : " dim"}`} title={r.cancelReason?.trim() || undefined} data-testid="cancel-reason">{r.cancelReason?.trim() || "—"}</span>;
       case "comment": return <span key={k} className={`c-cm one${r.comment?.trim() ? "" : " dim"}`} title={r.comment?.trim() || undefined} data-testid="cancel-comment">{r.comment?.trim() || "—"}</span>;
     }
@@ -369,7 +401,7 @@ function MembersTable({ rows, sort, sel, onSel, onSort, page, pages, total, onPa
   );
 }
 
-function ChipView({ c }: { c: NonNullable<Chip> }) {
+export function ChipView({ c }: { c: NonNullable<Chip> }) {
   return <span className={`mbr-chip ${c.tone}`}>{c.label}</span>;
 }
 
@@ -552,7 +584,7 @@ function stripeLine(extras: Extras | null, scheduled: boolean): string {
 
 const short = (id: string) => (id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-3)}` : id);
 
-function Fact({ k, v }: { k: string; v: React.ReactNode }) {
+export function Fact({ k, v }: { k: string; v: React.ReactNode }) {
   return <div className="mbr-fact"><span>{k}</span><b>{v}</b></div>;
 }
 
@@ -560,14 +592,14 @@ function Fact({ k, v }: { k: string; v: React.ReactNode }) {
  * Remove goes through the existing strikes route (the one Player Lookup uses): MANAGE PLAYERS, a
  * required reason, and the route's own read-back. Off when the switch is off; the route refuses then
  * too, before any MatchDay call. */
-function StrikesSection({ row, profile, canManage, onResult }: { row: ViewRow; profile: Profile | null; canManage: boolean; onResult: (r: Result) => void }) {
+export function StrikesSection({ row, profile, canManage, onResult, day = dayCT }: { row: ViewRow; profile: Profile | null; canManage: boolean; onResult: (r: Result) => void; day?: (iso: string | null) => string }) {
   const st = profile?.strikes;
   const logs = (st?.logs ?? []).filter((l) => l.penaltyPoint > 0 || l.active);
   const [pending, setPending] = useState<StrikeLog | null>(null);
   return (
     <div className="mbr-ps" data-testid="strikes">
       <div className="mbr-kh"><span className="mbr-k">STRIKES</span><span className="mbr-sp" />
-        <span className="mbr-meta">{st ? `${st.activeCount} of ${STRIKE_LIMIT}${st.expiredAt && st.activeCount > 0 ? ` · resets ${dayCT(st.expiredAt)}` : ""}${st.isSuspended && st.suspendedTo ? ` · suspended to ${dayCT(st.suspendedTo)}` : ""}` : strikesLabel(row.strikePoints)}</span>
+        <span className="mbr-meta">{st ? `${st.activeCount} of ${STRIKE_LIMIT}${st.expiredAt && st.activeCount > 0 ? ` · resets ${day(st.expiredAt)}` : ""}${st.isSuspended && st.suspendedTo ? ` · suspended to ${day(st.suspendedTo)}` : ""}` : strikesLabel(row.strikePoints)}</span>
       </div>
       {!profile && <div className="mbr-fine">Reading strikes…</div>}
       {profile && logs.length === 0 && <div className="mbr-fine">No strikes.</div>}
@@ -627,7 +659,7 @@ function StrikeRemoveDialog({ row, log, activeCount, isSuspended, onClose, onRes
 const fmtHours = (h: number) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h ${m % 60}m`; };
 
 /* ═══ DIALOGS ═══════════════════════════════════════════════════════════════════════════════════ */
-function Modal({ title, children, onClose, testid }: { title: string; children: React.ReactNode; onClose: () => void; testid: string }) {
+export function Modal({ title, children, onClose, testid }: { title: string; children: React.ReactNode; onClose: () => void; testid: string }) {
   return (
     <div className="mbr-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="mbr-modal" role="dialog" aria-modal="true" aria-label={title} data-testid={testid}>
@@ -666,7 +698,7 @@ function PriceDialog({ row, current, onClose, onResult }: { row: ViewRow; curren
 }
 
 /** End now — frame 4. A reason is required; immediate, no refund, said in words. */
-const END_REASONS = ["Requested by player", "Moving", "Duplicate membership", "Payment issue", "Staff account", "Removed for conduct"];
+export const END_REASONS = ["Requested by player", "Moving", "Duplicate membership", "Payment issue", "Staff account", "Removed for conduct"];
 function EndDialog({ row, cancelling, end, onClose, onResult }: { row: ViewRow; cancelling: boolean; end: string | null; onClose: () => void; onResult: (r: Result) => void }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -748,7 +780,7 @@ function FineDialog({ city, cityName, settings, onClose, onResult }: { city: str
 }
 
 /** Frame 5 — two facts, never one verdict. */
-function ResultDialog({ r, onClose }: { r: Result; onClose: () => void }) {
+export function ResultDialog({ r, onClose }: { r: Result; onClose: () => void }) {
   return (
     <Modal title={r.title} onClose={onClose} testid="result-dialog">
       {r.facts.map((f) => (
@@ -764,7 +796,7 @@ function ResultDialog({ r, onClose }: { r: Result; onClose: () => void }) {
 }
 
 /* ═══ STYLE — frame 1's tokens ═════════════════════════════════════════════════════════════════ */
-const CSS = [
+export const CSS = [
   ".mbr{display:flex;gap:18px;align-items:flex-start;color:#0b2e22;font-size:13px}",
   ".mbr-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:16px}",
   ".mbr-head{display:flex;gap:10px;align-items:center}",
@@ -790,6 +822,7 @@ const CSS = [
   ".mbr-tabs{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}",
   ".mbr-pills{display:flex;gap:6px;align-items:center;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:2px}",
   ".mbr-pills::-webkit-scrollbar{display:none}",
+  ".mbr-div{flex:none;width:1px;height:20px;background:#c9d3ce;margin:0 5px}",
   ".mbr-tr>span.one{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   ".mbr-tab{flex:none;white-space:nowrap;display:flex;gap:6px;align-items:center;background:#fff;border:1px solid #e0e0db;border-radius:20px;padding:7px 12px;font-weight:600;font-size:13px;color:#0b2e22;cursor:pointer}",
   ".mbr-tab span{font-weight:500;font-size:12px;color:#5d7a6f}",

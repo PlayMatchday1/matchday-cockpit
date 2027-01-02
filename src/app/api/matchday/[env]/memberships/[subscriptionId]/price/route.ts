@@ -24,7 +24,8 @@ import { apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { priceRefusal, verdictSentence, verdictLogValue, isComp } from "@/lib/membershipAdminModel";
 import { isEnv, membershipById, confinementRefusal, readPlayer, verdictFrom, playerStripeAccount } from "@/lib/membershipRouteCommon";
-import { accountMoney } from "@/lib/cityAccount";
+import { accountMoney, isUsAccount } from "@/lib/cityAccount";
+import { NO_WARSAW_EDIT } from "@/lib/warsawMembersAccess";
 import { makeServerClient } from "@/lib/supabaseServer";
 import type { Change } from "@/lib/changeLogModel";
 import { errToResponse } from "@/lib/membershipRouteErrors";
@@ -73,6 +74,8 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ env: string; 
 
     // Before the write: which Stripe account this is on decides the currency and whether we can check it.
     const account = await playerStripeAccount(makeServerClient(), playerId, playerRaw, subId);
+    // OFF THE US ACCOUNT (Warsaw): its own right decides, wherever the change is started (Ryan, 2027-01-02).
+    if (!isUsAccount(account) && !auth.canEditWarsawMembers) return Response.json({ error: NO_WARSAW_EDIT }, { status: 403 });
 
     const path = `/admin/subscriptions/${subId}`;
     const writeBody = { price: cents };

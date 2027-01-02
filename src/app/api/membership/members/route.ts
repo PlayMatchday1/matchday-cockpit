@@ -126,7 +126,7 @@ export async function GET(req: Request) {
     const pg = pageOf(ordered, Number(url.searchParams.get("page") ?? 1));
     return Response.json({
       mode: "list", env, source, syncedAt, city, tab, counts, atRisk, confinedTo: confined, sort,
-      cityName: isAll ? "All cities" : nameOf(city),
+      cityName: isAll ? "All US cities" : nameOf(city),
       pills: cityPills(confined ? all.filter((r) => r.city === confined) : mdRows, now, nameOf),
       payingCount: countActiveMembers(cityMirrorShape(cityRows), new Date(now)),
       settings: settings && { ...settings, payingCount: countActiveMembers(cityMirrorShape(cityRows), new Date(now)) },

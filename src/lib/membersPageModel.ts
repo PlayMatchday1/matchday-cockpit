@@ -531,7 +531,7 @@ export const CSV_HEADERS = [
   "Failure reason", "Failure code", "Attempts", "Next retry",
   "Cancel date", "Cancel reason", "Comment",
 ];
-const cell = (v: unknown): string => {
+export const csvCell = (v: unknown): string => {
   const s = v == null ? "" : String(v);
   // Formula-injection guard: a cell starting with = + - @ is read as a formula by spreadsheets.
   const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
@@ -539,7 +539,7 @@ const cell = (v: unknown): string => {
 };
 /** Rows already viewed (rowView) and sorted, exactly as the table shows them, every page. */
 export function membersCsv(rows: readonly (MemberRow & RowView & { cityName?: string })[]): string {
-  const lines = [CSV_HEADERS.map(cell).join(",")];
+  const lines = [CSV_HEADERS.map(csvCell).join(",")];
   for (const r of rows) {
     lines.push([
       r.slug, r.name, r.email, r.tag ?? "", r.chip?.label ?? "", r.cityName ?? r.city, r.phone, dateCT(r.activationDate),
@@ -548,7 +548,7 @@ export function membersCsv(rows: readonly (MemberRow & RowView & { cityName?: st
       r.pastDue ? failureReason(r.pastDue.failureCode) : "", r.pastDue?.failureCode ?? "", r.pastDue?.attempts ?? "",
       r.pastDue ? (r.pastDue.nextRetryAt ? dateCT(r.pastDue.nextRetryAt) : "Retries ended") : "",
       r.canceledAt ? dateCT(r.canceledAt) : "", r.cancelReason, r.comment,
-    ].map(cell).join(","));
+    ].map(csvCell).join(","));
   }
   return lines.join("\r\n") + "\r\n";
 }

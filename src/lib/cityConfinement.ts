@@ -234,6 +234,10 @@ export const CONFINED_ROUTE_PREFIXES: readonly string[] = [
   /* The staff app's Growth tab (2026 Daily Matches). It reads the desktop field-goals route in
    * process, which scopes the rows to the session's city; read only. */
   "/api/app/growth",
+  /* WARSAW'S MEMBERS (Ryan, 2027-01-02): every route here reads and writes Warsaw alone and asks for
+   * can_edit_warsaw_members itself (warsawMembersAuth.ts), so being on this list grants nothing. The US
+   * list, /api/membership/members, stays refused for a confined account. */
+  "/api/membership/warsaw",
 ];
 
 /* ── EXACT ROUTES, NOT SUBTREES ───────────────────────────────────────────────────────────────

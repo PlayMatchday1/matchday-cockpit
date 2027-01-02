@@ -14,6 +14,7 @@ import { type SupabaseClient } from "@supabase/supabase-js";
 import { resolveSessionUser, deriveMatchOpsFlags, isCityManagerConfined, CITY_MANAGER_CONFINED_ERROR, type AppUserRow } from "./adminAuth";
 import { confinedCity, isConfined, assertConfinedRoute, CONFINED_CITY_ERROR } from "./cityConfinement";
 import { cityNameFor } from "./cityScope";
+import { canEditWarsawMembers } from "./warsawMembersAccess";
 import { isOpsAdmin } from "./opsLead";
 
 export type MatchOpsAuthResult =
@@ -23,6 +24,8 @@ export type MatchOpsAuthResult =
       canEditMatches: boolean; canManagePlayers: boolean; canManagePromos: boolean;
       // 0195 — NOT gated on Match Ops; see deriveMatchOpsFlags. Moves money, stands alone.
       canEditMemberships: boolean;
+      /** Warsaw's members have a right of their own (warsawMembersAccess.ts). */
+      canEditWarsawMembers: boolean;
       // THE SCOPE EVERY MATCH-OPS ROUTE MUST PUSH INTO ITS QUERY. null = unconfined, and the route
       // filters on nothing. Non-null = the route MUST add .eq() before fetching — filtering after
       // the fetch leaks through pagination counts, which is the whole reason this is returned by
@@ -81,6 +84,7 @@ export async function authenticateMatchOpsRead(req: Request): Promise<MatchOpsAu
     confinedCity: confinedCity(r.row),
     confined: isConfined(r.row),
     ...deriveMatchOpsFlags(r.row),
+    canEditWarsawMembers: canEditWarsawMembers(r.row, r.email),
   };
 }
 

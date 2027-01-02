@@ -430,6 +430,8 @@ const NODE_SUITES = [
    * fines. Search across cities with the text never sent to MatchDay, no write without a reason,
    * strike Remove off behind STRIKE_BACKEND_FIX_LIVE, invalid prices refused, two facts after a write. */
   "scripts/members-page-test.ts",
+  // Warsaw on the Members page: złoty amounts, the first price, what an end may claim, and who may change it.
+  "scripts/warsaw-members-test.ts",
   "scripts/promo-edit-model-test.ts",
   // The 🎥 name transform — a MatchDay match-name write that reaches players in the live app.
   "scripts/veo-name-sync-test.ts",

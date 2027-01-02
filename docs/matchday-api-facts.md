@@ -11515,3 +11515,19 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   3194 to 3084, 3200 to 3116 players; revenue, city rows and field rows the same. Months before August 2026 do not move.
 - **`GET /api/crm/canned-responses?thread=<id>`** turns off the saved reply carrying the US membership rule for an off-US chat
   (`lib/savedReplies`). Without `thread` it fills the US dates as before: the staff app (`chat/[id].tsx`) sends none yet.
+
+## Warsaw on the Members page (2027-01-02, staging; `backend-poland-pay docs/poland/CLUBHOUSE.md`)
+
+- **Ready test:** `GET /admin/subscriptions?cityIdentifier=WAW` carries `totalMatching` beside `data` on the new backend. Production
+  read once 2027-01-02: keys data, limit, page, totalItems, so the Warsaw button is hidden there. `totalItems` is not the count.
+- **List:** `amountCents` is exact grosze; `price` is whole and cut off, never shown. Card: `nextChargeAt`. BLIK (`ONE_TIME_MONTH`):
+  `currentPeriodEnd`. `status=CANCELED` also lists PAST_DUE. Some ended BLIK rows have no `canceledAt`; the period end is used.
+- **No price yet** is a 404 on `GET /admin/subscriptions/cities/WAW` (CLUBHOUSE.md; not seen on staging, which has one).
+- **Writes proven on staging through `lib/warsawActions`:** fine 2000 to 2150 and back; plan 19900 to 19950 and back (a new
+  `stripePriceId` each time); card price on 1419 to 18950 and back; comment on 1419; end 1411 (BLIK) and 1426 (card). All read back.
+- **End** answers `true` only after Stripe ended it; a Stripe refusal is 409 `MEMBERSHIP_NOT_ENDED` and nothing changed
+  (CLUBHOUSE.md; the refusal itself was not produced on staging).
+- **A card price change does not report a Stripe refusal** (`subscriptions.service.ts:1666`), so the page says Stripe is unknown.
+- **The right** is `can_edit_warsaw_members` (0300), apart from EDIT MEMBERSHIPS: Ryan and João. It also decides price and end on a
+  Warsaw member from Player Lookup.
+- **Not sent by the backend:** what a card member has paid since they started.

@@ -13,6 +13,7 @@
 import type { AppUser, PageName } from "@/lib/useAuth";
 import { canAccess, isCityManager, isOpsAdmin } from "@/lib/useAuth";
 import { isConfined, confinedCity, CONFINED_RAIL_KEYS } from "@/lib/cityConfinement";
+import { canEditWarsawMembers } from "@/lib/warsawMembersAccess";
 import { locationScopeForCity } from "@/lib/locationScopes";
 
 // Phase 24 — Match Ops is TWO TABS: what you do today, and what you manage over weeks.
@@ -141,6 +142,8 @@ export function visibleSections(
       (tab === undefined || s.section === tab) && CITY_MANAGER_RAIL_KEYS.includes(s.key));
   }
   return MATCH_OPS_SECTIONS.filter((s) =>
+    // MEMBERS, for the Warsaw account holding its own right (Ryan, 2027-01-02): Warsaw's members only.
+    (bounded && s.key === "members" && (tab === undefined || s.section === tab) && canEditWarsawMembers(appUser as unknown as Record<string, unknown>, appUser?.email)) ||
     (tab === undefined || s.section === tab) &&
     (!bounded || CONFINED_RAIL_KEYS.includes(s.key)) &&
     (!s.scopedOnly || (bounded && locationScopeForCity(confinedCity(appUser ?? undefined)) != null)) &&
