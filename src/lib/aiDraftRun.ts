@@ -19,7 +19,7 @@
 
 import { savedAnswersForModel } from "@/lib/botQuestions";
 import {
-  buildDraftContext, buildDraftRequest, capReached, draftCostUsd, draftEligibility, guardDraft,
+  buildDraftContext, buildDraftRequest, CONTEXT_MATCHES, capReached, draftCostUsd, draftEligibility, guardDraft,
   monthStartUtcIso, parseDraftOutput, finalStaffNotes, MONTHLY_CAP_USD, SKIP_REASON_TEXT, AI_DRAFT_MODEL,
   accountConfirmed, unconfirmedReason, extractPhoneNumbers, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
   pastExchanges, selectPastAnswers, type PastMsg,
@@ -35,6 +35,7 @@ import { CITY_SCOPES } from "@/lib/cityScope";
 import { guestCodeToFill, type GuestPassAnswer } from "@/lib/guestPass";
 import { asksForReceipt, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
 import { staffConfirmedMembership } from "@/lib/aiDraftAction";
+import { fieldsForDraft, isPlaceQuestion, type FieldRecord } from "@/lib/aiDraftFields";
 
 export const SCHEMA_FAILED_STOP = "schema_enforcement_failed";
 export const SCHEMA_FAILED_MESSAGE = "The draft didn't come back in the agreed shape (the model said so itself). Try Regenerate.";
@@ -165,6 +166,9 @@ export type DraftDeps = {
   loadReceipts?: (playerId: number) => Promise<ReceiptItem[]>;
   /** When players in a city are charged, from its upcoming matches in our copy. Optional: without it the rule is unknown. */
   loadPaymentRule?: (cityCode: string) => Promise<PaymentRule>;
+  /** Our field records, read now and already cut down (aiDraftFields.toFieldRecord). Throws when unreadable.
+   *  Optional: without it, or on a failed read, the bot points to the match page. */
+  loadFields?: () => Promise<FieldRecord[]>;
   /** Every non-deleted match whose WALL CLOCK start_date is in [fromWall, toWall), all cities. */
   loadScheduleRows: (window: { fromWall: string; toWall: string }) => Promise<ScheduleRow[]>;
   /** The category of this thread's latest categorized draft, if it has one. */
@@ -390,6 +394,20 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   const payCity = accountCity ?? thread.city_code ?? schedule.fieldCity ?? null;
   ctxIn.paymentRule = payCity && deps.loadPaymentRule ? await deps.loadPaymentRule(payCity).catch(() => "unknown" as const) : "unknown";
 
+  // THE FIELDS (Ryan, 2027-01-01): where it is and where to park, from our field records, read on every draft.
+  // An unconfirmed account gets only the fields the player names: its bookings are account facts.
+  const records = deps.loadFields ? await deps.loadFields().catch((e: unknown) => {
+    console.error("[ai-draft] fields unreadable", e instanceof Error ? e.message.slice(0, 160) : e);
+    return null;
+  }) : null;
+  const fields = fieldsForDraft({
+    records, now, matches: accountConfirmed({ ...flags, confirmed: ctxIn.confirmed }) ? ctxIn.matches.slice(0, CONTEXT_MATCHES) : [],
+    texts: [elig.pending.map((m) => m.body ?? ""), texts],
+    cityCodes: [accountCity, thread.city_code],
+  });
+  ctxIn.fields = fields;
+  keys = [...keys, `fields:${fields.readable ? fields.list.length : "unreadable"}`];
+
   const context = buildDraftContext(ctxIn);
   const playbook = deps.playbook();
 
@@ -456,8 +474,15 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     guestPass: ctxIn.guestPass ?? null,
     receipts: ctxIn.receipts ?? null,
     nearKickoff: schedule.nearKickoff,
+    playerTexts: msgs.filter((m) => m.direction === "inbound").map((m) => m.body ?? ""),
   });
   if (!guarded.ok) return fail(guarded.error, reply);
+  // WHICH GATE, WHICH LOT: the match chat answers that, so no question is raised for Ryan (2027-01-01). Only when
+  // the field's record was in front of the model and it did answer.
+  if (guarded.output.next_step === "bot_question" && guarded.output.reply.trim() && fields.list.length > 0 && isPlaceQuestion(guarded.output.bot_question?.question ?? "")) {
+    guarded.output.next_step = "answer";
+    guarded.output.bot_question = null;
+  }
 
   // A code the member already holds is filled in now: there is nothing to write. A new one waits for its
   // write to land (applyDraftAction fills {code} then).

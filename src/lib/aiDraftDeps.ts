@@ -29,6 +29,7 @@ import { decideGuestPass } from "@/lib/guestPass";
 import { loadReceiptItems } from "@/lib/receiptsStripe";
 import { bookingFor, type RosterRow } from "@/lib/creditMatch";
 import { creditedMatchIds } from "@/lib/creditMatchServer";
+import { toFieldRecord, type FieldRecord } from "@/lib/aiDraftFields";
 
 const ENV = FULL_EDITOR_ENV;
 /** The last non-empty text block of a model response, or null. */
@@ -270,7 +271,14 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
             // Spots: the live read when it has the match. Rows and refunded: whichever source saw more.
             return { spots: (a ?? b)!.spots, rows: Math.max(a?.rows ?? 0, b?.rows ?? 0), refunded: a?.refunded === true || b?.refunded === true };
           };
+          // WHERE EACH MATCH IS: the field's id from our copy of the match. A failed read names no field.
+          const where = new Map<number, { id: number | null; name: string | null }>();
+          if (ids.length) {
+            const fm = await supabase.from("mdapi_matches").select("api_id, field_id, field_title").in("api_id", ids);
+            if (!fm.error) for (const r of fm.data ?? []) where.set(Number(r.api_id), { id: r.field_id == null ? null : Number(r.field_id), name: (r.field_title as string | null) ?? null });
+          }
           ctxIn.matches = p.matches.map((m) => ({
+            fieldId: m.matchId != null ? where.get(m.matchId)?.id ?? null : null, fieldName: m.matchId != null ? where.get(m.matchId)?.name ?? null : null,
             name: m.name, startDate: m.startDate, startDateUtc: m.startDateUtc, state: m.state,
             price: m.price, charged: m.charged, creditUsed: m.credit ?? null, playerCancelledAt: m.playerCancelledAt,
             matchId: m.matchId ?? null, cutShort: m.matchId != null ? cut.get(m.matchId) ?? null : null,
@@ -379,6 +387,15 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
         .eq("city_identifier", cityCode).eq("is_cancelled", false).is("deleted_at", null).gt("start_date_utc", new Date().toISOString()).limit(1000);
       if (r.error) throw new Error(r.error.message);
       return paymentRuleOf(((r.data ?? []) as { hold_rules: unknown; use_holds: unknown }[]).map((x) => ({ holdRules: x.hold_rules, useHolds: x.use_holds })));
+    },
+
+    // OUR FIELD RECORDS, the same list the Fields page edits, read on every draft: one request, nothing kept.
+    // toFieldRecord names what may be told to a player; the rest of the row stops here.
+    async loadFields() {
+      const r = await apiGet<unknown[] | { data?: unknown[] }>(ENV, "/admin/fields");
+      const rows = Array.isArray(r) ? r : r.data;
+      if (!Array.isArray(rows) || !rows.length) throw new Error("the field list came back empty");
+      return rows.map(toFieldRecord).filter((f): f is FieldRecord => f != null);
     },
 
     loadImage: (messageId, storagePath) => loadDraftImage(supabase, messageId, storagePath),

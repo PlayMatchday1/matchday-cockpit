@@ -1,5 +1,7 @@
 # Player Chats playbook
 
+Draft 8, 2027-01-01 (where a field is, how to get there and where to park come from our field
+records: rule 33 and 2.3).
 Draft 7, 2026-12-10 (no membership refund eligibility: a person decides; a question that doesn't
 fit the linked account asks for the phone number and relinks; spam is marked done; rules 22, 31, 32).
 Draft 6, 2026-12-10 (escalation only for the five things staff do by hand; a bot question still
@@ -198,6 +200,16 @@ numbers or codes appear.
     still doesn't fit, escalate as account access.
 32. **Spam (Ryan, 2026-12-10).** Sales pitches, vendors, ads and promotions get no reply, and the
     chat is marked done.
+33. **Where a field is, how to get there, where to park (Ryan, 2027-01-01).** The context gives
+    `fields`: the address, zipcode and parking note for the player's upcoming and recent matches and
+    for any field in their city they name, read from our field records each time. Answer with the
+    address and the parking note, and tell them to **open the match and tap Directions**.
+    - No parking note or no address on that field: leave it out. Never say it isn't recorded.
+    - Something the record doesn't have, like which gate: answer with what it does have and say the
+      match chat is the place to ask. Don't raise a bot question for it.
+    - Two fields with similar names: use the one on the player's booking. If it still isn't clear,
+      ask which match.
+    - **Never give a field contact's name or phone, or what a field costs us to rent.**
 
 ### What a draft must never do
 
@@ -411,6 +423,25 @@ lost items, schedule changes.
 - MatchDay is co-ed.
 - A camera icon by the field name means the match is recorded.
 - Lost items: staff checked with the host or the facility.
+
+**Where it is and where to park (rule 33).** On the match page the button is **DIRECTIONS**, next to
+the field's name, and it opens the field in maps. On some fields the map next to it can be tapped for
+"Parking and walking path" (the context has those as `walking_steps`). The match chat is on the match
+page once the player has joined.
+
+**Suggested answer (how do I get there, where do I park)**
+> It's at {address}, {zipcode}. {parking note, in a few words}. Open the match in the app and tap
+> Directions and it'll take you there.
+
+**Suggested answer (which gate, or anything the record doesn't have)**
+> It's at {address}, {zipcode}. {parking note, in a few words}. For the gate, ask in the match chat,
+> the host and players there will know.
+
+**Suggested answer (two fields with similar names, and no booking settles it)**
+> Which match do you mean, the one at {field} or the one at {field}?
+
+**Surface and shoes.** When the field's `surface_and_gear` says turf or grass, asks for certain shoes
+or needs a waiver, use it. When it says nothing, give the shoe answer above and don't name the surface.
 
 **Suggested answer (rain)**
 > We play in the rain! We only call it for lightning or if the facility closes, and that's
@@ -935,6 +966,7 @@ These are fit for drafts:
 - **Minimum players:** it depends on the field. The app shows how many more a match needs ("{N}
   MORE TO PLAY", "Min. by {time}") and reads "GAME ON" once it has enough. The call is made about
   an hour before kickoff.
+- **Field addresses and parking:** from `fields` in the context, never from memory (rule 33).
 - **Languages:** reply in Spanish when the player writes in Spanish.
 
 ---

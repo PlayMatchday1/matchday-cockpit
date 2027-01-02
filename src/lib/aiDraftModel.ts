@@ -27,6 +27,7 @@ import { STILL_BOOKED, SEVERAL_SPOTS, ALREADY_CREDITED, promisesCredit } from "@
 import { receiptsForModel, receiptReplyProblem, RECEIPT_CATEGORY, RECEIPT_PERSON_LEAD, RECEIPT_NOT_RUN, RECEIPT_NO_ACCOUNT, asksAboutTax, TAX_QUESTION_REASON, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptLinksIn, receiptSendProblem, type ReceiptAnswer } from "@/lib/receipts";
 import { stallPhrase, waitingOnLookup, complainsCutShort, WAITING_ON_LOOKUP, NOT_MARKED_CUT_SHORT, type CutShort } from "@/lib/aiDraftPolicy";
 import { LIVE_PLAYER_LINE } from "@/lib/liveMatchAlert";
+import { fieldReplyProblem, givesAddress, NO_FIELDS, type DraftFields } from "@/lib/aiDraftFields";
 
 // THE ONE PLACE THE MODEL IS NAMED: the drafts (aiDraftDeps.callModel) and the teaching calls (botTeach.ts) read it.
 // claude-opus-5-6 since 2027-01-01 (Ryan). To go back, change this line to "claude-opus-5-5" (and the one
@@ -185,7 +186,12 @@ export type DraftMatchIn = {
   bookingRows?: number | null;
   /** This match was already credited: MatchDay marked a row refunded, or a draft's credit for it landed. */
   alreadyCredited?: boolean | null;
+  /** Where it is played: our field id, and its name. */
+  fieldId?: number | null;
+  fieldName?: string | null;
 };
+/** How many of the player's matches the model is given. */
+export const CONTEXT_MATCHES = 8;
 
 // WHEN A PLAYER IS CHARGED (Ryan, 2026-12-31). Card holds ("pay only if the match makes") are off in every
 // city. A match carries its own setting, stamped from its city when it was made (raw.holdRules, raw.useHolds
@@ -235,6 +241,8 @@ export type DraftContextIn = {
   receipts?: ReceiptAnswer | null;
   /** When players in this chat's city are charged (paymentRuleOf). Omitted = unknown. Not an account fact. */
   paymentRule?: PaymentRule;
+  /** Where their fields are and where to park (aiDraftFields). Omitted = not read. */
+  fields?: DraftFields;
 };
 
 // One field in the player's city with a camera on at least one match. Read from the camera marker
@@ -288,6 +296,8 @@ export function buildDraftContext(c: DraftContextIn) {
       city_unknown: c.cityUnknown === true,
       known_cities: c.knownCities ?? [],
       payment_rule: c.paymentRule ?? "unknown",
+      // A field's address is not an account fact: runDraft gives only the fields this player named.
+      fields: c.fields ?? NO_FIELDS,
       guest_pass: c.guestPass ? guestPassForModel({ kind: "ask_phone" }) : null,
       // A receipt is never sent to an account we can't confirm, whatever was worked out: a person.
       receipts: c.receipts ? receiptsForModel({ kind: "person", reason: RECEIPT_NO_ACCOUNT }) : null,
@@ -321,7 +331,7 @@ export function buildDraftContext(c: DraftContextIn) {
     matches_played: c.linked ? c.matchesPlayed : null,
     courtesy_credit_eligible: courtesyEligible,
     strikes: c.strikes,
-    recent_matches: c.matches.slice(0, 8).map((m) => ({
+    recent_matches: c.matches.slice(0, CONTEXT_MATCHES).map((m) => ({
       // THE MATCH A CREDIT NAMES (Ryan, 2026-12-31). A credit is checked against this match and no other.
       match_id: m.matchId ?? null,
       // Still has a spot in a match that hasn't started: no credit until they cancel it in the app. Null: not known.
@@ -330,6 +340,7 @@ export function buildDraftContext(c: DraftContextIn) {
       spots_booked: m.bookingRows ?? null,
       already_credited: m.alreadyCredited === true,
       match: m.name,
+      field: m.fieldName ?? null,
       kickoff_local: wallClock(m.startDate),
       status: m.state,
       match_price: usd(m.price),
@@ -347,6 +358,7 @@ export function buildDraftContext(c: DraftContextIn) {
     city_unknown: c.cityUnknown === true,
     known_cities: c.knownCities ?? [],
     payment_rule: c.paymentRule ?? "unknown",
+    fields: c.fields ?? NO_FIELDS,
     guest_pass: guestPassForModel(c.guestPass),
     receipts: receiptsForModel(c.receipts),
   };
@@ -387,6 +399,13 @@ How to write the reply:
 - When a player disputes a strike or asks for one to be taken off, escalate with needs_person "strike_removal". A question about how strikes work is answered. Never say a strike is or will be removed, cleared, reset or taken off, and never state how many strikes they have.
 - OPEN SPOTS: SCHEDULE gives open_spots only for matches more than 3 hours away. For a match closer than that, open_spots is null: never state a spot count, tell the player the app shows live spots.
 - SAVED ANSWERS, when present, are Ryan's own answers to questions the bot asked him. They're policy: use them like the playbook.
+- WHERE A FIELD IS, HOW TO GET THERE, WHERE TO PARK (Ryan, Jan 1 2027): answer from fields in PLAYER CONTEXT. fields.list has the fields of their upcoming and recent matches (their_matches) and any field they named, read from our records just now, so on an address or parking it beats SAVED ANSWERS and PAST STAFF ANSWERS. Category logistics, request_kind "question". Give the address with its zipcode and what parking_note says (shorten a long one; if it only says parking is at the field, say that), and tell them to open the match in the app and tap Directions. Use walking_steps when they ask about the way in, a gate or an entrance. This reply may run to 40 words.
+  - Something missing from a field's entry (no parking_note, no address): leave it out and say nothing about it being missing. Never say an address or parking isn't recorded, isn't listed or that you don't have it.
+  - Something the entry doesn't cover (which gate, which lot, which field number): give what it does have and say the match chat is the place to ask (it opens once they've joined the match). This is next_step "answer", never a bot_question. A locked gate, no lights or nobody there is a problem happening now, not this.
+  - Which field: the one they named, else the one their upcoming match is at. If fields.unclear_which lists names, or they have upcoming matches at different fields and it isn't clear which they mean, next_step "ask_player" and ask which match, naming the choices. Never pick one, and give no address yet.
+  - If fields.readable is false, or the field they mean isn't in fields.list, tell them to open the match in the app: the field is on the match page, and Directions opens it in maps.
+  - surface_and_gear is what our records say about the surface, shoes or a waiver. Use it for those questions only, never for a format, a time or a price. If it's missing, go by the playbook and don't name the surface.
+  - Never give a name or phone number for anyone at a field, and never say what a field costs us or what renting it costs.
 - PAST STAFF ANSWERS, when present, are real questions from OTHER players that look like this one, each with how a person on the team answered. Use them for how things work (rules, app steps, what's true at a field), as long as they don't contradict the playbook or SAVED ANSWERS, which win. Never take an account fact from them (an amount, date, match, code or name belongs to that other player), and never repeat a one-off exception, courtesy credit or refund a person gave there.
 - EXAMPLES OF HOW THE TEAM WRITES, when present, show length and voice only. Copy how they sound. Never take a fact, amount, date, match or name from them.
 - POLICY QUESTIONS ARE ANSWERED FOR EVERYONE (Ryan, 2026-11-29). How membership billing and cancelling works, how booking, credits, guests, spot swaps and cancels work, how refunds and payments work: these rules are the same for every player, so answer them even when account_confirmed is false. For membership, membership_rule_today gives today's real dates (if they cancel today: charged_again, charge_date, last_day_to_play; and cancel_by, skips_charge_on). Use category "policy" for a question about how something works that no other category fits, and set request_kind to "question". Only a request to DO something to a specific account (a refund, a credit, changing or cancelling a membership for them, a dispute, a charge to look into) is request_kind "action": that one escalates, or asks for the phone number on the account first if it isn't confirmed.
@@ -718,6 +737,8 @@ export type GuardCtx = Pick<DraftContext, "courtesy_credit_eligible"> & {
   receipts?: ReceiptAnswer | null;
   /** A match in SCHEDULE kicks off within 3 hours: no spot count may be stated (our copy lags the app). */
   nearKickoff?: boolean;
+  /** What the player wrote. A phone number in a reply that isn't in it is refused. */
+  playerTexts?: readonly string[];
 };
 
 // NO STAFF MOVES (Ryan, 2026-11-29). A player swaps their own spot from View Teams; another match is a
@@ -755,6 +776,9 @@ export function guardDraft(raw: DraftOutput, ctx: GuardCtx): GuardResult {
   if (ctx.context?.payment_rule !== "when_match_makes" && texts.some(saysPayOnlyIfMakes)) {
     return { ok: false, error: "Draft told the player they only pay if the match makes. Card holds are off here: a join is charged when they join. Not shown." };
   }
+  // A FIELD'S CONTACT AND WHAT IT COSTS US never reach a player (Ryan, 2027-01-01).
+  const leak = texts.map((t) => fieldReplyProblem(t, output.category, ctx.playerTexts)).find(Boolean);
+  if (leak) return { ok: false, error: `${leak} Not shown.` };
   const moved = texts.map(movePromise).find(Boolean);
   if (moved) return { ok: false, error: `Draft said we'd move the player ("${moved}"). Players swap their own spot from View Teams. Not shown.` };
   if (ctx.nearKickoff && texts.some(statesSpotCount)) return { ok: false, error: "Draft stated a spot count for a match within 3 hours of kickoff. Not shown." };
@@ -1041,7 +1065,7 @@ export function selectPastAnswers(question: string, exchanges: readonly { player
   const q = contentWords(question);
   if (q.size === 0) return [];
   const scored = exchanges
-    .filter((e) => e.staff.length <= PAST_MAX_CHARS && !ONE_OFF_RX.test(e.staff) && !hasDash(e.staff) && !BARE_HELLO_RX.test(e.staff) && e.staff.split(/\s+/).length >= 4)
+    .filter((e) => e.staff.length <= PAST_MAX_CHARS && !ONE_OFF_RX.test(e.staff) && !scrubPii(e.staff).includes("[phone]") && !hasDash(e.staff) && !BARE_HELLO_RX.test(e.staff) && e.staff.split(/\s+/).length >= 4)
     .map((e) => {
       const w = contentWords(e.player);
       let shared = 0;
@@ -1260,6 +1284,8 @@ export type DecisionContext = {
 export const AUTO_HUMAN_FLAGS = ["escalate", "refund_pushback", "strike_dispute", "under_16", "hold_requested"];
 export const AUTO_HUMAN_CATEGORIES = ["complaint", "payment", "account", "other"];
 export const REPLY_WORD_LIMIT = 40;
+// A reply that gives a field's address: the address alone is about 8 words, before the parking and the way in.
+export const ADDRESS_WORD_LIMIT = 55;
 export const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 
 // WHEN A MEMBERSHIP REPLY CAN'T GO OUT ALONE (Ryan, 2026-10-31). Why it needs a person, or null. Only what
@@ -1421,7 +1447,7 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   // request to DO something in these categories goes to a person. A question here is decided as "policy".
   if (AUTO_HUMAN_CATEGORIES.includes(draft.category) && draft.request_kind !== "question") return human(`Category ${draft.category} always goes to a person.`);
   if (draft.category === "policy" && draft.request_kind !== "question") return human("A request to do something to an account goes to a person.");
-  if (wordCount(draft.reply) > (explainsPolicy(draft) ? POLICY_WORD_LIMIT : REPLY_WORD_LIMIT)) return human("Reply too long");
+  if (wordCount(draft.reply) > (explainsPolicy(draft) ? POLICY_WORD_LIMIT : givesAddress(draft.reply, ctx.context.fields) ? ADDRESS_WORD_LIMIT : REPLY_WORD_LIMIT)) return human("Reply too long");
   // NO STALLING, no exceptions since 2026-11-29. An auto-send never promises a step nobody will take.
   const stall = stallPhrase(draft.reply);
   if (stall) return human(`${STALL_REASON_LEAD} ("${stall}")`);

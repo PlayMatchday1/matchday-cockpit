@@ -11450,3 +11450,25 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   is not one of this run's own is refused too. One exception: the paid-with-credit answer, only when the reply names
   exactly one of the player's matches in `match_ids` and that booking reads card $0.00 with credit used covering the
   whole price (`paidFullyWithCredit`; unknown amounts are no). `recent_matches` now carries `credit_used`.
+
+## Where a field is and where to park, for the support bot (2027-01-01)
+
+- **The bot reads `GET /admin/fields` on every draft** (`aiDraftDeps.loadFields`), the list the Fields page edits, so an
+  edit shows in the next reply. One request, nothing cached. Production, 2027-01-01: 33 rows, 62 KB re-serialized.
+- **What reaches the model is named in `aiDraftFields.toFieldRecord`:** title, address, zipcode, `parkingNote`, the
+  `mapSteps` the app's field map shows, and only the `description` sentences about the surface, shoes or a waiver. The
+  list row has no contact or rate keys (keys read the same day: title, description, parkingNote, address, zipcode, lat,
+  lng, cityId, recommendedPlayerCount, tournamentSpots, notes, abbr, isNew, id, createdAt, updatedAt, deletedAt, cover,
+  coverFocusY, coverFraming, map, mapSteps, city, images, orderPosition, mergedIntoFieldId); phone numbers are
+  `/admin/fields/{id}/phone-numbers`, which the bot never calls. `fieldReplyProblem` also refuses any reply with a phone
+  number the player didn't write, or a rental rate.
+- **The app's button is DIRECTIONS**, on the match page's field row (`MatchPageV7.tsx` `v7-directions`, frontend tag
+  ota-1.93-56-161-h). MATCH CHAT shows only to a player in the match (`holdBarShown.ts chatShownFor`).
+- **Gaps on 2027-01-01:** every field has an address. No parking note: Onion Creek (27), Bob Jones Park (1816),
+  Scissortail Park (1090), Friends Select School (2113).
+- **Still not given to the bot, all on the match record:** the format (only the total player count, in SCHEDULE), the
+  price of a match the player hasn't booked, the field number (only when it is in the match name), and the match's own
+  notes (`raw.description`).
+- **A local script that queues MatchDay reads must start each timeout when it sends.** The gate's 15 s staff timeout
+  starts before a wrapped `fetch` runs, so a 2 s queue of 11 requests timed itself out and opened the staff breaker, in
+  that process only (`mdapiGate.ts`: staff is per instance).

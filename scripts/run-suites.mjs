@@ -316,6 +316,9 @@ const NODE_SUITES = [
   // Receipts the bot sends on its own (receipts.ts): only to the phone on the player's own account, never on a
   // typed number, never another player's charge, and no link ever reaches the model.
   "scripts/receipts-test.ts",
+  // Where a field is and where to park (aiDraftFields.ts): the right one of two similar names, nothing said about
+  // a missing parking note, and never a field's contact, phone or rental rate in a reply.
+  "scripts/field-info-test.ts",
   // A bot credit is for one match (creditMatch.ts): never for an upcoming match the player is still booked in,
   // never on a price that matches a different match, one credit per match, and the booking re-read before the write.
   "scripts/credit-match-test.ts",
