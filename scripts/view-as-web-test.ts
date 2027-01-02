@@ -64,9 +64,9 @@ async function main() {
   const old = issueViewAs("ryan", "waw", Date.now() - VIEW_AS_WEB_TTL_MS - 1000, VIEW_AS_WEB_TTL_MS)!;
   const late = await resolveSessionUser(call("ryan", "GET", { cookie: old }));
   t.is("after two hours everything is refused, and never falls back to the admin", late.ok ? "ok" : late.status, 403);
-  t.yes("Ryan viewing as Joao sees Warsaw's members page before it opens; another admin does not", who.ok && canSeeWarsawMembers(who.row, who.email));
+  t.yes("Ryan viewing as Joao sees Warsaw's members page, as Joao has it", who.ok && canSeeWarsawMembers(who.row, who.email));
   const t2 = issueViewAs("admin2", "waw", Date.now(), VIEW_AS_WEB_TTL_MS)!, two = await resolveSessionUser(call("admin2", "GET", { cookie: t2 }));
-  t.yes("  (the other admin)", two.ok && two.row.id === "waw" && !canSeeWarsawMembers(two.row, two.email));
+  t.yes("  and so does another admin viewing as Joao, who has the page since 2027-01-02", two.ok && two.row.id === "waw" && canSeeWarsawMembers(two.row, two.email));
   const sc = await staffCaller(call("ryan", "GET", { cookie: token }), "ryan@x.test");
   t.yes("routes with their own sign-in check see the viewed person too", sc.refusal === null && sc.row.id === "waw");
   t.is("  and company-wide figures are refused to an account held to a city", (await staffCaller(call("ryan", "GET", { cookie: token }), "ryan@x.test", { companyWide: true })).refusal?.status, 403);
