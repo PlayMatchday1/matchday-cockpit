@@ -1,3 +1,4 @@
+-- HELD, DO NOT RUN (Ryan, 2027-01-02). To be rewritten from the live guard on app_users, with the two accounts picked by id.
 -- 0300: the right to change Warsaw's members (Ryan, 2027-01-02). Off for everyone, then granted to two people.
 -- See src/lib/warsawMembersAccess.ts for what it opens. It is separate from can_edit_memberships, the US grant.
 
