@@ -47,6 +47,7 @@ export const UNIQUE_KEYS: Record<string, string[][]> = {
   mdapi_promocodes: [["api_id"]],                                // PK 0017
   mdapi_reviews: [["api_id"]],                                   // PK 0011
   review_replies: [["review_id"]],                               // PK 0089
+  schedule_master: [["id"]],                                     // PK 0038
   // Chats, logs
   crm_messages: [["id"]],                                        // PK 0029
   crm_threads: [["id"]],                                         // PK 0029

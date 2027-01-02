@@ -194,6 +194,8 @@ class Query implements PromiseLike<{ data: Row[] | null; error: { message: strin
   not(c: string, _op: string, v: unknown) { this.filters.push((r) => (r[c] ?? null) !== v); return this; }
   neq(c: string, v: unknown) { this.filters.push((r) => r[c] !== v); return this; }
   like(c: string, v: string) { const rx = new RegExp(`^${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*")}$`, "s"); this.filters.push((r) => rx.test(String(r[c] ?? ""))); return this; }
+  /** PostgREST's "match": a Postgres regular expression, whose dot also matches a line break. */
+  filter(c: string, op: string, v: string) { if (op !== "match") throw new Error(`the made-up database has no filter ${op}`); const rx = new RegExp(v, "s"); this.filters.push((r) => rx.test(String(r[c] ?? ""))); return this; }
   range(from: number, to: number) { this.from0 = from; this.lim = to - from + 1; return this; }
   private from0 = 0;
   ilike(c: string, v: string) { this.filters.push((r) => String(r[c] ?? "").toLowerCase() === v.toLowerCase()); return this; }
