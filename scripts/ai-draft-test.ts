@@ -49,6 +49,8 @@ import { lastText } from "../src/lib/aiDraftDeps";
 import { jsonFromReply } from "../src/lib/botTeach";
 import { withholdSpots } from "../src/lib/aiDraftClock";
 import { datesLine, fillSavedReply, MEMBERSHIP_POLICY_WORDS } from "../src/lib/membershipCancelRule";
+import { savedReplyFor } from "../src/lib/savedReplies";
+import { US_STRIPE_ACCOUNT_ID } from "../src/lib/cityAccount";
 import { statesCancelPolicy } from "../src/lib/aiDraftPolicy";
 import { isAckText, ackOnly, staffOnlyLine, overdueBanner, markDoneWarning } from "../src/lib/crmAttention";
 import { overdueAtMs } from "../src/lib/awaitingReply";
@@ -1883,9 +1885,15 @@ console.log("\nMEMBERSHIP POLICY WORDS AND {dates}:");
   const route = readFileSync("src/app/api/crm/canned-responses/route.ts", "utf8");
   const admin = readFileSync("src/components/CannedResponsesAdminView.tsx", "utf8");
   const picker = readFileSync("src/app/(internal)/match-ops/player-chats/components/TemplatesPicker.tsx", "utf8");
-  ok("the list route fills body_text unless raw", /raw \|\| !r\.body_text \? r : \{ \.\.\.r, body_text: fillSavedReply\(r\.body_text, now\) \}/.test(route));
+  // CONVERTED 2027-01-02 from a source match on the fill expression, which moved into lib/savedReplies: what a
+  // row comes back as is now asserted on the computed value. The route half stays a source check (HTTP boundary).
+  const savedRow = { body_text: "Dates: {dates}" }, savedAt = Date.parse("2026-12-03T18:00:00Z");
+  const usSaved = savedReplyFor(savedRow, US_STRIPE_ACCOUNT_ID, savedAt).body_text;
+  ok("a saved reply's {dates} is filled for a US player", usSaved === fillSavedReply(savedRow.body_text, savedAt) && /Dec 5, 2026/.test(String(usSaved)));
+  ok("the list route returns rows untouched only for raw, and every other answer goes through savedReplyFor",
+    /get\("raw"\) === "1"\) return Response\.json\(\{ responses: res\.data/.test(route) && /savedReplyFor\(/.test(route));
   ok("the admin editor reads raw", /canned-responses\?raw=1/.test(admin));
-  ok("NEGATIVE: the chat picker never reads raw", /\/api\/crm\/canned-responses"/.test(picker) && !/raw=1/.test(picker));
+  ok("NEGATIVE: the chat picker never reads raw", /\/api\/crm\/canned-responses\?thread=/.test(picker) && !/raw=1/.test(picker));
 }
 
 // PART 2 (Ryan, 2026-11-29): handoffs that land. Thanks and ok aren't one; overdue by Central time; Ryan's pushes.
