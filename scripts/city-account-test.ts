@@ -27,6 +27,8 @@ import { shortMoney } from "../src/lib/inbox2Model";
 import { decideAutoSend, handoffPlan, ESCALATION_LINE, type AutoSendConfig, type DraftContext, type DraftContextIn, type DraftMsg, type DraftOutput, type DraftRequest } from "../src/lib/aiDraftModel";
 import { runDraft, type DraftDeps, type NewDraftRow } from "../src/lib/aiDraftRun";
 import { aboutMembershipBilling } from "../src/lib/aiDraftOffUs";
+import { offUsCityCodes, threadStripeAccount } from "../src/lib/cityAccountLoad";
+import { REPLY_NOT_READ, REPLY_OFF_US, savedReplyFor } from "../src/lib/savedReplies";
 import { MEMBERSHIP_POLICY_WORDS } from "../src/lib/membershipCancelRule";
 
 let pass = 0, fail = 0;
@@ -102,6 +104,17 @@ async function main() {
   const g0 = await growth(US);
   is("the Growth revenue per player card: same with the others in the table", await growth(ALL), g0);
   yes("CONTROL: the same extra members on the US account do move it", (await growth(ALL.map((r) => ({ ...r, city_account: "1" })))) !== g0);
+  // Who the revenue is divided by: two players in Austin, one of them also in Warsaw, one in Warsaw alone, one in account 3's city.
+  const ev = (id: number, ...e: string[]) => ({ ...profiles[0], user_id: id, ev: e });
+  const people4 = [ev(1, "2026-11|ATX|Field A|1"), ev(2, "2026-11|ATX|Field A|1", "2026-11|WAW|Field W|2"), ev(3, "2026-10|WAW|Field W|2", "2026-11|WAW|Field W|2"), ev(4, "2026-11|KRK|Field K|3")];
+  const setting: Record<string, string | null> = { ATX: "1", WAW: "2", KRK: "3" };
+  const matches = (on: boolean) => Object.entries(setting).map(([c, a]) => ({ city_identifier: on ? c : `old${c}`, city_account: a }));
+  const dec = async (ms: Record<string, unknown>[]) => (await readGrowthFromViews(fakeDb({ growth_player_profile: people4, mdapi_matches: ms, mdapi_subscriptions: [] }, { fin_txn_sums: money }).sb, NOW.toISOString())).arppCard!.series!.network["2026-11"];
+  is("revenue per player counts US players: two in Austin, neither of the other two", await dec(matches(true)), { arpp: 3300, net: 6600, players: 2 });
+  is("CONTROL: with no setting to read, only Warsaw is known by name", (await dec(matches(false))).players, 3);
+  is("which codes are off the US account", [...await offUsCityCodes(fakeDb({ mdapi_matches: matches(true) }).sb, ["ATX", "WAW", "KRK", "WAW", ""])], ["WAW", "KRK"]);
+  await offUsCityCodes({ from: () => { throw new Error("down"); } } as never, ["ATX"]).then(() => yes("an unread city is not called US", false), () => yes("an unread city is not called US", true));
+
   const users = ALL.map((r) => ({ id: r.user_id, email: r.member_email, created_at: "2026-10-01T00:00:00Z", completed_sign_up_at: "2026-10-01T00:00:00Z", preferable_city_normalized: "ATX", is_fake_player: false, is_member: true }));
   const lens = async (s: Sub[]) => { const d = await fetchAll(fakeDb({ mdapi_users: users, mdapi_subscriptions: s }).sb); return JSON.stringify(aggregate(d.users, d.players, d.matches, d.subs, NOW, null, null)); };
   const l0 = await lens(US);
@@ -220,6 +233,17 @@ async function main() {
   is("CONTROL: a US receipt ask reads Stripe", (await bot("Can I get a receipt for my match?", { ctx: ctx(1), reply: "One moment", over: { category: "receipt" } })).stripe, 1);
   const park = await bot("Where do I park?", { ctx: ctx(2), reply: "There is a lot by the gate.", over: { category: "logistics" } });
   is("CONTROL: a Warsaw player's other questions are still answered", park.text, "There is a lot by the gate.");
+
+  // ── the saved reply ──
+  const policy = { id: "r1", label: "Membership policy", body_text: `${MEMBERSHIP_POLICY_WORDS.join("\n\n")}\n\nFor you right now: {dates}` }, video = { id: "r2", label: "Recordings", body_text: "Match videos go up within 24 to 48 hours." };
+  is("the US membership reply is off for a Warsaw chat: no text, and why", savedReplyFor(policy, 2, +NOW), { ...policy, body_text: null, off_reason: REPLY_OFF_US });
+  is("…and off when the city couldn't be read", savedReplyFor(policy, null, +NOW), { ...policy, body_text: null, off_reason: REPLY_NOT_READ });
+  is("…and with the dates typed in place of the token", savedReplyFor({ body_text: MEMBERSHIP_POLICY_WORDS[1] }, 3, +NOW).body_text, null);
+  yes("CONTROL: a US chat gets today's dates", /Jan 5/.test(savedReplyFor(policy, 1, +NOW).body_text ?? "") && savedReplyFor(policy, 1, +NOW).off_reason === undefined);
+  is("CONTROL: other replies are untouched", savedReplyFor(video, 2, +NOW), video);
+  const chats = [{ id: "a", player_id: 1, city_code: "ATX" }, { id: "b", player_id: null, city_code: "WAW" }, { id: "c", player_id: 2, city_code: null }, { id: "d", player_id: null, city_code: null }];
+  const cdb = fakeDb({ crm_threads: chats, mdapi_users: people, mdapi_matches: matches(true) }).sb;
+  is("the chat's account: the linked player, else the chat's city", await Promise.all(["a", "b", "c", "d"].map((id) => threadStripeAccount(cdb, "production", id))), [2, 2, 1, 1]);
   is("words", ["cancel my subscription", "ile kosztuje karnet", "where is the field", "I want to cancel my spot"].map(aboutMembershipBilling), [true, true, false, false]);
 }
 main().then(() => { console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0); }, (e) => { console.error(e); process.exit(1); });

@@ -28,9 +28,13 @@ type CannedResponse = {
   body_text: string | null;
   image_path: string | null;
   display_order: number;
+  /** Set when this reply is off for this player; its text is not sent. */
+  off_reason?: string;
 };
 
 type Props = {
+  /** The chat the reply is for: what it says can depend on the player's city. */
+  threadId: string;
   open: boolean;
   onClose: () => void;
   canSendMedia: boolean;
@@ -51,6 +55,7 @@ async function bearerHeaders(): Promise<Record<string, string> | null> {
 }
 
 export default function TemplatesPicker({
+  threadId,
   open,
   onClose,
   canSendMedia,
@@ -65,12 +70,14 @@ export default function TemplatesPicker({
   const [notice, setNotice] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
-  // Load on first open. Subsequent opens reuse the cached rows; we
-  // accept slightly-stale data over churn. The admin curates rarely.
-  const loadedRef = useRef(false);
+  // Load on first open of each chat. Subsequent opens reuse the cached rows; we
+  // accept slightly-stale data over churn. The admin curates rarely. Another chat
+  // reads again: a reply can be off for its player.
+  const loadedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open || loadedRef.current) return;
-    loadedRef.current = true;
+    if (!open || loadedRef.current === threadId) return;
+    loadedRef.current = threadId;
+    setRows([]);
     setLoading(true);
     setError(null);
     (async () => {
@@ -81,12 +88,13 @@ export default function TemplatesPicker({
         return;
       }
       try {
-        const res = await fetch("/api/crm/canned-responses", { headers });
+        const res = await fetch(`/api/crm/canned-responses?thread=${encodeURIComponent(threadId)}`, { headers });
         const j = (await res.json().catch(() => ({}))) as {
           responses?: CannedResponse[];
           error?: string;
         };
         if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+        if (loadedRef.current !== threadId) return; // another chat was opened meanwhile
         setRows(j.responses ?? []);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -94,7 +102,7 @@ export default function TemplatesPicker({
         setLoading(false);
       }
     })();
-  }, [open]);
+  }, [open, threadId]);
 
   // Close on outside click + Escape.
   useEffect(() => {
@@ -119,6 +127,7 @@ export default function TemplatesPicker({
     async (row: CannedResponse) => {
       setNotice(null);
       setError(null);
+      if (row.off_reason) return;
 
       // Text-only template — straightforward populate.
       if (!row.image_path) {
@@ -241,7 +250,8 @@ export default function TemplatesPicker({
                 <button
                   type="button"
                   onClick={() => void handlePick(r)}
-                  disabled={isPicking}
+                  disabled={isPicking || !!r.off_reason}
+                  title={r.off_reason}
                   className="flex w-full items-start gap-2 rounded-md p-2 text-left transition hover:bg-cream-soft disabled:opacity-60"
                 >
                   <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-cream-soft text-deep-green/45">
@@ -262,7 +272,10 @@ export default function TemplatesPicker({
                         {r.body_text}
                       </div>
                     )}
-                    {r.image_path && !r.body_text && (
+                    {r.off_reason && (
+                      <div data-testid="template-off" className="text-[11px] text-deep-green/65">{r.off_reason}</div>
+                    )}
+                    {r.image_path && !r.body_text && !r.off_reason && (
                       <div className="text-[11px] italic text-deep-green/45">
                         Image only
                       </div>

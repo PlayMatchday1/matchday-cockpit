@@ -1,5 +1,6 @@
 import { playerStripeAccount } from "@/lib/membershipRouteCommon";
-import { HOME_ACCOUNT_SELECT, MATCH_ACCOUNT_SELECT, rowAccount, type CityAccountRow } from "@/lib/cityAccount";
+import { cityCodeAccount } from "@/lib/cityAccountLoad";
+import { HOME_ACCOUNT_SELECT, rowAccount, type CityAccountRow } from "@/lib/cityAccount";
 import "server-only"; // no-op under --conditions=react-server
 // THE REAL DATA BEHIND runDraft: Supabase, the MatchDay profile read and the Anthropic API. Shared by
 // the card's route (a person asked) and the inbound tick (nobody asked yet), so a draft is built the
@@ -339,12 +340,7 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
     },
 
     // Which Stripe account a city bills on: its newest match carries the city's own setting (lib/cityAccount).
-    async cityAccount(cityCode) {
-      const r = await supabase.from("mdapi_matches").select(`city_identifier, ${MATCH_ACCOUNT_SELECT}`).eq("city_identifier", cityCode)
-        .order("start_date_utc", { ascending: false }).limit(1).maybeSingle();
-      if (r.error) throw new Error(r.error.message);
-      return rowAccount((r.data ?? { city_identifier: cityCode }) as unknown as CityAccountRow);
-    },
+    cityAccount: (cityCode) => cityCodeAccount(supabase, cityCode),
     homeAccount: (playerId) => playerStripeAccount(supabase, playerId, null),
 
     async priorCategory() {

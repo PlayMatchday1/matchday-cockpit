@@ -662,6 +662,7 @@ export default function Composer({
                   <MessageSquareText aria-hidden className="h-3.5 w-3.5" strokeWidth={1.8} /> <span className="max-[519px]:sr-only">Template</span>
                 </button>
                 <TemplatesPicker
+                  threadId={threadId}
                   open={templatesOpen}
                   onClose={() => setTemplatesOpen(false)}
                   canSendMedia={canSendMedia}
@@ -836,6 +837,7 @@ export default function Composer({
                 />
               </button>
               <TemplatesPicker
+                threadId={threadId}
                 open={templatesOpen}
                 onClose={() => setTemplatesOpen(false)}
                 canSendMedia={canSendMedia}

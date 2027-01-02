@@ -205,7 +205,7 @@ export default function RevenuePerPlayerPanel({ data }: { data: GrowthData }) {
           <details className={styles.rppHow} data-testid="rpp-how">
             <summary>How this is counted</summary>
             <dl>
-              <dt>Per active player</dt><dd>Revenue that month, divided by the active players: everyone who played or held a paying membership that month.</dd>
+              <dt>Per active player</dt><dd>Revenue that month, divided by the active players: everyone who played or held a paying membership that month. US cities only: a city on its own Stripe account is left out of both.</dd>
               <dt>Network vs cities</dt><dd>A player who plays in two cities counts once for MatchDay but once in each city, so cities don&rsquo;t average to the top number.</dd>
               <dt>Left out</dt><dd>Staff, test and fake accounts. Deleted accounts stay in, with their revenue.</dd>
               <dt>&ldquo;—&rdquo;</dt><dd>The {view === "city" ? "city" : "field"} didn&rsquo;t exist yet in that month.</dd>

@@ -14,6 +14,7 @@
 // file normalises + canonicalises exactly as computeGrowth does, so raw rows that
 // collapse together (venue aliases, city codes) collapse here too.
 
+import { offUsCityCodes } from "./cityAccountLoad";
 import { CITY_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "./cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { canonicalVenueName, venueCategory } from "./venueResolver";
@@ -583,6 +584,8 @@ export function computeArppCard(
   subscriptions: (RawSubscription & { price?: number | null })[],
   revenue: (RawRevenue & { venue?: string | null })[],
   now: string,
+  /** City codes on another Stripe account (cityAccountLoad.offUsCityCodes): play there is not in the player count. */
+  offUsCities: ReadonlySet<string> = new Set(),
 ): ArppCard {
   // ── per-user play activity from ev (month → distinct cities / fields) ────────
   const evByUser = new Map<number, { month: string; city: string; field: string }[]>();
@@ -590,6 +593,10 @@ export function computeArppCard(
     const list: { month: string; city: string; field: string }[] = [];
     for (const raw of p.ev ?? []) {
       const [month, code, title, idStr] = raw.split("|");
+      /* US PLAYERS ONLY, EVERY MONTH (Ryan, 2027-01-02): the revenue is the US Stripe account's, so someone who
+       * only played in a city on another account is not one of the people it is divided by. A player who also
+       * played in a US city still counts there. */
+      if (offUsCities.has(code)) continue;
       list.push({
         month,
         city: normalizeMatchCity(code === "" ? null : code),
@@ -937,11 +944,12 @@ export async function readGrowthFromViews(
   } catch {
     iosDownloadsMonth = [];
   }
+  const offUs = await offUsCityCodes(sb, profiles.flatMap((p) => (p.ev ?? []).map((e) => e.split("|")[1])));
   const [playSync, appleSync] = await Promise.all([readPlaySyncStatus(sb), readAppleSyncStatus(sb)]);
   if (timing) timing.fetchMs = Date.now() - tFetch;
   const tCompute = Date.now();
   const out = computeGrowthFromViews({ profiles, playDims, registrations, subscriptions, revenue, downloadsMonth, iosDownloadsMonth, playSync, appleSync, now, rowCounts });
-  out.arppCard = computeArppCard(profiles, subscriptions, revenue, now);
+  out.arppCard = computeArppCard(profiles, subscriptions, revenue, now, offUs);
   if (timing) timing.computeMs = Date.now() - tCompute;
   return out;
 }

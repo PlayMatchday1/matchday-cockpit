@@ -11510,3 +11510,8 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   and the Player Finder read it. `fin_member_spots_by_venue_month` (0287) names its eight US cities, so Warsaw matches are out.
 - **US Stripe has customer records for Warsaw players** (447, and two Austin drop-in charges), so "nothing found there" says
   nothing about a Polish membership. Nothing here asks it about an off-US player; the screen says it could not be checked.
+- **Revenue per player counts US players (Ryan, 2027-01-02).** `computeArppCard` drops plays in cities off the US account
+  (`cityAccountLoad.offUsCityCodes`, each city's newest match). Live, 2026-08 to 12: 2913 to 2877, 2821 to 2730, 3006 to 2930,
+  3194 to 3084, 3200 to 3116 players; revenue, city rows and field rows the same. Months before August 2026 do not move.
+- **`GET /api/crm/canned-responses?thread=<id>`** turns off the saved reply carrying the US membership rule for an off-US chat
+  (`lib/savedReplies`). Without `thread` it fills the US dates as before: the staff app (`chat/[id].tsx`) sends none yet.
