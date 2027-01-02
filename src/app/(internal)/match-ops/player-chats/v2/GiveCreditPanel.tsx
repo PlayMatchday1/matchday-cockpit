@@ -20,7 +20,7 @@ import { Check, X } from "lucide-react";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
 import { accountMoney, isUsAccount } from "@/lib/cityAccount";
 import { validateAdjustment, REASON_REQUIRED } from "@/lib/creditsModel";
-import { CREDIT_PRESETS_CENTS, creditReplyLine, dollars, presetRaw } from "@/lib/inbox2Model";
+import { CREDIT_PRESETS_CENTS, creditReplyLine, presetRaw, shortMoney } from "@/lib/inbox2Model";
 import { authFetch } from "../components/ContextPane";
 
 const ENV = FULL_EDITOR_ENV;
@@ -104,7 +104,7 @@ export default function GiveCreditPanel({ playerId, playerName, firstName, balan
         <>
           <div className="flex flex-wrap gap-2">
             {CREDIT_PRESETS_CENTS.map((c) => (
-              <button key={c} type="button" data-testid={`give-credit-${c}`} className={pill(preset === c)} onClick={() => setPreset(c)}>{dollars(c, account)}</button>
+              <button key={c} type="button" data-testid={`give-credit-${c}`} className={pill(preset === c)} onClick={() => setPreset(c)}>{shortMoney(c, account)}</button>
             ))}
             <button type="button" data-testid="give-credit-other" className={pill(preset === "other")} onClick={() => setPreset("other")}>Other</button>
             {preset === "other" && (
@@ -129,7 +129,7 @@ export default function GiveCreditPanel({ playerId, playerName, firstName, balan
             <button type="button" data-testid="give-credit-apply" disabled={!v.ok || amount == null || busy}
               onClick={() => { setAttempted(true); void apply(); }}
               className="rounded-[8px] bg-[#0e3b2c] px-[14px] py-[7px] text-[13px] font-semibold text-white disabled:opacity-40">
-              {busy ? "Giving…" : amount != null ? `Give ${dollars(amount, account)}` : "Give credit"}
+              {busy ? "Giving…" : amount != null ? `Give ${shortMoney(amount, account)}` : "Give credit"}
             </button>
           </div>
         </>

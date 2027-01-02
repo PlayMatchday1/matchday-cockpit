@@ -137,7 +137,7 @@ is("Give credit writes through the guarded credits route Player Lookup uses",
 is("…with the race guard (expectedBeforeCents: balanceCents) and the shared validator",
   /expectedBeforeCents: balanceCents/.test(credit) && /validateAdjustment\(/.test(credit), true);
 is("…in exactly ONE request (no retry path)", (credit.match(/authFetch\(/g) ?? []).length, 1);
-is("…and the line reaches the reply only after LANDED", /if \(j\.landed\) \{[\s\S]{0,300}onAddLine\(creditReplyLine\(amount\)\)/.test(credit), true);
+is("…and the line reaches the reply only after LANDED", /if \(j\.landed\) \{[\s\S]{0,300}onAddLine\(creditReplyLine\(amount, account\)\)/.test(credit), true);
 is("no other v2 file writes credits", files.filter((x) => x.f !== "GiveCreditPanel.tsx" && /\/players\/\$\{[^}]+\}\/credits/.test(x.src)).map((x) => x.f), []);
 const sendRe = /\/api\/crm\/send/;
 is("POSITIVE CONTROL: the send pattern finds the Composer's send", sendRe.test(strip(readFileSync("src/app/(internal)/match-ops/player-chats/components/Composer.tsx", "utf8"))), true);

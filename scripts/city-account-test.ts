@@ -23,6 +23,7 @@ import { buildMembershipHistory, type SubRow } from "../src/lib/membershipHistor
 import { paidLabel } from "../src/lib/lookupPaid";
 import { validateAdjustment } from "../src/lib/creditsModel";
 import { membershipSummary, paymentsSummary } from "../src/lib/paneSections";
+import { shortMoney } from "../src/lib/inbox2Model";
 import { decideAutoSend, handoffPlan, ESCALATION_LINE, type AutoSendConfig, type DraftContext, type DraftContextIn, type DraftMsg, type DraftOutput, type DraftRequest } from "../src/lib/aiDraftModel";
 import { runDraft, type DraftDeps, type NewDraftRow } from "../src/lib/aiDraftRun";
 import { aboutMembershipBilling } from "../src/lib/aiDraftOffUs";
@@ -172,6 +173,7 @@ async function main() {
   is("a US and a Warsaw membership: the total is the US one, and says so", hist([{}, { city_identifier: "WAW", city_account: "2" }], null).summary.offUs, "some");
   const spot = (account?: number) => paidLabel({ price: 4900, credit: 0, paidStatus: "PAID", where: { field: null, city: null, manager: null, coManaged: false, account } } as never, { member: false });
   is("a match is priced in its own city's money", [spot(2), spot(1), spot()], ["49.00 zł", "$49.00", "$49.00"]);
+  is("a credit button in zł", [shortMoney(1500, 2), shortMoney(1550, 2), shortMoney(1500)], ["15 zł", "15.50 zł", "$15"]);
   is("a credit adjustment speaks zł", validateAdjustment({ raw: "+25", reason: "goodwill", beforeCents: 0, playerName: "Ola", canEdit: true, money: (c) => accountMoney(c, 2) }).consequence, "Ola's balance goes from 0.00 zł to 25.00 zł.");
   is("the chat pane: real date, and payments not checked", [membershipSummary({ status: "ACTIVE", canceledAt: null, renews: "2027-01-16T23:30:00Z", account: 2 }).text, paymentsSummary(null, "x", "other_account").text], ["Member · renews Jan 17", "Could not be checked from here"]);
 

@@ -100,7 +100,7 @@ console.log("THE CUTOFF IS THE MOST RECENT 6th ON OR BEFORE TODAY, CALCULATED");
 /* ── THE FIXTURE ───────────────────────────────────────────────────────────────────────────────
  * The cutoff is stated here rather than imported, so the fixture's arithmetic is fixed while the
  * page's cutoff moves. Built so every branch is exercised and nothing passes by being empty:
- *   - three cities plus one UNMAPPED code (WAW), which is the unassigned line's reason to exist
+ *   - three cities plus one UNMAPPED code (NYC), which is the unassigned line's reason to exist
  *   - all three named tiers AND two off-tier prices, so the "other" bucket is never zero
  *   - active people cancelled on each side of the cutoff, and one ON it
  *   - a $0 member, an internal @playmatchday member, an INCOMPLETE member and a CANCELED member,
@@ -134,8 +134,8 @@ const FIXTURE: SubscriptionRow[] = [
   // SATX — 1 at $66
   sub({ city_identifier: "SATX", price: 66 }),
 
-  // WAW — an UNMAPPED market. It must appear on the unassigned line and in NO city row.
-  sub({ city_identifier: "WAW", price: 66 }),
+  // NYC — an UNMAPPED US market (WAW until 2027-01-01, when a city on its own Stripe account left the table). It must appear on the unassigned line and in NO city row.
+  sub({ city_identifier: "NYC", price: 66 }),
 
   // NONE OF THESE MAY REACH ANY COUNT
   sub({ price: 0 }),                                         // $0
@@ -270,7 +270,7 @@ console.log("\nNO $0, INTERNAL, INCOMPLETE OR CANCELED ROW REACHES ANY COUNT");
 console.log("\nUNASSIGNED MEMBERS ARE STATED, NOT COUNTED, AND NEVER A ROW");
 {
   is("the unmapped member is on the unassigned line", [T.unassigned.members, T.unassigned.cents], [1, 6600]);
-  is("  and in NO city row", T.rows.some((r) => r.code === "WAW" || r.city === null), false);
+  is("  and in NO city row", T.rows.some((r) => r.code === "NYC" || r.city === null), false);
   // THE TOTAL EXCLUDES THEM — the city rows must sum to it exactly, which they cannot if it does not.
   const sum = (f: (r: ByCityRow) => number) => T.rows.reduce((s, r) => s + f(r), 0);
   is("city rows sum to the MatchDay row — active, before, paying, billing, leavers",

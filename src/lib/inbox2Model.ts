@@ -92,11 +92,13 @@ export { WHATSAPP_WINDOW_MS };
 
 // ── GIVE CREDIT ─────────────────────────────────────────────────────────────────────────────────
 export const CREDIT_PRESETS_CENTS = [500, 900, 1500] as const;
-/** In the player's own currency (lib/cityAccount). Whole dollars without ".00" ("$9"), cents when there are any ("$9.50"). */
-export const dollars = (cents: number, account?: number) => accountMoney(cents, account).replace(/\.00(?= |$)/, "");
+/** An amount in the player's own currency (lib/cityAccount), short like `dollars`. */
+export const shortMoney = (cents: number, account?: number) => accountMoney(cents, account).replace(/\.00(?= |$)/, "");
+/** Whole dollars without ".00" ("$9"), cents when there are any ("$9.50"). */
+export const dollars = (cents: number) => shortMoney(cents);
 /** What validateAdjustment parses: a positive amount typed as dollars. */
 export const presetRaw = (cents: number) => (cents / 100).toFixed(2);
-export const creditReplyLine = (cents: number, account?: number) => `${dollars(cents, account)} credit is on your account.`;
+export const creditReplyLine = (cents: number, account?: number) => `${shortMoney(cents, account)} credit is on your account.`;
 /** Appends the credit line to what is already in the box, on its own line; never replaces it. */
 export function appendLine(body: string, line: string): string {
   const b = body.replace(/\s+$/, "");
