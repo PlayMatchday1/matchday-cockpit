@@ -4,6 +4,9 @@
 import { readFileSync } from "node:fs";
 import { shrinkSaveOrder } from "../src/lib/sizeShrinkSave";
 import type { PlannedWrite } from "../src/lib/rosterEditModel";
+import { minClampPatch, suggestedSize } from "../src/lib/rosterEditModel";
+import { fakesFollowingSpotsLeft } from "../src/lib/fakeLadder";
+import { fakesToMake } from "../src/lib/match193Fields";
 import { bibFixMoves, detailsMatch, overflowFakes, reduceSizes, moneyLine, phoneLast4, pickerCapacityWrites, searchTerm, sizeBounds, sizeRefusal, sizeWrites, teamChangeSizes, teamsPath } from "../src/lib/appMatchV2";
 
 let pass = 0, fail = 0;
@@ -29,8 +32,9 @@ is("a capacity that does not divide writes nothing beside the count", pickerCapa
 
 console.log("\nteam size");
 is("bounds start at the team with the most real players, up to 12", sizeBounds(2, [8, 6]), { min: 8, max: 12 });
-is("never below 6 a side", sizeBounds(2, [3, 2]), { min: 6, max: 12 });
-is("5 a side is refused", typeof sizeRefusal(2, 5, [1, 1]), "string");
+is("never below 5 a side", sizeBounds(2, [3, 2]), { min: 5, max: 12 });
+is("5 a side is allowed", sizeRefusal(2, 5, [1, 1]), null);
+is("4 a side is refused", typeof sizeRefusal(2, 4, [1, 1]), "string");
 is("13 a side is refused", typeof sizeRefusal(2, 13, [1, 1]), "string");
 is("presence control: 12 a side is accepted", sizeRefusal(2, 12, [1, 1]), null);
 is("below a team's real players is refused", typeof sizeRefusal(2, 7, [8, 6]), "string");
@@ -67,7 +71,7 @@ is("too short to search", searchTerm("ab"), null);
 is("phone last four only", phoneLast4("+15125550188"), "0188");
 
 console.log("\nreduce to 2: the sizes offered");
-is("5 real: 6 to 12 (6 is the desktop's floor)", reduceSizes(5), { sizes: [6, 7, 8, 9, 10, 11, 12], reason: null });
+is("5 real: 5 to 12 (5 is the desktop's floor)", reduceSizes(5), { sizes: [5, 6, 7, 8, 9, 10, 11, 12], reason: null });
 is("15 real: from 8 (fits 15) up to 12", reduceSizes(15), { sizes: [8, 9, 10, 11, 12], reason: null });
 is("not capped at the current size: 9v9 to 12v12 are offered", reduceSizes(10).sizes.slice(-4), [9, 10, 11, 12]);
 is("presence control: 24 real fit 2 x 12 exactly", reduceSizes(24).sizes, [12]);
@@ -75,22 +79,66 @@ is("25 real: nothing fits, and it says why", reduceSizes(25).sizes, []);
 is("…with a reason", typeof reduceSizes(25).reason, "string");
 is("13 a side is never offered", reduceSizes(1).sizes.includes(13), false);
 
-console.log("\nevery team count change: 6 to 12 a side (Ryan, 2026-11-05)");
+console.log("\nevery team count change: 5 to 12 a side (Ryan, 2026-11-05; 5 from 2027-01-02)");
 {
   const T = (...reals: number[]) => reals.map((real, i) => ({ teamNumber: i + 1, real }));
   // THE BUG: a 2-team match at 11 going to 4 was offered 11 and nothing else.
-  is("2 -> 4 with 3 real players: every size from 6 to 12", teamChangeSizes("convert-4", 4, 3, T(2, 1)).sizes, [6, 7, 8, 9, 10, 11, 12]);
+  is("2 -> 4 with 3 real players: every size from 5 to 12", teamChangeSizes("convert-4", 4, 3, T(2, 1)).sizes, [5, 6, 7, 8, 9, 10, 11, 12]);
   is("2 -> 4 with 22 real players: still every size, 4 x 6 holds 22", teamChangeSizes("convert-4", 4, 22, T(11, 11)).sizes, [6, 7, 8, 9, 10, 11, 12]);
   is("2 -> 4 with 26 real: never below what holds them, so from 7", teamChangeSizes("convert-4", 4, 26, T(13, 13)).sizes, [7, 8, 9, 10, 11, 12]);
-  is("convert-4 deals every team again, so a full team of 11 does not block 6 a side", teamChangeSizes("convert-4", 4, 11, T(11, 0)).sizes[0], 6);
+  is("convert-4 deals every team again, so a full team of 11 does not block 5 a side", teamChangeSizes("convert-4", 4, 11, T(11, 0)).sizes[0], 5);
   is("2 -> 3 (the picker): nobody moves, so never below the fullest team that stays", teamChangeSizes("picker", 3, 12, T(9, 3)).sizes, [9, 10, 11, 12]);
-  is("4 -> 3 (the picker): team 4 goes, teams 1 to 3 keep their players", teamChangeSizes("picker", 3, 14, T(4, 4, 4, 2)).sizes, [6, 7, 8, 9, 10, 11, 12]);
+  is("4 -> 3 (the picker): team 4 goes, teams 1 to 3 keep their players", teamChangeSizes("picker", 3, 14, T(4, 4, 4, 2)).sizes, [5, 6, 7, 8, 9, 10, 11, 12]);
   is("…and the team that goes still has to fit somewhere: 25 real over 3 teams is 9 a side", teamChangeSizes("picker", 3, 25, T(6, 6, 6, 7)).sizes[0], 9);
   is("3 -> 4 (the picker): the new team is empty, the others keep theirs", teamChangeSizes("picker", 4, 21, T(7, 7, 7)).sizes, [7, 8, 9, 10, 11, 12]);
   is("4 -> 2 is the reduce rule: 15 real from 8 a side", teamChangeSizes("reduce-2", 2, 15, T(4, 4, 4, 3)).sizes, [8, 9, 10, 11, 12]);
   is("a team fuller than 12 that stays: nothing, with the reason", [teamChangeSizes("picker", 3, 13, T(13, 0)).sizes, typeof teamChangeSizes("picker", 3, 13, T(13, 0)).reason], [[], "string"]);
   is("49 real over 4 teams: nothing, with the reason", typeof teamChangeSizes("convert-4", 4, 49, T(25, 24)).reason, "string");
   is("presence control: the reason is null when something is offered", teamChangeSizes("convert-4", 4, 3, T(2, 1)).reason, null);
+}
+
+console.log("\n5 A SIDE: 10 SPOTS (Ryan, 2027-01-02; production 22743, Invicto Futsal)");
+{
+  // 22743 as it read on 2027-01-02: 2 x 6, minimum 8, both 2-team numbers 12.
+  const INVICTO = { maxPlayerCount: 12, maxTeamSize2Team: 12, maxTeamSize4Team: 20, minPlayerCount: 8, teams: [{}, {}], startDateUtc: "2027-01-06T02:45:00.000Z",
+    fakeSpotLeft36h: 10, fakeSpotLeft24h: 8, fakeSpotLeft12h: 6, fakeSpotLeft6h: 4, fakeSpotLeft3h: 4 };
+  is("2 x 5 writes 10 spots AND the 2-team total, or MatchDay grows it back to 12 at 9 players", sizeWrites(INVICTO, 2, 5), { maxPlayerCount: 10, maxTeamSize2Team: 10 });
+  is("…a 2-team total above the spots is a decision and is kept", sizeWrites({ ...INVICTO, maxTeamSize2Team: 14 }, 2, 5), { maxPlayerCount: 10 });
+  is("…6 a side is as before: from 2 x 7 the total stays 14", sizeWrites({ ...INVICTO, maxPlayerCount: 14, maxTeamSize2Team: 14 }, 2, 6), { maxPlayerCount: 12 });
+  is("3 x 5 is 15 and 4 x 5 is 20", [sizeWrites(INVICTO, 3, 5).maxPlayerCount, sizeWrites(INVICTO, 4, 5).maxPlayerCount], [15, 20]);
+  is("growing to 3 teams carries 5 a side: 15", pickerCapacityWrites({ ...INVICTO, maxPlayerCount: 10 }, 2, 3), { maxPlayerCount: 15 });
+
+  is("a minimum of 12 is saved as 10 with the size", minClampPatch({ ...INVICTO, minPlayerCount: 12 }, { maxPlayerCount: 10 }), { minPlayerCount: 10 });
+  is("a minimum typed above 10 spots is saved as 10", minClampPatch({ ...INVICTO, maxPlayerCount: 10 }, { minPlayerCount: 11 }), { minPlayerCount: 10 });
+  is("a minimum of 8 is left alone", minClampPatch(INVICTO, { maxPlayerCount: 10 }), {});
+  is("an edit to the price clamps nothing", minClampPatch({ ...INVICTO, maxPlayerCount: 10, minPlayerCount: 12 }, { registrationPrice: 900 }), {});
+  is("4 x 5 holds 20, so a minimum of 12 stays", minClampPatch({ ...INVICTO, minPlayerCount: 12 }, { maxPlayerCount: 20, teamNumbers: 4 }), {});
+  is("6 a side is untouched, even with a minimum above the spots", minClampPatch({ ...INVICTO, minPlayerCount: 14 }, { maxPlayerCount: 12 }), {});
+  is("a team count sent alone clamps nothing", minClampPatch({ ...INVICTO, minPlayerCount: 14 }, { teamNumbers: 3 }), {});
+  is("a new match: everything in the body", minClampPatch({}, { maxPlayerCount: 10, teamNumbers: 2, minPlayerCount: 12 }), { minPlayerCount: 10 });
+
+  /* FAKES NEVER FILL A REAL SPOT: at every mark and every real count, real + fake <= 10, and the spots left
+   * open are the step's number or whatever the real players left. */
+  const kick = Date.parse(INVICTO.startDateUtc);
+  const over: string[] = []; let fakesSeen = 0;
+  for (const h of [40, 30, 20, 10, 5, 1]) for (let real = 0; real <= 10; real++) {
+    const f = fakesFollowingSpotsLeft({ ...INVICTO, maxPlayerCount: 10 }, real, kick - h * 3_600_000);
+    fakesSeen += f.target;
+    if (real + f.target > 10 || 10 - real - f.target < Math.min(f.spotsLeft, 10 - real)) over.push(`${h}h real ${real} fake ${f.target}`);
+  }
+  is("spots left: no fake takes a spot a real player could have", over, []);
+  is("…positive control: fakes were placed", fakesSeen > 0, true);
+  const made: string[] = [];
+  for (let min = 2; min <= 10; min++) for (let real = 0; real < min; real++) {
+    const f = fakesToMake(min, real, 2);
+    if (real + f >= min || real + f > 9) made.push(`min ${min} real ${real} fake ${f}`);
+  }
+  is("spots to make: real + fake stays under the minimum, so a spot is always open", made, []);
+  is("…positive control: 8 to make, 0 real, 2 to go is 6 fakes", fakesToMake(8, 0, 2), 6);
+
+  is("5 is never the suggestion for a match of 6 or more", [suggestedSize([5, 6, 7], 9), suggestedSize([5, 6, 7], null), suggestedSize([5, 6, 7], 7)], [6, 6, 7]);
+  is("…a 5 a side match keeps 5", suggestedSize([5, 6, 7], 5), 5);
+  is("…and 5 is opened on when nothing else is left", suggestedSize([5], null), 5);
 }
 
 console.log("\nAdjust payload: the match's people, for every account");

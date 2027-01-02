@@ -3,7 +3,7 @@
 // the app may offer, and how a read-back is worded. No I/O, so scripts/app-match-v2-test.ts can
 // assert every rule offline.
 
-import { TEAM_SIZE_MAX, TEAM_SIZE_MIN, teamCountWrites, teamShapeError, teamSizes } from "./rosterEditModel";
+import { TEAM_SIZE_MAX, TEAM_SIZE_MIN, TEAM_SIZES, rungForSize, teamCountWrites, teamShapeError, teamSizes } from "./rosterEditModel";
 export { TEAM_SIZE_MAX as SIZE_MAX, TEAM_SIZE_MIN as SIZE_MIN };
 const REDUCE_MIN_PER_TEAM = TEAM_SIZE_MIN, REDUCE_MAX_PER_TEAM = TEAM_SIZE_MAX;
 
@@ -38,14 +38,14 @@ export function pickerCapacityWrites(match: Record<string, unknown>, current: nu
 
 /* THE TEAM SIZE STEPPER AND THE ADJUST SHEET'S CHIPS. Ryan: "for 2 and 4 teams write the stored team
  * size; for 3 teams write the total and show size as total divided by 3. Only offer values the
- * desktop's teamShapeError accepts." EVERY TEAM SIZE CONTROL OFFERS 6 TO 12 A SIDE (Ryan, 2026-11-02):
+ * desktop's teamShapeError accepts." EVERY TEAM SIZE CONTROL OFFERS 5 TO 12 A SIDE (Ryan, 2026-11-02; 5 from 2027-01-02):
  * the Match screen stepper, the Adjust chips (SIZE_CHIPS, the same for every team count), the
  * desktop's SPOTS PER TEAM and its format dropdowns, and Reduce to 2.
  *
  * ONLY REAL PLAYERS BLOCK A SIZE (Ryan, 2026-11-02). A size is refused when the real players on any
  * team, or all of them together, would not fit. Fakes never block it: a smaller size first takes the
  * fakes off the teams that would overflow (overflowFakes), as "Fakes leave the roster first" says. */
-export const SIZE_CHIPS = [6, 7, 8, 9, 10, 11, 12] as const;
+export const SIZE_CHIPS = TEAM_SIZES;
 export function sizeBounds(teamCount: number, teamReals: readonly number[]): { min: number; max: number } {
   return { min: Math.max(REDUCE_MIN_PER_TEAM, ...teamReals), max: REDUCE_MAX_PER_TEAM };
 }
@@ -111,11 +111,11 @@ export function bibFixMoves(
 export function sizeWrites(match: Record<string, unknown>, teamCount: number, perTeam: number): Record<string, number> {
   const rungKey = teamCount === 2 ? "maxTeamSize2Team" : teamCount === 4 ? "maxTeamSize4Team" : null;
   const rung = rungKey ? Number(match[rungKey]) : null;
-  const w = teamCountWrites(teamCount, perTeam, Number.isFinite(rung) ? rung : null);
+  const w = teamCountWrites(teamCount, perTeam, rungForSize(perTeam, Number.isFinite(rung) ? rung : null, Number(match.maxPlayerCount)));
   return Object.fromEntries(Object.entries(w).filter(([k, v]) => Number(match[k]) !== v));
 }
 
-/* THE SIZES A TEAM COUNT CHANGE MAY OFFER: 6 TO 12 A SIDE ON EVERY PATH (Ryan, 2026-11-05). Reduce
+/* THE SIZES A TEAM COUNT CHANGE MAY OFFER: 5 TO 12 A SIDE ON EVERY PATH (Ryan, 2026-11-05; 5 from 2027-01-02). Reduce
  * to 2 had the rule since 2026-10-31 (never capped at the current size since 2026-11-02); Convert
  * to 4 and the 3-team picker carried the current per-side figure instead, so a 22-spot match could
  * only become 4 x 11. One rule now, rosterEditModel's teamSizes: every size where target x size

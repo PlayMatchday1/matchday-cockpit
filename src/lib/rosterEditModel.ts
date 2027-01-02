@@ -585,7 +585,8 @@ export function teamShapeError(total: number, teamCount: number): string | null 
   return null;
 }
 
-/* ── TEAM SIZES: 6 TO 12 A SIDE, FOR EVERY TEAM COUNT (Ryan, 2026-11-02 and 2026-11-05) ────────
+/* ── TEAM SIZES: 5 TO 12 A SIDE, FOR EVERY TEAM COUNT (Ryan, 2026-11-02 and 2026-11-05; 5 from
+ * 2027-01-02, for futsal) ────────
  * THE ONE LIST every size control draws from: the Match panel's Max spots selects, Convert to 4,
  * Reduce to 2, the staged team count picker, the staff app's chips, stepper and team count sheet.
  * A 2-team match going to 4 used to be offered only its own per-side figure carried over (22 spots
@@ -594,9 +595,37 @@ export function teamShapeError(total: number, teamCount: number): string | null 
  * NEVER BELOW WHAT HOLDS THE REAL PLAYERS: all of them across the new count, and on each team that
  * keeps its players through the change, that team's real count. Fakes never block a size: they come
  * off first and follow the stored spots left afterwards. Empty, with the reason, when nothing fits. */
-export const TEAM_SIZE_MIN = 6;
+export const TEAM_SIZE_MIN = 5;
 export const TEAM_SIZE_MAX = 12;
-export const TEAM_SIZES = [6, 7, 8, 9, 10, 11, 12] as const;
+export const TEAM_SIZES = [5, 6, 7, 8, 9, 10, 11, 12] as const;
+/* 5 A SIDE IS CHOSEN, NEVER SUGGESTED (Ryan, 2027-01-02: matches with 6 or more must not change). A
+ * team count change opens on the current size when it is offered, otherwise on the smallest of 6 or
+ * more, as it did when 6 was the floor. 5 only when the match is 5 a side already or nothing else fits. */
+export const SUGGESTED_SIZE_MIN = 6;
+export const suggestedSize = (sizes: readonly number[], current: number | null): number | undefined =>
+  current != null && sizes.includes(current) ? current : sizes.find((s) => s >= SUGGESTED_SIZE_MIN) ?? sizes[0];
+/* THE FORMAT TOTAL FOLLOWS THE SIZE DOWN TO 5 A SIDE (Ryan, 2027-01-02). MatchDay adds spots by itself when
+ * fewer than 2 are open and the format total is above the spots now (backend autoBumpMatch). A 6 a side
+ * match holds 12 in both numbers, so lowering only the spots to 10 would make it 6 a side again at 9
+ * players. When the total EQUALS the spots now, nobody asked for room to grow: null is returned, and
+ * teamCountWrites then writes the total with the size. A total ABOVE the spots now is a decision and is
+ * kept. 6 a side and up are as they were. */
+export const rungForSize = (perTeam: number, savedRung: number | null, savedCapacity: number): number | null =>
+  perTeam < SUGGESTED_SIZE_MIN && savedRung === savedCapacity ? null : savedRung;
+
+/* NO MINIMUM ABOVE THE SPOTS, AT 5 A SIDE (Ryan, 2027-01-02: nothing may ask for more players than the
+ * match can hold). A minimum of 12 on a match of 10 can never be met, so it always cancels. Any write of
+ * the spots or the minimum that leaves a match under 6 a side with a minimum above its
+ * spots sends the minimum as the spots. Merged into the body like ladderClampPatch, so it is read back
+ * and logged. A team count sent alone is the first half of a save whose spots follow: it clamps nothing. 6 a side and up: nothing, as before. */
+export function minClampPatch(current: Record<string, unknown>, changes: Record<string, unknown>): { minPlayerCount?: number } {
+  if (!("maxPlayerCount" in changes) && !("minPlayerCount" in changes)) return {};
+  const val = (k: string) => Number((k in changes ? changes[k] : current[k]) ?? 0);
+  const cap = val("maxPlayerCount");
+  const teams = "teamNumbers" in changes ? Number(changes.teamNumbers) : Array.isArray(current.teams) ? current.teams.length : 0;
+  if (!(cap > 0) || !(teams > 0) || cap / teams >= SUGGESTED_SIZE_MIN) return {};
+  return val("minPlayerCount") > cap ? { minPlayerCount: cap } : {};
+}
 export function teamSizes(target: number, real: number, keptReals: readonly number[] = []): { sizes: number[]; reason: string | null } {
   const teams = Math.max(1, Math.round(target));
   const fit = Math.max(1, Math.ceil(Math.max(0, real) / teams));

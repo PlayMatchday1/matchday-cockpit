@@ -11573,3 +11573,27 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
 - **What filled the Supabase logs:** 429,261 requests in 24 h (Logs Explorer, 2027-01-01 to 02): 213,551 from the Heroku log drain
   (about 79% of its batches had nothing to keep), about 40,000 from the partner badge. Nobody read the database without a login in
   that time except one server-side script request (1 GET of app_users, 2027-01-02 14:03 UTC); the other 160 were browser pre-checks.
+
+## 5 a side: the backend has no smallest team size, and grows a match whose format total is above its spots (2027-01-02)
+
+- **No minimum size in the backend.** Production code `bdd65508` (Heroku v466, config-only releases since):
+  `create-match.dto.ts:87-94` and `:295-308` validate `maxPlayerCount`, `minPlayerCount`, `maxTeamSize2Team` and
+  `maxTeamSize4Team` as whole numbers with no lower bound; a team holds `floor(maxPlayerCount / teams)`
+  (`user-matches/slots/match-slots.ts` `teamCapacity`). The floor of 6 was the Clubhouse's own
+  (`rosterEditModel.ts` `TEAM_SIZE_MIN`, and `SIZE_MIN` in the staff app's `gameday.ts`). Both are 5 now.
+  A 2 x 5 match has not been saved from here yet: read from code, not from a payload.
+- **It grows by itself, auto bump or not.** `user-matches.service.ts:319` `autoBumpMatch`: on 2 teams, with fewer than 2
+  spots open to real players and `maxTeamSize2Team` above `maxPlayerCount`, the spots go up by 2. So a 6 a side match
+  (12 and 12) cut to 10 spots alone is 6 a side again at 9 real players. At 5 a side the Clubhouse lowers the
+  format total with the size when it equalled the spots (`rungForSize`); a total set above the spots is kept.
+- **Auto bump on, on a match on today's rules, goes to 4 x 7 = 28**, whatever the size (same function, a fixed 7).
+  A hold-rules match never splits there; it needs Min players, 4 teams.
+- **Nothing upstream stops a minimum above the spots**, and such a match always cancels. At 5 a side the Clubhouse
+  sends the minimum as the spots (`minClampPatch`); 6 a side and up are unchanged.
+- **Fake players fit inside the free spots.** Waiting: `fakesWanted` is held to one under the minimum and to the free
+  spots (`fake-needed.ts`). Guests: `placeSpots` refuses a group that does not fit, whatever `guestCount` says.
+- **What players see:** a hold-rules match reads "2 TEAMS · 5v5" (player app `pageContent.ts`, capacity over teams).
+  The older match page and the join sheets read "5x5 Game" (`MatchDetails.tsx:2806,2822`,
+  `JoinMatchBottomModal.tsx:1616`, `QuickJoinBottomModal.tsx:1541`).
+- Production 22743 (Invicto Futsal), `GET /admin/matches/22743`, 2027-01-02: `maxPlayerCount` 12, `maxTeamSize2Team` 12,
+  `maxTeamSize4Team` 20, `minPlayerCount` 8, `guestCount` 10, `isAutoBump` false, `holdRules` true, 0 players.

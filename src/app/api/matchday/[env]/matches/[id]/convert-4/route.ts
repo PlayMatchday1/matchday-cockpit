@@ -1,7 +1,7 @@
 /* POST /api/matchday/{env}/matches/{id}/convert-4 — 2 teams becomes 4, and the players are dealt.
  *
  * GET returns the PLAN and writes nothing, so the confirmation shows real figures computed at
- * click time rather than a guess made at render time. Both take `?perTeam=N` (6 to 12, the sizes
+ * click time rather than a guess made at render time. Both take `?perTeam=N` (5 to 12, the sizes
  * rosterEditModel's teamSizes offers this roster); without it the match's current per-side figure
  * carries over when it is offered, else the smallest size that holds the real players.
  *
@@ -49,7 +49,7 @@ import {
   buildConvertPlan, convertRefusal, convertSummary, type ConvertPlayer,
 } from "@/lib/convertFourTeams";
 import { perTeamError } from "@/lib/reduceTwoTeams";
-import { TEAM_SIZE_MAX, TEAM_SIZE_MIN } from "@/lib/rosterEditModel";
+import { minClampPatch, TEAM_SIZE_MAX, TEAM_SIZE_MIN } from "@/lib/rosterEditModel";
 import { fakesFollowingSpotsLeft } from "@/lib/fakeLadder";
 import { readPlayersNeeded } from "@/lib/playersNeededLive";
 import { isWaiting, NEEDED_UNREADABLE } from "@/lib/playersNeeded";
@@ -73,7 +73,7 @@ type ApiMatch = {
   [rung: `fakeSpotLeft${number}h`]: unknown;
 };
 
-/** `?perTeam=N`, or null when absent (the plan's default applies). A value outside 6 to 12 is an error. */
+/** `?perTeam=N`, or null when absent (the plan's default applies). A value outside 5 to 12 is an error. */
 const perTeamFrom = (url: string): { perTeam: number | null; error: string | null } => {
   const raw = new URL(url).searchParams.get("perTeam");
   if (raw == null || raw === "") return { perTeam: null, error: null };
@@ -234,7 +234,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
    * stand above the chosen size on teams 1 and 2, MatchDay refuses 4 x perTeam, so the shape goes
    * out at 4 x the highest number held or dealt and the chosen total follows the deal (step 2b). */
   const shapeCaps = plan.opening ? { ...plan.shape, maxPlayerCount: plan.opening.maxPlayerCount } : plan.shape;
-  const shapeBody = { ...shapeCaps, teamNumbers: 4, ...ladderClampPatch(m as Record<string, unknown>, shapeCaps as Record<string, unknown>) };
+  const shapeBody = { ...shapeCaps, teamNumbers: 4, ...ladderClampPatch(m as Record<string, unknown>, shapeCaps as Record<string, unknown>),
+    ...minClampPatch(m as Record<string, unknown>, { ...shapeCaps, teamNumbers: 4 }) };
   const shapeWrite = await recordWrite(
     {
       env, source, actorName: auth.email, actorEmail: auth.email,
@@ -347,7 +348,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   let capVerdict: string | null = null;
   if (plan.opening) {
     const nowMatch = await apiGet<Record<string, unknown>>(env, `/admin/matches/${id}`);
-    const want = { ...plan.shape, ...ladderClampPatch(nowMatch, plan.shape as Record<string, unknown>) } as Record<string, number>;
+    const want = { ...plan.shape, ...ladderClampPatch(nowMatch, plan.shape as Record<string, unknown>), ...minClampPatch(nowMatch, plan.shape as Record<string, unknown>) } as Record<string, number>;
     const capBody = Object.fromEntries(Object.entries(want).filter(([k, v]) => Number(nowMatch[k]) !== v));
     if (Object.keys(capBody).length > 0) {
       const capWrite = await recordWrite(

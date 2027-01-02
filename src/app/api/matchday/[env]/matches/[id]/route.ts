@@ -27,6 +27,7 @@ import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
 import { refreshMatchMirror, tombstoneMatchMirror } from "@/lib/mirrorWriteThrough";
 import { rosterOptions } from "@/lib/managerAssign";
 import { ladderClampPatch } from "@/lib/fakeLadder";
+import { minClampPatch } from "@/lib/rosterEditModel";
 import { timezoneFor } from "@/lib/cityTimezones";
 import { normalizeCityName } from "@/lib/cityNormalization";
 
@@ -297,7 +298,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ env: string; id
     /* NO RUNG ABOVE CAPACITY. A write that sends a rung or a capacity has any rung that would end
      * up above the capacity sent as the capacity instead (fakeLadder.ts ladderClampPatch). Merged
      * into the body AND the keys, so the read-back judges it and change_log records it. */
-    const clamped = ladderClampPatch(cached, changes);
+    const clamped = { ...ladderClampPatch(cached, changes), ...minClampPatch(cached, changes) };
     Object.assign(changes, clamped);
     for (const k of Object.keys(clamped)) if (!keys.includes(k)) keys.push(k);
     let reads = 0;

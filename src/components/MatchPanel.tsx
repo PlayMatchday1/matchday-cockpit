@@ -54,7 +54,7 @@ import {
   pickerOptions, offeredCounts, confirmLines, normalizeManagerId, managerNameIn,
   CAN_UNASSIGN_MANAGER_FROM_MATCH, UNASSIGN_PROOF,
 } from "@/lib/managerAssign";
-import { TEAM_SIZES,
+import { minClampPatch, rungForSize, TEAM_SIZES,
   emptyPending, normalizePending, pendingCount, sortedTeam, spotsOfTeam, planMove, effectiveRow,
   savePlan, clearApplied, rungKeyFor, teamCountWrites, teamShapeError, stageTeamCountWithFakes, teamDropError,
   playerKinds, teamMemberCount, textsForSelection, moneyKinds, teamMoney, sumMoney, rosterCounts,
@@ -77,9 +77,9 @@ const EXPOSED_TYPES: Record<string, string> = { REGULAR: "Regular", EVENT: "Spec
 const MARKS = [36, 24, 12, 6, 3] as const;
 // EXACT, lowercase, trimmed. "Cancel" and " cancel " with inner spaces are refused — trimmed means
 // the surrounding whitespace only, not a fuzzy match.
-// 6 to 12 a side, the range every team size control offers (Ryan, 2026-11-02). A stored value off
+// 5 to 12 a side, the range every team size control offers (Ryan, 2026-11-02). A stored value off
 // this list still draws, through RungOption.
-// 6 to 12 a side, the one list every team size control draws from (rosterEditModel.teamSizes).
+// 5 to 12 a side, the one list every team size control draws from (rosterEditModel.teamSizes).
 const SIZES = TEAM_SIZES;
 
 /* CATEGORIES: the same list the full editor offers, read from the server for this panel's
@@ -755,7 +755,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
    * asking anyone to trust a number that was rendered when the drawer opened. */
   const [cv, setCv] = useState<{ summary: string; spotsBefore: number; spotsAfter: number; playerCount: number;
     moveCount: number; keptCount: number; refusal: string | null; shapeError: string | null;
-    /* THE SIZE (Ryan, 2026-11-05): 6 to 12 a side, the ones this roster may run at, and the fakes:
+    /* THE SIZE (Ryan, 2026-11-05): 5 to 12 a side, the ones this roster may run at, and the fakes:
      * every one comes off first, and the stored spots left bring fakesAfter back on. */
     perTeam: number; sizes: number[]; sizeReason: string | null; sizeRefusal: string | null;
     fakeCount: number; removeCount: number; fakesAfter: number; spotsLeft: number | null; waitingForMinimum?: boolean } | null>(null);
@@ -764,7 +764,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
   const [cvMsg, setCvMsg] = useState<{ text: string; bad: boolean } | null>(null);
 
   /* ONE MATCH READ PER SIZE, as Reduce to 2: opening fetches the plan at the match's own size (its
-   * current per-side figure when 6 to 12 offers it), picking another size fetches it again at that
+   * current per-side figure when 5 to 12 offers it), picking another size fetches it again at that
    * size, so the sentence always describes the plan the POST will run. */
   const openConvert = async (perTeam?: number) => {
     if (cvBusy) return;
@@ -1084,7 +1084,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
    * touched — and 44 is the whole point of a Premier match that starts at 32 and bumps to 44.
    * teamCountWrites now raises a rung that is below the new capacity and leaves a higher one
    * alone, so the clamp is upward only. */
-  /* 6 TO 12 A SIDE, NEVER BELOW THE TEAM WITH THE MOST REAL PLAYERS (Ryan, 2026-11-02), the rule
+  /* 5 TO 12 A SIDE, NEVER BELOW THE TEAM WITH THE MOST REAL PLAYERS (Ryan, 2026-11-02), the rule
    * the staff app's Adjust and Match screens follow. Fakes never block a size: a smaller one stages
    * the fakes each team holds past it, highest bib first, as removals, and Save sends the roster
    * writes before the capacity, so they come off first. A larger size takes those removals back. */
@@ -1092,7 +1092,10 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
   const perLo = Math.max(SIZE_MIN, realMax), perHi = SIZE_MAX;
   const setPerTeam = (wanted: number) => {
     const per = Math.min(perHi, Math.max(perLo, wanted));
-    const writes = teamCountWrites(teamCount, per, rungValue(teamCount));
+    // At 5 a side the format total comes down with the size when it held no room to grow (rungForSize).
+    const savedRung = rungKey && orig ? Number(orig[rungKey]) : null;
+    const keepRung = rungForSize(per, savedRung, Number(orig?.maxPlayerCount)) != null;
+    const writes = { ...teamCountWrites(teamCount, per, rungValue(teamCount)), ...(keepRung ? {} : teamCountWrites(teamCount, per, null)) };
     for (const [k, v] of Object.entries(writes)) setField(k, v);
     const kept = pending.removes.filter((um) => !sizeRemoves.includes(um));
     const rows = (roster?.players ?? []).filter((p) => !kept.includes(p.umId))
@@ -1856,6 +1859,9 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
               </div>
             </div>
             {shapeErr && <div className="mp-err" data-testid="mp-shape-err">{shapeErr}</div>}
+            {minClampPatch({}, { maxPlayerCount: capacity, teamNumbers: teamCount, minPlayerCount: cur.minPlayerCount }).minPlayerCount != null && (
+              <div className="mp-ladderdef" data-testid="mp-min-overcap"><span>Min players ({Number(cur.minPlayerCount)}) is above the {capacity} spots this match holds. Saving sends it as {capacity}.</span></div>
+            )}
 
             {/* THE LADDER KEEPS ITS OWN NAME. The other two groups do not need one — their field
                 labels already say what they are. */}
@@ -2092,7 +2098,7 @@ export default function MatchPanel({ matchId, env = DRAWER_ENV, onDirtyChange, o
                   </div>
                 ) : (
                   <div className="mp-cvconfirm" data-testid="mp-convert-confirm">
-                    {/* THE SIZE, 6 TO 12 A SIDE (Ryan, 2026-11-05): the sizes teamSizes offers this roster,
+                    {/* THE SIZE, 5 TO 12 A SIDE (Ryan, 2026-11-05): the sizes teamSizes offers this roster,
                         never below what holds the real players. It used to be the current per-side
                         figure and nothing else, so a 22-spot match could only become 4 x 11. */}
                     <label className="mp-f" style={{ marginBottom: 6 }}><span className="mp-lb">TEAM SIZE</span>
@@ -3098,7 +3104,7 @@ function shownVal(k: string, v: unknown, managers: Manager[]): string {
  * the rung selects for the same reason: a select whose value is not among its options silently
  * falls back to index 0 and REPORTS A NUMBER NOBODY CHOSE.
  *
- * SIZES runs 6 to 12 a side, and so does SPOTS PER TEAM now; a match stored outside it (4 a side, 15)
+ * SIZES runs 5 to 12 a side, and so does SPOTS PER TEAM now; a match stored outside it (4 a side, 15)
  * still has to draw. Before 2026-11-02 the SPOTS PER TEAM stepper had no ceiling. So stepping a 4-team match
  * to 15 a side raises the rung to 60, the select cannot draw 60, and it fell back — to "4 each"
  * (16) before, and to "not available as a 4-team match" once the 0 option was added. MEASURED on

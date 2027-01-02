@@ -42,7 +42,7 @@ import { bibFixMoves, moneyLine, overflowFakes, pickerCapacityWrites, sizeRefusa
 import { fakesFollowingSpotsLeft } from "@/lib/fakeLadder";
 import { readPlayersNeeded } from "@/lib/playersNeededLive";
 import { isWaiting, NEEDED_UNREADABLE } from "@/lib/playersNeeded";
-import { teamShapeError } from "@/lib/rosterEditModel";
+import { suggestedSize, teamShapeError } from "@/lib/rosterEditModel";
 import { teamCapOf } from "@/lib/reduceTwoTeams";
 import { POST as desktopRosterPost } from "@/app/api/matchday/[env]/roster/[matchId]/route";
 import { PUT as desktopMatchPut } from "@/app/api/matchday/[env]/matches/[id]/route";
@@ -134,7 +134,7 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
     const headers = forwardedAuth(req);
     const origin = url.origin;
     const params = { params: Promise.resolve({ env, id }) };
-    /* EVERY TEAM COUNT CHANGE ASKS FOR A SIZE FIRST, 6 TO 12 A SIDE (Ryan, 2026-10-31 for Reduce to 2,
+    /* EVERY TEAM COUNT CHANGE ASKS FOR A SIZE FIRST, 5 TO 12 A SIDE (Ryan, 2026-10-31 for Reduce to 2,
      * 2026-11-05 for every path): the sizes teamChangeSizes offers this roster, each described at that
      * size. Reduce to 2 and Convert to 4 are planned by the desktop's own GET at that size (it writes
      * nothing), so the spots and the refusal are the desktop's figures, not a second count made here;
@@ -172,7 +172,9 @@ async function getRoute(req: Request, ctx: { params: Promise<{ env: string; id: 
       const fakesAfter = waiting ? left : fakesAt(spots);
       sizes.push({ perTeam: n, spots, open: Math.max(0, spots - real - fakesAfter), fakesAfter, refusal: why });
     }
-    const first = sizes.find((x) => !x.refusal);
+    // The size a sheet opens on before one is picked: 6 or more unless only 5 fits (suggestedSize).
+    const open = sizes.filter((x) => !x.refusal);
+    const first = open.find((x) => x.perTeam === suggestedSize(open.map((o) => o.perTeam), null));
     const spotsAfter = first?.spots ?? null;
     const refusal = first ? null : (offer.reason ?? sizes[0]?.refusal ?? `No ${target}-team size fits the real players.`);
     return Response.json({

@@ -97,7 +97,9 @@ console.log("\nthe shape is teamCountWrites — derivable, not auto-bump's 28");
   is("…and the write carries both keys", plan.shape, { maxPlayerCount: 44, maxTeamSize4Team: 44 });
   /* THE SIZE IS CHOSEN, 6 TO 12 A SIDE (Ryan, 2026-11-05). 22 real players fit 4 x 6 = 24, so every
    * size from 6 is offered, and the capacity is 4 x the chosen size. */
-  is("the sizes offered run 6 to 12", plan.sizes, [6, 7, 8, 9, 10, 11, 12]);
+  is("the sizes offered run 6 to 12: 22 real do not fit 4 x 5", plan.sizes, [6, 7, 8, 9, 10, 11, 12]);
+  is("a 5 a side match of 10 opens on 4 x 5 = 20", buildConvertPlan({ maxPlayerCount: 10, teamCount: 2 }, roster.slice(0, 10)).spotsAfter, 20);
+  is("…and a match whose size cannot carry still opens on 6, not 5", buildConvertPlan({ maxPlayerCount: 26, teamCount: 2 }, roster.slice(0, 10)).perTeam, 6);
   is("4 teams at 6 a side is 24 spots", buildConvertPlan({ maxPlayerCount: 22, teamCount: 2 }, roster, 6).spotsAfter, 24);
   is("4 teams at 8 a side is 32 spots", buildConvertPlan({ maxPlayerCount: 22, teamCount: 2 }, roster, 8).spotsAfter, 32);
   is("4 teams at 12 a side is 48 spots, and the rung is raised with it", buildConvertPlan({ maxPlayerCount: 22, maxTeamSize4Team: 44, teamCount: 2 }, roster, 12).shape, { maxPlayerCount: 48, maxTeamSize4Team: 48 });
@@ -108,7 +110,7 @@ console.log("\nthe shape is teamCountWrites — derivable, not auto-bump's 28");
   is("26 real players: 6 a side is not offered", buildConvertPlan({ maxPlayerCount: 26, teamCount: 2 }, r26).sizes, [7, 8, 9, 10, 11, 12]);
   is("…and asking for it is refused before any write", typeof buildConvertPlan({ maxPlayerCount: 26, teamCount: 2 }, r26, 6).sizeRefusal, "string");
   is("presence control: an offered size has no refusal", buildConvertPlan({ maxPlayerCount: 26, teamCount: 2 }, r26, 7).sizeRefusal, null);
-  is("13 across 2 teams is not a size 6 to 12 offers, so the smallest that holds 22 real players: 4 x 6", buildConvertPlan({ maxPlayerCount: 26, teamCount: 2 }, roster).perTeam, 6);
+  is("13 across 2 teams is not a size 5 to 12 offers, so the smallest that holds 22 real players: 4 x 6", buildConvertPlan({ maxPlayerCount: 26, teamCount: 2 }, roster).perTeam, 6);
   const r49 = Array.from({ length: 49 }, (_, i) => p(i + 1, (i % 2) + 1, Math.floor(i / 2) + 1, i));
   is("49 real players fit no 4-team size, with the reason", [buildConvertPlan({ maxPlayerCount: 22, teamCount: 2 }, r49).sizes, typeof buildConvertPlan({ maxPlayerCount: 22, teamCount: 2 }, r49).sizeReason], [[], "string"]);
   /* THE ONE THAT STOPS SOMEONE MATCHING THE SERVER. 28 is what auto-bump produced in both staging

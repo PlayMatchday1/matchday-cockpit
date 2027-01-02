@@ -9,6 +9,7 @@
 import { pathEnv, type PathEnv } from "@/lib/localMode";
 import { randomUUID } from "node:crypto";
 import { ladderClampPatch } from "@/lib/fakeLadder";
+import { minClampPatch } from "@/lib/rosterEditModel";
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { authenticateMatchOpsRead, assertMatchInScope } from "@/lib/matchOpsAuth"; // GET is a Match Ops READ (Part D round 2); POST stays admin + EDIT MATCHES
 import { fakeLimitSentence, FAKE_PLAYERS_AT_LIMIT } from "@/lib/matchdayMessage";
@@ -240,7 +241,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; m
   const nameOf = (p?: Row) => p ? ([p.user?.firstName, p.user?.lastName].filter(Boolean).join(" ").trim() || `user-match ${p.id}`) : null;
   const fieldsChanges = (before: Record<string, unknown>, fields: Record<string, unknown>, kind: "teams" | "shape"): Change[] => {
     const src = kind === "teams" ? ((before.teams as { id: number }[]) ?? []).find((t) => t.id === op.teamId) as Record<string, unknown> | undefined : (before.match as Record<string, unknown>);
-    const lbl: Record<string, string> = { name: "Team name", locked: "Locked", teamNumbers: "Teams", maxPlayerCount: "Capacity", maxTeamSize2Team: "Total as 2 teams", maxTeamSize4Team: "Total as 4 teams" };
+    const lbl: Record<string, string> = { name: "Team name", locked: "Locked", teamNumbers: "Teams", maxPlayerCount: "Capacity", minPlayerCount: "Min players", maxTeamSize2Team: "Total as 2 teams", maxTeamSize4Team: "Total as 4 teams" };
     return Object.keys(fields).map((k) => ({ key: k, field: lbl[k] ?? k, before: (src?.[k] as unknown) ?? null, after: fields[k] }));
   };
 
@@ -254,7 +255,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; m
     /* NO RUNG ABOVE CAPACITY after a capacity change (fakeLadder.ts ladderClampPatch). Into the
      * body before the change labels are built, so change_log shows the clamped rungs too. */
     if (op.kind === "shape" && body) {
-      const clamp = ladderClampPatch((before.match ?? {}) as Record<string, unknown>, body);
+      const was = (before.match ?? {}) as Record<string, unknown>;
+      const clamp = { ...ladderClampPatch(was, body), ...minClampPatch(was, body) };
       Object.assign(body, clamp);
       if (op.fields) Object.assign(op.fields, clamp);
     }

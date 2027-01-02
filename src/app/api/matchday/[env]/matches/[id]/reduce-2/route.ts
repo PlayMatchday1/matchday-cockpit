@@ -3,7 +3,7 @@
  * that need a new spot follow, and the shape is written last.
  *
  * GET returns the PLAN and writes nothing, so the confirmation shows figures computed at click time
- * rather than a guess made at render time. Both take `?perTeam=N` (6 to 12); without it the size
+ * rather than a guess made at render time. Both take `?perTeam=N` (5 to 12); without it the size
  * is the match's own "Max spots, 2 teams" halved, or 11.
  *
  * THE ORDER IS THE REVERSE OF convert-4's, AND THAT IS THE WHOLE POINT
@@ -61,6 +61,7 @@ import { NO_EDIT_MATCHES } from "@/lib/matchEditAccess";
 import { readPlayersNeeded } from "@/lib/playersNeededLive";
 import { isWaiting, NEEDED_UNREADABLE } from "@/lib/playersNeeded";
 import { markInForce, rungKey, ladderClampPatch } from "@/lib/fakeLadder";
+import { minClampPatch } from "@/lib/rosterEditModel";
 import {
   buildReducePlan, reduceRefusal, capacityRefusal, capacityRefusalWhy,
   defaultPerTeam, perTeamError, REDUCE_MIN_PER_TEAM, REDUCE_MAX_PER_TEAM, type ReducePlayer,
@@ -470,7 +471,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
    * match. Writing the per-side number here is the bug that showed production match 18125's
    * players 5.5 players per team; the helper exists so no call site computes it. */
   /* NO RUNG ABOVE THE NEW CAPACITY (fakeLadder.ts ladderClampPatch) — rides on the shape write. */
-  const shapeBody = { ...plan.shape, teamNumbers: plan.targetTeams, ...ladderClampPatch(m as Record<string, unknown>, plan.shape as Record<string, unknown>) };
+  const shapeBody = { ...plan.shape, teamNumbers: plan.targetTeams, ...ladderClampPatch(m as Record<string, unknown>, plan.shape as Record<string, unknown>),
+    ...minClampPatch(m as Record<string, unknown>, { ...plan.shape, teamNumbers: plan.targetTeams }) };
   const shapeWrite = await recordWrite(
     {
       env, source, actorName: auth.email, actorEmail: auth.email, saveId,

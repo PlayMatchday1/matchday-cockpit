@@ -29,7 +29,7 @@
  * converted match converges on a second run instead of reshuffling people who were already placed.
  */
 
-import { teamCountWrites, teamShapeError, teamSizes } from "./rosterEditModel";
+import { suggestedSize, teamCountWrites, teamShapeError, teamSizes } from "./rosterEditModel";
 import { teamCapOf } from "./reduceTwoTeams";
 
 export type ConvertPlayer = {
@@ -56,7 +56,7 @@ export type ConvertMove = {
 export type ConvertRemove = { userMatchId: number; team: number | null; playerNumber: number | null };
 
 export type ConvertPlan = {
-  /** The chosen size, 6 to 12 a side; the capacity after is 4 x this. */
+  /** The chosen size, 5 to 12 a side; the capacity after is 4 x this. */
   perTeam: number;
   /** The sizes teamSizes offers this roster, and why none when empty. */
   sizes: number[];
@@ -173,9 +173,9 @@ export function buildConvertPlan(
    * deliberate one. Optional: absent means unknown, and teamCountWrites then writes it. */
   match: { maxPlayerCount?: unknown; maxTeamSize4Team?: unknown; teamCount: number },
   players: ConvertPlayer[],
-  /* THE SIZE IS CHOSEN, 6 TO 12 A SIDE (Ryan, 2026-11-05). Absent (a caller from before, or the
+  /* THE SIZE IS CHOSEN, 5 TO 12 A SIDE (Ryan, 2026-11-05). Absent (a caller from before, or the
    * confirmation opening), the current per-side figure carries over as it always did, when
-   * teamSizes offers it; otherwise the smallest size that holds the real players. */
+   * teamSizes offers it; otherwise the smallest size of 6 or more that holds the real players (suggestedSize). */
   perTeamAsked?: number | null,
 ): ConvertPlan {
   const live = dealtPlayers(players);
@@ -184,10 +184,10 @@ export function buildConvertPlan(
   /* THE SHAPE IS teamCountWrites — teams x spots per team, the same helper the TEAMS control uses,
    * so a conversion and a manual team-count change cannot disagree about what 4 teams means. The
    * per-team figure is the chosen one: 22 across 2 teams was always 4 x 11 until 2026-11-05, and
-   * is now whichever of 6 to 12 the operator picked. Not auto-bump's 28, which nothing derives. */
+   * is now whichever of 5 to 12 the operator picked. Not auto-bump's 28, which nothing derives. */
   const current = match.teamCount > 0 && spotsBefore % match.teamCount === 0 ? spotsBefore / match.teamCount : 0;
   const offer = teamSizes(4, live.length);
-  const perTeam = perTeamAsked ?? (offer.sizes.includes(current) ? current : offer.sizes[0] ?? current);
+  const perTeam = perTeamAsked ?? suggestedSize(offer.sizes, current) ?? current;
   const sizeRefusal = offer.sizes.includes(perTeam) ? null
     : offer.reason ?? `${perTeam} a side is not offered for this roster: pick ${offer.sizes[0]} to ${offer.sizes[offer.sizes.length - 1]}.`;
   /* THE 4-TEAM RUNG IS RAISED, NEVER LOWERED. A conversion sets the shape the operator confirmed;

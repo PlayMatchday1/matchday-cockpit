@@ -54,7 +54,7 @@ import { coversWrite } from "@/components/covers/coversClient";
  * functions Match panel calls — pure functions of (teamCount, perTeam) and (total, teamCount), so
  * there is nothing panel-specific in them and nothing to fork. Reimplementing either here would
  * bring back the stale-rung bug that put production match 18125 at 5.5 players a team. */
-import { rungKeyFor, teamCountWrites, teamShapeError, teamDropFromRows, type DropRow } from "@/lib/rosterEditModel";
+import { minClampPatch, rungForSize, rungKeyFor, teamCountWrites, teamShapeError, teamDropFromRows, type DropRow } from "@/lib/rosterEditModel";
 import { rosterRowCounts, rosterRowIsFake, type RosterRow } from "@/lib/gamedayModel";
 import { defaultLadder, RUNG_KEYS } from "@/lib/fakeLadder";
 import { noteLogResponse } from "@/lib/logHealth";
@@ -787,7 +787,10 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
    * the auto-bump max". */
   const setPerTeam = (per: number) => {
     if (per < 1) return;
-    const writes = teamCountWrites(teamCount, per, rungValue(teamCount));
+    // At 5 a side the format total comes down with the size when it held no room to grow (rungForSize).
+    const key = rungKeyFor(teamCount);
+    const keepRung = rungForSize(per, key ? capNum(loaded?.[key]) : null, capNum(loaded?.maxPlayerCount) ?? 0) != null;
+    const writes = teamCountWrites(teamCount, per, keepRung ? rungValue(teamCount) : null);
     for (const [k, v] of Object.entries(writes)) set(k, v);
   };
   const capContradiction = capacityContradiction(state, teamCount);
@@ -1511,6 +1514,11 @@ export default function MatchEditor({ id, mode = "edit", sourceId, fieldId: from
                   panel; the check on the save PATH is below, because a disabled button is a UI
                   fact and not a guard. */}
               {shapeErr && <div className="ladderNote bad" data-testid="me-shape-err" style={{ marginTop: 4 }}>{shapeErr}</div>}
+              {minClampPatch({}, { maxPlayerCount: capacityNow, teamNumbers: teamCount, minPlayerCount: state.minPlayerCount }).minPlayerCount != null && (
+                <div className="ladderNote" data-testid="me-min-overcap" style={{ marginTop: 4 }}>
+                  Min players ({Number(state.minPlayerCount)}) is above the {capacityNow} spots this match holds. Saving sends it as {capacityNow}.
+                </div>
+              )}
               {dropErr && <div className="ladderNote bad" data-testid="me-drop-err" style={{ marginTop: 4 }}>{dropErr}</div>}
               {!dropErr && drop && drop.removeFakes.length > 0 && (
                 <div className="ladderNote" data-testid="me-drop-note" style={{ marginTop: 4 }}>
