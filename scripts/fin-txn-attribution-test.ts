@@ -11,7 +11,7 @@ process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??= "placeholder";
 void main();
 async function main() {
 const { classifyCharge, typeFromRevenueType, cityFromIdentifier, DELETED_ACCOUNT_CITY } = await import("../src/lib/financeImport");
-const { allocateCity } = await import("../src/lib/finTxnSync");
+const { allocateCity, cityNeeds } = await import("../src/lib/finTxnSync");
 const { mapBalanceTxn } = await import("../src/lib/finTxnMap");
 
 let pass = 0, fail = 0;
@@ -75,6 +75,17 @@ const r2 = run(bt({ revenueType: "membership", cityIdentifier: "HOU" }));
 is("a labelled renewal: the label's city", [r2?.type, r2?.city], ["Membership", "Houston"]);
 const r3 = run(bt({}, { id: "pi_phl" }));
 is("an expanded payment intent is read by its id", [r3?.city, r3?.payment_intent_id], ["Philadelphia", "pi_phl"]);
+
+console.log("\n— only the lookups a run needs, and every city the same as with all of them (2027-01-02) —");
+{
+  const asks: Parameters<typeof allocateCity>[1][] = [];
+  for (const type of ["DPP", "Event", "Membership", "Strike", "Unclassified"]) for (const cityIdentifier of [null, "ATX", "WAW", "-"]) for (const matchId of [null, "17516", "99"])
+    for (const email of [null, "pat@example.com", "who@example.com"]) for (const paymentIntentId of [null, "pi_mem", "pi_unknown"]) asks.push({ type, cityIdentifier, matchId, email, paymentIntentId });
+  const narrow = (xs: typeof asks) => { const n = cityNeeds(xs, maps.piToMemberCity); return { piToMemberCity: maps.piToMemberCity, emailToCity: n.emails ? maps.emailToCity : new Map<string, string>(), matchToCity: new Map([...maps.matchToCity].filter(([k]) => n.matchIds.includes(k))) }; };
+  is("one charge at a time, every combination lands in the same city", asks.filter((a) => allocateCity(maps, a) !== allocateCity(narrow([a]), a)).length, 0);
+  is("  control: with no lookups at all, some would not", asks.some((a) => allocateCity(maps, a) !== allocateCity({ ...maps, emailToCity: new Map(), matchToCity: new Map() }, a)), true);
+  is("charges that carry their own city need nothing read", cityNeeds(asks.filter((a) => a.cityIdentifier === "ATX"), new Map()), { matchIds: [], emails: false });
+}
 
 console.log("\n— the Revenue page's five lines add up to net —");
 const { totalsOf, bucketOf } = await import("../src/lib/revenueTxn");

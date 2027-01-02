@@ -639,6 +639,8 @@ export function fallbackRateCents(row: { registration_price?: unknown; normal_pr
 export async function fetchPartnerRows(
   supabase: SupabaseClient,
   venueId: number,
+  /** The same for every partner: a caller working out several reads them once and passes them. */
+  windows?: ReturnType<typeof loadMembershipWindowsByUserId>,
 ): Promise<{
   rows: PartnerRegRow[];
   extra: PartnerExtraRevRow[];
@@ -682,7 +684,7 @@ export async function fetchPartnerRows(
   // PAYING MEMBERS ONLY (2026-10-14, approved by Ryan): the windows apply the shared rule, so a $0
   // comp's or a legacy $1 plan's FREE spot is not a member spot and is not valued in a payout.
   // Measured before approval: no partner's Sep or Oct 2026 payout moved.
-  const membershipWindows = await loadMembershipWindowsByUserId(supabase);
+  const membershipWindows = await (windows ?? loadMembershipWindowsByUserId(supabase));
   const out: PartnerRegRow[] = await fetchLegacyMatchRegistrations(
     supabase,
     { fieldIds },

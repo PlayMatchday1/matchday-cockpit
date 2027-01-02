@@ -165,10 +165,13 @@ export async function notifyAppNeedsHuman(sb: SupabaseClient, now: number, opts:
     }
 
     if (!opts.dryRun) {
-      const claim = await sb.from("app_push_chat_waits").insert({ thread_id: t.id, wait_started_at: waitStart, inbound_id: a.inbound_id });
-      if (claim.error) {
-        // 23505: this wait was claimed already (sent or skipped once). Anything else: do not push blind.
-        if (claim.error.code === "23505") { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "already", reason: "Pushed for this wait already." }); continue; }
+      // Still one statement, so two overlapping ticks cannot both claim a wait. A wait already claimed comes back with
+      // no row, where a plain insert was a database error every minute the chat waited (309 a day).
+      const claim = await sb.from("app_push_chat_waits")
+        .upsert({ thread_id: t.id, wait_started_at: waitStart, inbound_id: a.inbound_id }, { onConflict: "thread_id,wait_started_at", ignoreDuplicates: true }).select("thread_id");
+      if (claim.error || !claim.data?.length) {
+        // No row: claimed already (sent or skipped once). An error: do not push blind.
+        if (!claim.error) { out.push({ thread_id: t.id, wait_started_at: waitStart, action: "already", reason: "Pushed for this wait already." }); continue; }
         throw new Error(`app_push_chat_waits: ${claim.error.message}`);
       }
     }

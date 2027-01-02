@@ -77,13 +77,17 @@ export async function loadAttention(sb: SupabaseClient, threads: readonly { id: 
 
 // Open threads that answered with a strike holding reply: outbound-last, so no inbound-last scan finds them.
 // Also a field rental the agent handed to the team (flag team_follow_up), the same way.
+/** The same test as LIKE '[flags:%strike_dispute%' and the two others, in one pattern. */
+const HOLDING_FLAGS = "^\\[flags:.*(strike_dispute|team_follow_up|escalated)";
 export async function strikeHoldingThreadIds(sb: SupabaseClient, now: number): Promise<string[]> {
+  // One read for the three flags (2027-01-02): it was three, and runs every few seconds all day.
   const ids = new Set<string>();
-  for (const flag of ["strike_dispute", "team_follow_up", "escalated"]) {
-    const r = await sb.from("crm_ai_drafts").select("thread_id").eq("hold_status", "sent").like("staff_notes", `[flags:%${flag}%`)
-      .gte("created_at", new Date(now - STRIKE_WINDOW_MS).toISOString());
+  for (let from = 0; ; from += 1000) {
+    const r = await sb.from("crm_ai_drafts").select("thread_id").eq("hold_status", "sent").filter("staff_notes", "match", HOLDING_FLAGS)
+      .gte("created_at", new Date(now - STRIKE_WINDOW_MS).toISOString()).order("id").range(from, from + 999);
     if (r.error) throw new Error(r.error.message);
     for (const x of r.data ?? []) ids.add(x.thread_id as string);
+    if ((r.data ?? []).length < 1000) break;
   }
   return [...ids];
 }

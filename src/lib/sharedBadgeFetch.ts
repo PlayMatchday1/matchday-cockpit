@@ -42,13 +42,15 @@ export const resetBadgeFetchStats = () => { fetches = 0; shared = 0; cache.clear
 /**
  * Fetch `key` at most once per TTL across every caller.
  *
+ * `ttlMs`: how long this key's answer is reused, for a count that is heavy to work out.
+ *
  * `force` skips the TTL but still joins an in-flight request — two components pressing refresh at
  * the same moment should produce one call, not two.
  */
-export async function sharedFetch<T>(key: string, run: () => Promise<T>, force = false): Promise<T> {
+export async function sharedFetch<T>(key: string, run: () => Promise<T>, force = false, ttlMs = BADGE_TTL_MS): Promise<T> {
   const hit = cache.get(key);
   if (hit?.inFlight) { shared++; return hit.inFlight as Promise<T>; }
-  if (hit && !force && Date.now() - hit.at < BADGE_TTL_MS) { shared++; return hit.value as T; }
+  if (hit && !force && Date.now() - hit.at < ttlMs) { shared++; return hit.value as T; }
 
   const p = run()
     .then((value) => {

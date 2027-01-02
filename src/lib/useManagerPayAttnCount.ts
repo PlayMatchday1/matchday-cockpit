@@ -9,13 +9,14 @@
 // focus, every failure path keeps the last value and never throws. Enabled for
 // anyone who can open the Manager Pay section (cities access, or admin).
 
+import { pollWhileVisible } from "@/lib/pollWhileVisible";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
 import { canAccess, useAuth, isOpsAdmin } from "@/lib/useAuth";
 import { defaultManagerPayWeek } from "@/lib/managerPayView";
 
-const POLL_MS = 60_000;
+const POLL_MS = 5 * 60_000;
 
 export function useManagerPayAttnCount(): number {
   const { appUser } = useAuth();
@@ -54,8 +55,8 @@ export function useManagerPayAttnCount(): number {
       return;
     }
     void refetch();
-    const timer = setInterval(() => void refetch(), POLL_MS);
-    return () => clearInterval(timer);
+    const stop = pollWhileVisible(() => void refetch(), POLL_MS);
+    return () => stop();
   }, [enabled, refetch]);
 
   useEffect(() => {

@@ -4,6 +4,7 @@
 // Same polling contract as useDisputesCount: 60 s timer + tab focus, a failure keeps the last value and
 // never throws, and the rail hides the badge at zero (0 before 0277 is applied).
 
+import { pollWhileVisible } from "@/lib/pollWhileVisible";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
@@ -36,10 +37,10 @@ export function useBotQuestionsCount(): number {
   useEffect(() => {
     if (!enabled) { setCount(0); return; }
     void refetch();
-    const timer = setInterval(() => void refetch(), POLL_MS);
+    const stop = pollWhileVisible(() => void refetch(), POLL_MS);
     const onVisible = () => { if (document.visibilityState === "visible") void refetch(); };
     document.addEventListener("visibilitychange", onVisible);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { stop(); document.removeEventListener("visibilitychange", onVisible); };
   }, [enabled, refetch]);
 
   return count;

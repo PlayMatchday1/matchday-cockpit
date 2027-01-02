@@ -2,15 +2,16 @@
 
 // The Match Ops "Disputes" rail badge: Stripe disputes needing a response. Admins only (the route is
 // authenticateAdmin). Served from the server's cached dispute list, so most polls are not a Stripe read.
-// Same polling contract as usePartnerDashboardsCount: 60 s timer + tab focus, a failure keeps the last
+// Same polling contract as usePartnerDashboardsCount: a timer while the tab is being looked at (5 min) + tab focus, a failure keeps the last
 // value and never throws; the rail hides the badge at zero.
 
+import { pollWhileVisible } from "@/lib/pollWhileVisible";
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
 import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 
-const POLL_MS = 60_000;
+const POLL_MS = 5 * 60_000;
 
 /** The badge number: disputes due in 3 days or less (shown red) when there are any, else every dispute needing a
  *  response (shown grey). Ryan, 2026-12-16. `urgent` says which one it is. */
@@ -36,10 +37,10 @@ export function useDisputesBadge(): { count: number; urgent: boolean } {
   useEffect(() => {
     if (!enabled) { setV({ count: 0, urgent: false }); return; }
     void refetch();
-    const timer = setInterval(() => void refetch(), POLL_MS);
+    const stop = pollWhileVisible(() => void refetch(), POLL_MS);
     const onVisible = () => { if (document.visibilityState === "visible") void refetch(); };
     document.addEventListener("visibilitychange", onVisible);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { stop(); document.removeEventListener("visibilitychange", onVisible); };
   }, [enabled, refetch]);
   return v;
 }
@@ -69,10 +70,10 @@ export function useDisputesCount(): number {
   useEffect(() => {
     if (!enabled) { setCount(0); return; }
     void refetch();
-    const timer = setInterval(() => void refetch(), POLL_MS);
+    const stop = pollWhileVisible(() => void refetch(), POLL_MS);
     const onVisible = () => { if (document.visibilityState === "visible") void refetch(); };
     document.addEventListener("visibilitychange", onVisible);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { stop(); document.removeEventListener("visibilitychange", onVisible); };
   }, [enabled, refetch]);
 
   return count;

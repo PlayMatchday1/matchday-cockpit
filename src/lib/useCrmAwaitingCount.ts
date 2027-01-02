@@ -10,12 +10,14 @@
 // and never throws, returns 0 for non-admins. The consumer hides the badge at
 // 0 (a false zero is worse than no badge).
 
+import { pollWhileVisible } from "@/lib/pollWhileVisible";
 import { useCallback, useEffect, useState } from "react";
 import { freshAccessToken } from "@/lib/crmSession";
 import { sharedFetch } from "@/lib/sharedBadgeFetch";
 import { useAuth, isOpsAdmin } from "@/lib/useAuth";
 
 const POLL_MS = 30_000;
+const HIDDEN_MS = 5 * 60_000; // the tab icon\'s dot and the app icon keep moving while the tab is behind
 
 export function useCrmAwaitingCount(): number {
   const { appUser } = useAuth();
@@ -57,8 +59,8 @@ export function useCrmAwaitingCount(): number {
       return;
     }
     void refetch();
-    const timer = setInterval(() => void refetch(), POLL_MS);
-    return () => clearInterval(timer);
+    const stop = pollWhileVisible(() => void refetch(), POLL_MS, HIDDEN_MS);
+    return () => stop();
   }, [enabled, refetch]);
 
   useEffect(() => {

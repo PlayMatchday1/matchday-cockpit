@@ -1,9 +1,6 @@
-// Phase 26 — the check-in model, unit-tested. Includes a LIVE idempotency proof against
-// match_checkin_marks: the upsert that the optimistic-sync design rests on must leave ONE row.
+// Phase 26 — the check-in model, unit-tested, plus the mark route: the upsert the optimistic-sync
+// design rests on must leave ONE row. Offline: no network, no production database.
 //   NODE_OPTIONS="--conditions=react-server" npx tsx scripts/verify-checkin-model.ts
-process.loadEnvFile(".env.local");
-
-import { createClient } from "@supabase/supabase-js";
 import {
   WEIGHT, LABEL, strikeValueFor, displayName, initials, avatarColor, matchesSearch,
   perTeamCapacity, filterPlayers, todoCount, markedCount, teamIsFinished, teamCollapsed,
@@ -101,37 +98,30 @@ console.log("\nthe spot grid, and the swap plan (TWO writes, no transaction):");
   is("dropping a player on their OWN spot is not a swap", planMove(a, 1, 3, a).isSwap, false);
 }
 
-// Top-level await is not available under the tsx/cjs transform the gate uses, so the live
-// section runs inside main().
+// Top-level await is not available under the tsx/cjs transform the gate uses, so this section runs inside main().
+/* THIS SECTION USED TO WRITE TO THE PRODUCTION DATABASE on every push (made-up match -999999), including one row sent to be
+ * refused: that was the 41 "match_checkin_marks_status_check" errors a day in the database log (found 2027-01-02). It now
+ * drives the real route against a made-up database and reads what it would send. */
 async function main() {
-  // ── LIVE: the upsert idempotency the whole optimistic design rests on ──
-  console.log("\nidempotency — the same mark twice leaves ONE row (live, against match_checkin_marks):");
-  {
-    const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
-    const MATCH = -999999, PLAYER = -888888; // negative ids cannot collide with real data
-    await sb.from("match_checkin_marks").delete().eq("match_id", MATCH);
-    const row = { match_id: MATCH, player_id: PLAYER, status: "late", strike_value: 1, marked_by: "model-test" };
-    await sb.from("match_checkin_marks").upsert(row, { onConflict: "match_id,player_id" });
-    await sb.from("match_checkin_marks").upsert(row, { onConflict: "match_id,player_id" });
-    await sb.from("match_checkin_marks").upsert(row, { onConflict: "match_id,player_id" });
-    const after = await sb.from("match_checkin_marks").select("status,strike_value").eq("match_id", MATCH);
-    is("three identical upserts leave exactly ONE row", (after.data ?? []).length, 1);
-    // and a CHANGED status updates in place rather than adding a second row
-    await sb.from("match_checkin_marks").upsert({ ...row, status: "no_show", strike_value: 2 }, { onConflict: "match_id,player_id" });
-    const changed = await sb.from("match_checkin_marks").select("status,strike_value").eq("match_id", MATCH);
-    is("re-marking updates in place", { n: (changed.data ?? []).length, row: (changed.data ?? [])[0] }, { n: 1, row: { status: "no_show", strike_value: 2 } });
-    // clearing deletes — absence means unmarked, which is not a status value
-    await sb.from("match_checkin_marks").delete().eq("match_id", MATCH).eq("player_id", PLAYER);
-    const cleared = await sb.from("match_checkin_marks").select("status").eq("match_id", MATCH);
-    is("clearing removes the row entirely", (cleared.data ?? []).length, 0);
-    // the CHECK constraint refuses a status outside the allowlist
-    const badIns = await sb.from("match_checkin_marks").insert({ match_id: MATCH, player_id: PLAYER, status: "maybe", strike_value: 0, marked_by: "model-test" });
-    is("an unknown status is REFUSED by the DB, not just by the UI", !!badIns.error, true);
-    await sb.from("match_checkin_marks").delete().eq("match_id", MATCH);
-  }
+  console.log("\nidempotency: the same mark twice is one row (the real route, made-up database):");
+  const { fakeSupabase } = await import("./lib-fake-supabase");
+  const db = fakeSupabase([{ id: "a", email: "a@x.test", is_admin: true, can_access_matchops: true }]);
+  const seen: string[] = [], real = globalThis.fetch;
+  globalThis.fetch = (async (i: RequestInfo | URL, n?: RequestInit) => { const r = new Request(i, n); if (r.method !== "GET" && r.url.includes("match_checkin_marks")) seen.push(`${r.method} ${new URL(r.url).searchParams.get("on_conflict")} ${r.headers.get("prefer")}`); return real(r); }) as typeof fetch;
+  const { POST } = await import("../src/app/api/matchops/checkin/[matchId]/route");
+  const mark = (status: string) => POST(new Request("https://x.test/api/matchops/checkin/50", { method: "POST", headers: { authorization: "Bearer tok-a" }, body: JSON.stringify({ kind: "mark", playerId: 7, status }) }), { params: Promise.resolve({ matchId: "50" }) });
+  is("a mark is accepted, twice", [(await mark("late")).status, (await mark("late")).status], [200, 200]);
+  is("each is sent as 'replace the row for this match and player', never as a second row", [seen.length, seen.every((x) => /^POST match_id,player_id .*merge-duplicates/.test(x))], [2, true]);
+  const marks = () => db.writes.filter((w) => w.table === "match_checkin_marks").map((w) => w.body as { status: string; strike_value: number });
+  is("re-marking sends the new status and its weight", [(await mark("no_show")).status, marks().at(-1)?.status, marks().at(-1)?.strike_value], [200, "no_show", 2]);
+  const before = marks().length;
+  is("an unknown status is refused, and nothing is sent", [(await mark("maybe")).status, marks().length], [400, before]);
+  const { readFileSync } = await import("node:fs");
+  const sql = readFileSync("supabase/migrations/0121_checkin_marks.sql", "utf8");
+  is("the table itself allows one row per match and player, and only the three statuses", [/primary key \(match_id, player_id\)/.test(sql), /status\s+text\s+not null check \(status in \('ok','late','no_show'\)\)/.test(sql)], [true, true]);
 }
 
 main().then(() => {
   console.log(`\n${PASS} passed, ${FAIL} failed`);
   process.exit(FAIL === 0 ? 0 : 1);
-}).catch((e) => { console.log('XX live section threw —', e?.message ?? e); process.exit(1); });
+}).catch((e) => { console.log('XX check-in section threw', e?.message ?? e); process.exit(1); });

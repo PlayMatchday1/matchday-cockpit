@@ -45,6 +45,10 @@ const DRAIN_TOKENS: Record<Env, readonly string[]> = {
   production: ["d.4fda2caa-2724-45a9-bd13-17330ecb07bb"],
 };
 
+type Carried = { parsed: number; messages: number; dropped: Record<string, number> };
+const NOTHING_CARRIED = (): Carried => ({ parsed: 0, messages: 0, dropped: {} });
+const carried: Record<Env, Carried> = { staging: NOTHING_CARRIED(), production: NOTHING_CARRIED() };
+
 const EMPTY = () => new Response(null, { status: 200, headers: { "Content-Length": "0" } });
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest();
 
@@ -95,15 +99,34 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
     lines = [];
   }
 
+  /* NOTHING TO KEEP, NOTHING SENT (Ryan, 2027-01-02). About 4 in 5 batches carry only lines that are dropped (Heroku's
+   * own router lines and other output), and each was still a database call: 213,551 in a day, half of everything the
+   * database logs. Their counts are carried into this instance's next batch that has something to keep. What is lost
+   * if the instance ends first is a count of dropped lines, never a saved line. */
+  const c = carried[env];
+  if (lines.length === 0 && token && DRAIN_TOKENS[env].includes(token)) {
+    c.parsed += parsed; c.messages += msgCount ?? 0;
+    for (const [k, n] of Object.entries(dropped)) c.dropped[k] = (c.dropped[k] ?? 0) + (n ?? 0);
+    return EMPTY();
+  }
+  const took = { parsed: c.parsed, messages: c.messages, dropped: { ...c.dropped } };
+  carried[env] = NOTHING_CARRIED();
+  const dropAll: Record<string, number> = { ...took.dropped };
+  for (const [k, n] of Object.entries(dropped)) dropAll[k] = (dropAll[k] ?? 0) + (n ?? 0);
+
   const s = splitLines(lines);
   const r = await sb.rpc("app_request_log_ingest", {
     p: {
-      env, frame_id: frameId, drain_token: token, msg_count: msgCount, parsed, dropped,
+      env, frame_id: frameId, drain_token: token, msg_count: msgCount == null && !took.messages ? null : (msgCount ?? 0) + took.messages, parsed: parsed + took.parsed, dropped: dropAll,
       rows: s.rows, bg: s.bg, routes: s.routes,
       rolled_background: s.rolledBackground, rolled_anonymous: s.rolledAnonymous, rolled_staff: s.rolledStaff,
     },
   });
   if (r.error) {
+    // The counts taken from earlier batches go back, for the next one.
+    const back = carried[env];
+    back.parsed += took.parsed; back.messages += took.messages;
+    for (const [k, n] of Object.entries(took.dropped)) back.dropped[k] = (back.dropped[k] ?? 0) + n;
     // One transaction: nothing of this batch landed. Heroku resends it with the same frame id.
     console.error(`[drain] ${env} ingest failed (${lines.length} lines): ${r.error.message}`);
     return new Response(null, { status: 503, headers: { "Content-Length": "0" } });

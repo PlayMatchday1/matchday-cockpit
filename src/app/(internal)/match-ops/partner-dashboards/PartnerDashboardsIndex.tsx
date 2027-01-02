@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { partnerDashboardsChanged } from "@/lib/usePartnerDashboardsCount";
 import { supabase } from "@/lib/supabase";
 import { generateSlug } from "@/lib/partnerSlug";
 import type { PartnerStats, PartnerPaymentInfo, PartnerPaymentCadence, PartnerRevenueModel } from "@/lib/partnerStats";
@@ -115,19 +116,19 @@ export default function PartnerDashboardsIndex() {
 
   const selected = partners.find((p) => p.slug === sel) ?? partners[0];
 
-  const refresh = async () => { setBusy(true); await load(); setBusy(false); };
+  const refresh = async () => { setBusy(true); await load(); setBusy(false); partnerDashboardsChanged(); };
   const doUpdate = async (id: string, patch: Record<string, unknown>) => {
     setBusy(true);
     const { error: e } = await supabase.from("partner_dashboards").update(patch).eq("id", id);
     if (e) { alert(`Update failed: ${e.message}`); setBusy(false); return; }
-    await load(); setBusy(false);
+    await load(); setBusy(false); partnerDashboardsChanged();
   };
   const doDelete = async (p: AdminPartner) => {
     if (!confirm(`Delete ${p.partnerName}? Their link will 404 immediately.`)) return;
     setBusy(true);
     const { error: e } = await supabase.from("partner_dashboards").delete().eq("id", p.id);
     if (e) { alert(`Delete failed: ${e.message}`); setBusy(false); return; }
-    setSel(null); await load(); setBusy(false);
+    setSel(null); await load(); setBusy(false); partnerDashboardsChanged();
   };
   const addPartner = async () => {
     const name = prompt("Partner name?"); if (!name?.trim()) return;
@@ -136,7 +137,7 @@ export default function PartnerDashboardsIndex() {
     setBusy(true);
     const { error: e } = await supabase.from("partner_dashboards").insert({ slug: generateSlug(name.trim()), venue_id: venueId, partner_name: name.trim(), enabled: true, payment_cadence: "monthly" });
     if (e) { alert(`Add failed: ${e.message}`); setBusy(false); return; }
-    await load(); setBusy(false);
+    await load(); setBusy(false); partnerDashboardsChanged();
   };
   // Mark ONE period paid / undo. The API snapshots the amount server-side; we just
   // send which period and which direction, then reload so the seam view + switcher
@@ -155,7 +156,7 @@ export default function PartnerDashboardsIndex() {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) { alert(`Failed: ${json?.error ?? `HTTP ${res.status}`}`); setBusy(false); return; }
-    await load(); setBusy(false);
+    await load(); setBusy(false); partnerDashboardsChanged();
   };
 
   /* THE CANCELLATION DECISION — one POST, never retried, logged with the operator's name. It
@@ -173,7 +174,7 @@ export default function PartnerDashboardsIndex() {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) { alert(`Failed: ${json?.error ?? `HTTP ${res.status}`}`); setBusy(false); return; }
-    await load(); setBusy(false);
+    await load(); setBusy(false); partnerDashboardsChanged();
   };
 
   const preview = (

@@ -9,16 +9,26 @@
 
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { partnerPaymentFor, fetchPartnerRows, fetchPartnerWeeklyPayments, type PartnerConfig } from "@/lib/partnerStats";
+import { loadMembershipWindowsByUserId } from "@/lib/mdapiMatchesRead";
 import { actionableCounts, derivePeriodRows, todayYmd } from "@/lib/partnerDashboardView";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
 export const dynamic = "force-dynamic";
 
+/* KEPT 15 MINUTES IN THIS INSTANCE. The same number for everybody allowed to ask (the sign-in is checked first, every time).
+ * ?fresh=1, sent right after a payment is marked, works it out again. */
+const KEEP_MS = 15 * 60_000;
+let kept: { at: number; body: Record<string, unknown> } | null = null;
+
 export async function GET(req: Request) {
   const auth = await authenticateCapability(req, "matchops");
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   const supabase = auth.supabase;
+  if (kept && Date.now() - kept.at < KEEP_MS && new URL(req.url).searchParams.get("fresh") !== "1") return Response.json(kept.body);
+  // The membership windows are the same for every partner: read once, not once each.
+  const windows = loadMembershipWindowsByUserId(supabase);
+  windows.catch(() => {}); // awaited by each partner below; this only stops an unhandled rejection when there are none
 
   const { data, error } = await supabase
     .from("partner_dashboards")
@@ -77,7 +87,7 @@ export async function GET(req: Request) {
     };
     // The two reads for ONE partner do not depend on each other either.
     const [{ rows, extra, matches, memberSpotRateCents }, records] = await Promise.all([
-      fetchPartnerRows(supabase, p.venue_id),
+      fetchPartnerRows(supabase, p.venue_id, windows),
       fetchPartnerWeeklyPayments(supabase, p.id),
     ]);
     // THE SHARED BUILDER, with the match list and clock, so the badge counts what the page shows.
@@ -92,5 +102,7 @@ export async function GET(req: Request) {
     .map(({ partner, awaiting: a, disputed: d, diverged: v }) => ({ partner, awaiting: a, disputed: d, diverged: v }));
 
   const total = awaiting + disputed + diverged;
-  return Response.json({ count: total, awaiting, disputed, diverged, byPartner });
+  const body = { count: total, awaiting, disputed, diverged, byPartner };
+  kept = { at: Date.now(), body };
+  return Response.json(body);
 }

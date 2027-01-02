@@ -12,6 +12,7 @@
 //
 // ?dry=1 → returns exactly what it WOULD add (writes nothing).
 
+import { selectAll } from "@/lib/supabasePagination";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { authenticateCrm } from "@/lib/crmAuth";
 import {
@@ -137,13 +138,14 @@ export async function POST(req: Request) {
     const matches = (mRes.data ?? []) as MatchRow[];
 
     // Existing schedule_master coverage: linked api_ids + template buckets.
-    const smRes = await supabase
-      .from("schedule_master")
-      .select("match_api_id, mdapi_field_id, match_date, match_time");
-    if (smRes.error) throw new Error(smRes.error.message);
+    /* PAGED (2027-01-02). One read stops at 1,000 rows and the table is longer, so rows past that were not seen: the
+     * same matches were sent for insert on every run and refused (584 database errors a day), and a match covered by a
+     * template row past the cut could be added as a one-off. */
+    const covered = await selectAll<{ match_api_id: number | null; mdapi_field_id: number | null; match_date: string; match_time: string }>(() =>
+      supabase.from("schedule_master").select("match_api_id, mdapi_field_id, match_date, match_time").order("id"));
     const linkedApiIds = new Set<number>();
     const templateBuckets = new Set<string>(); // `${fin_venue_id}|${date}|${hhmm}`
-    for (const r of smRes.data ?? []) {
+    for (const r of covered) {
       if (r.match_api_id != null) linkedApiIds.add(r.match_api_id as number);
       const vid = r.mdapi_field_id != null ? fieldToVenueId.get(r.mdapi_field_id as number) : undefined;
       if (vid != null) {

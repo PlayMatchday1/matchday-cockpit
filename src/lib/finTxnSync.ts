@@ -78,25 +78,46 @@ async function fieldToVenue(sb: SupabaseClient): Promise<Map<number, number>> {
  * cityFromIdentifier. NYC and WAW are not MatchDay cities and resolve to Unassigned (Ryan, 2026-11-17). */
 type CityMaps = { emailToCity: Map<string, string>; matchToCity: Map<string, string>; piToMemberCity: Map<string, string> };
 
-async function cityMaps(sb: SupabaseClient): Promise<CityMaps> {
+type CityAsk = Parameters<typeof allocateCity>[1];
+/** PURE. What these charges need looked up (allocateCity's own order): the matches whose city decides one, and whether any
+ *  membership is left to the email guess. */
+export function cityNeeds(asks: readonly CityAsk[], piToMemberCity: ReadonlyMap<string, string>): { matchIds: string[]; emails: boolean } {
+  const matchIds = new Set<string>(); let emails = false;
+  for (const a of asks) {
+    if (cityFromIdentifier(a.cityIdentifier) !== DELETED_ACCOUNT_CITY || a.type === "Strike") continue;
+    if (a.type !== "Membership") { if (a.matchId) matchIds.add(a.matchId); }
+    else if (a.email && !(a.paymentIntentId && piToMemberCity.get(a.paymentIntentId))) emails = true;
+  }
+  return { matchIds: [...matchIds], emails };
+}
+
+/* ONLY WHAT THE RUN NEEDS (Ryan, 2027-01-02). This read every membership, every player and every match on each run, 96 runs
+ * a day, to place a handful of charges that nearly all carry their own city. */
+async function cityMaps(sb: SupabaseClient, asks: readonly CityAsk[], piToMemberCity: Map<string, string>): Promise<CityMaps> {
+  const need = cityNeeds(asks, piToMemberCity);
   const emailToCity = new Map<string, string>();
-  // US memberships only (lib/cityAccount): these charges are the US account's, and a later membership on
-  // another account must not move a person's US charges to Unassigned.
-  const subs = await selectAll<{ member_email: string | null; city_identifier: string | null; city_account: string | null }>(() =>
-    sb.from("mdapi_subscriptions").select(`member_email, city_identifier, ${CITY_ACCOUNT_SELECT}`).order("membership_id"));
-  for (const m of subs) if (m.member_email && isUsRow(m)) emailToCity.set(m.member_email.toLowerCase().trim(), cityFromAbbr(m.city_identifier) ?? DELETED_ACCOUNT_CITY);
-  const users = await selectAll<{ email: string | null; preferable_city_normalized: string | null }>(() =>
-    sb.from("mdapi_users").select("email, preferable_city_normalized").not("email", "is", null).not("preferable_city_normalized", "is", null).order("id"));
-  for (const u of users) {
-    if (!u.email) continue;
-    const e = u.email.toLowerCase().trim();
-    if (!emailToCity.has(e)) emailToCity.set(e, cityFromAbbr(u.preferable_city_normalized) ?? DELETED_ACCOUNT_CITY);
+  if (need.emails) {
+    // US memberships only (lib/cityAccount): these charges are the US account's, and a later membership on
+    // another account must not move a person's US charges to Unassigned.
+    const subs = await selectAll<{ member_email: string | null; city_identifier: string | null; city_account: string | null }>(() =>
+      sb.from("mdapi_subscriptions").select(`member_email, city_identifier, ${CITY_ACCOUNT_SELECT}`).order("membership_id"));
+    for (const m of subs) if (m.member_email && isUsRow(m)) emailToCity.set(m.member_email.toLowerCase().trim(), cityFromAbbr(m.city_identifier) ?? DELETED_ACCOUNT_CITY);
+    const users = await selectAll<{ email: string | null; preferable_city_normalized: string | null }>(() =>
+      sb.from("mdapi_users").select("email, preferable_city_normalized").not("email", "is", null).not("preferable_city_normalized", "is", null).order("id"));
+    for (const u of users) {
+      if (!u.email) continue;
+      const e = u.email.toLowerCase().trim();
+      if (!emailToCity.has(e)) emailToCity.set(e, cityFromAbbr(u.preferable_city_normalized) ?? DELETED_ACCOUNT_CITY);
+    }
   }
   const matchToCity = new Map<string, string>();
-  const matches = await selectAll<{ api_id: number | null; city_identifier: string | null }>(() =>
-    sb.from("mdapi_matches").select("api_id, city_identifier").order("api_id"));
-  for (const m of matches) { const c = cityFromAbbr(m.city_identifier); if (m.api_id != null && c) matchToCity.set(String(m.api_id), c); }
-  return { emailToCity, matchToCity, piToMemberCity: new Map() };
+  const ids = need.matchIds.filter((x) => /^\d{1,9}$/.test(x));
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await sb.from("mdapi_matches").select("api_id, city_identifier").in("api_id", ids.slice(i, i + 200));
+    if (error) throw new Error(`mdapi_matches read failed: ${error.message}`);
+    for (const m of data ?? []) { const c = cityFromAbbr(m.city_identifier); if (m.api_id != null && c) matchToCity.set(String(m.api_id), c); }
+  }
+  return { emailToCity, matchToCity, piToMemberCity };
 }
 
 /** Payment intent → the city of the membership it paid for, for this run's candidate charges. Two reads
@@ -185,7 +206,6 @@ export async function syncFinTxn(
   // duplicate anything. The SDK backs off between attempts.
   const stripe = new Stripe(opts.apiKey, { maxNetworkRetries: 4 });
   const venueOf = await fieldToVenue(sb);
-  const maps = await cityMaps(sb);
   const unmapped = new Set<number>();
 
   // PAGED BY HAND so each page can wait out a rate limit (readWithBackoff); auto-pagination gives
@@ -222,7 +242,10 @@ export async function syncFinTxn(
     const pi = typeof c.payment_intent === "string" ? c.payment_intent : c.payment_intent?.id;
     return pi ? [pi] : [];
   }))];
-  maps.piToMemberCity = await memberCitiesByPaymentIntent(sb, memberPis);
+  // Mapped once first only to hear which cities are asked for, then the lookups those need.
+  const asks: CityAsk[] = [];
+  for (const bt of all) mapBalanceTxn(bt, { classify: classifyCharge, cityOf: (a) => { asks.push(a); return DELETED_ACCOUNT_CITY; }, customerEmail: (id) => emails.get(id) ?? null, venueOfField: () => null });
+  const maps = await cityMaps(sb, asks, await memberCitiesByPaymentIntent(sb, memberPis));
 
   const rows: (FinTxnRow & { fin_venue_id: number | null })[] = [];
   const unknown = new Map<string, { count: number; grossCents: number }>();
