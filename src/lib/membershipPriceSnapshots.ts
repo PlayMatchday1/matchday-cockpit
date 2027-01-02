@@ -28,6 +28,7 @@
 //     no audit source to derive prior changes from — the earliest
 //     captured_at per city is the baseline.
 
+import { CITY_ACCOUNT_SELECT, isUsRow } from "./cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cityFromAbbr } from "./cityMap";
 import { isPaidMemberSubscription } from "./membershipStats";
@@ -46,6 +47,7 @@ export type MembershipPriceSnapshotResult = {
 };
 
 type ActiveSub = {
+  city_account: string | null;
   city_identifier: string | null;
   price: number | null;
   status: string | null;
@@ -69,7 +71,7 @@ export async function refreshMembershipPriceSnapshots(
   //    no pagination needed and no batching cost worth optimizing.
   const { data: actives, error: activesErr } = await sb
     .from("mdapi_subscriptions")
-    .select("city_identifier, price, status, member_email")
+    .select(`city_identifier, price, status, member_email, ${CITY_ACCOUNT_SELECT}`)
     .eq("status", "ACTIVE");
   if (activesErr) {
     throw new Error(`mdapi_subscriptions read: ${activesErr.message}`);
@@ -81,6 +83,8 @@ export async function refreshMembershipPriceSnapshots(
     // PAYING MEMBERS ONLY — the shared rule, so "N active at this price" counts members, not the
     // staff subscriptions that sit at the same $66. (The max is unaffected: comps sit at the bottom.)
     if (!isPaidMemberSubscription(row)) continue;
+    // US prices only (lib/cityAccount): another account's price is not in dollars.
+    if (!isUsRow(row)) continue;
     const abbr = row.city_identifier?.trim();
     if (!abbr || row.price == null) continue;
     const priceNum = Number(row.price);

@@ -12,6 +12,7 @@
 // in UTC (dayOf); the one write is the credit adjustment (CreditBox, the guarded route); the severe
 // account actions stay on the full Player Lookup page, one click away, not here.
 
+import { OTHER_ACCOUNT, accountMoney } from "@/lib/cityAccount";
 import { useMemo, useState } from "react";
 import { ChevronLeft, X } from "lucide-react";
 import { useAuth, canEditCredits, canViewActivity } from "@/lib/useAuth";
@@ -24,7 +25,7 @@ import CopyPhone from "@/components/CopyPhone";
 import { MembershipHistoryCompact, useMembershipHistory, useBuiltHistory } from "@/components/MembershipHistoryView";
 import { neverMemberLine, type LiveMembership } from "@/lib/membershipHistory";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
-import { CreditBox, Empty, Fact, Line, LinkAccount, PANE_TONE, Search, dayOf, monthYear } from "../components/ContextPane";
+import { CreditBox, Empty, Fact, Line, LinkAccount, PANE_TONE, Search, dayOf, memDay, monthYear } from "../components/ContextPane";
 import type { ThreadContext } from "./useThreadContext";
 
 export type DetailsTab = "activity" | "membership" | "matches" | "payments" | "credits" | "account";
@@ -100,7 +101,7 @@ export default function DetailsPanel({ threadId, phone, playerId, name, ctx, tab
           const rows = p?.ok ? p.result.rows : null;
           return (
             <>
-              {p && !p.ok && <Empty>{p.error} Nothing was retried.</Empty>}
+              {p && !p.ok && <Empty>{p.error}{p.kind === OTHER_ACCOUNT ? "" : " Nothing was retried."}</Empty>}
               {p?.ok && (rows?.length ?? 0) === 0 && <Empty>No charges on file for this account.</Empty>}
               {!p && <Empty>No payments read for this conversation.</Empty>}
               {(rows ?? []).slice(0, 20).map((r) => (
@@ -114,7 +115,7 @@ export default function DetailsPanel({ threadId, phone, playerId, name, ctx, tab
         })()}
         {ctx.data && tab === "credits" && (
           !prof ? <Unread /> : (
-            <CreditBox playerId={prof.player.id} playerName={prof.player.name} balanceCents={ctx.credits ?? 0}
+            <CreditBox playerId={prof.player.id} playerName={prof.player.name} balanceCents={ctx.credits ?? 0} account={prof.player.account}
               canCredit={canEditCredits(appUser)} onBalance={ctx.setLiveCredits} />
           )
         )}
@@ -152,10 +153,10 @@ export default function DetailsPanel({ threadId, phone, playerId, name, ctx, tab
                   {!prof.membership ? <Empty>Pays per match. Nothing to renew, nothing to cancel.</Empty> : (
                     <>
                       <Fact k="Status" v={prof.membership.canceledAt ? `${prof.membership.status} at MatchDay` : prof.membership.status} />
-                      {prof.membership.since && <Fact k="Since" v={dayOf(prof.membership.since)} />}
-                      {prof.membership.canceledAt && <Fact k="Cancelled" v={dayOf(prof.membership.canceledAt)} />}
-                      {prof.membership.renews && <Fact k={prof.membership.canceledAt ? "Ends" : "Renews"} v={dayOf(prof.membership.renews)} />}
-                      {prof.membership.price != null && <Fact k="Price" v={fmtUsd(prof.membership.price)} />}
+                      {prof.membership.since && <Fact k="Since" v={memDay(prof.membership.since, prof.membership.account)} />}
+                      {prof.membership.canceledAt && <Fact k="Cancelled" v={memDay(prof.membership.canceledAt, prof.membership.account)} />}
+                      {prof.membership.renews && <Fact k={prof.membership.canceledAt || prof.membership.oneMonth ? "Ends" : "Renews"} v={memDay(prof.membership.renews, prof.membership.account)} />}
+                      {prof.membership.price != null && <Fact k="Price" v={accountMoney(prof.membership.price, prof.membership.account)} />}
                     </>
                   )}
                 </Group>
@@ -190,7 +191,7 @@ type Prof = NonNullable<NonNullable<ThreadContext["data"]>["profile"]>;
 function MembershipTab({ prof }: { prof: Prof }) {
   const m = prof.membership;
   const read = useMembershipHistory(FULL_EDITOR_ENV, prof.player.id);
-  const live: LiveMembership = useMemo(() => (m ? { id: m.id ?? null, statusRaw: m.statusRaw ?? null, canceledAt: m.canceledAt, renews: m.renews, priceCents: m.price } : null), [m]);
+  const live: LiveMembership = useMemo(() => (m ? { id: m.id ?? null, statusRaw: m.statusRaw ?? null, canceledAt: m.canceledAt, renews: m.renews, priceCents: m.price, account: m.account, oneMonth: m.oneMonth } : null), [m]);
   const history = useBuiltHistory(read, live);
   const firstPlayed = prof.matches.filter((x) => x.state === "played").map((x) => x.startDate).filter((d): d is string => !!d).sort()[0] ?? null;
   return (

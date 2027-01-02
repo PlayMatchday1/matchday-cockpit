@@ -14,6 +14,8 @@ import {
   type MembershipBlock, type RefundRow, type SubRow, type UnpaidRow, type Tone, type CellKind, type NowTone,
 } from "@/lib/membershipHistory";
 
+/** A membership on another Stripe account: we hold no payment for it, which is not the same as none. */
+const UNCHECKED = "could not be checked from here";
 const INK = "#13241d", MUTED = "#5e6b66", FAINT = "#7c8782", LINE = "#e3e3db";
 const CELL: Record<CellKind, string> = { first: "#a5ebc8", paid: "#2cdb87", none: "#e3e3db", refunded: "#d64531", failed: "#f0a63a" };
 const DOT: Record<Tone, string> = { green: "#2cdb87", amber: "#c98a0b", red: "#d64531", grey: "#9aa39f" };
@@ -180,8 +182,8 @@ export function MembershipHistoryFull({ read, history, neverLine, actions, notes
               <Stat k="NOW" v={<span className="inline-flex flex-wrap items-center gap-2">{h.now.title}{h.now.badge && h.now.badge !== "ACTIVE" && <Badge text={h.now.badge} />}</span>}
                 color={NOW_COLOR[h.now.tone]} sub={<>{h.now.sub}{h.now.sub2 && <span className="block">{h.now.sub2}</span>}</>} />
               <Stat k="MEMBER SINCE" v={s.memberSince ?? "—"} sub={`${s.memberships} membership${s.memberships === 1 ? "" : "s"}`} />
-              <Stat k="MONTHS PAID" v={s.monthsPaid} sub={`of ${s.monthsSinceJoining} since joining`} />
-              <Stat k="TOTAL PAID" v={money(s.totalPaidCents)} sub={s.totalCaption} />
+              <Stat k="MONTHS PAID" v={s.offUs === "all" ? "Unknown" : s.monthsPaid} sub={s.offUs === "all" ? UNCHECKED : s.offUs === "some" ? "US memberships only" : `of ${s.monthsSinceJoining} since joining`} />
+              <Stat k="TOTAL PAID" v={s.offUs === "all" ? "Unknown" : money(s.totalPaidCents)} sub={s.offUs === "all" ? UNCHECKED : s.totalCaption} />
             </div>
           ) : (
             <div data-testid="mh-state" className="mt-2">
@@ -192,7 +194,7 @@ export function MembershipHistoryFull({ read, history, neverLine, actions, notes
               {h.now.sub && <div className="mt-1 text-[12.5px]" style={{ color: MUTED }}>{h.now.sub}</div>}
               <div className="mt-1 text-[12.5px]" style={{ color: MUTED }} data-testid="mh-statline">
                 {[s.memberSince ? `Member since ${s.memberSince}` : null, `${s.memberships} membership${s.memberships === 1 ? "" : "s"}`,
-                  `${s.monthsPaid} month${s.monthsPaid === 1 ? "" : "s"} paid`, `${money(s.totalPaidCents)} paid (${s.totalCaption})`].filter(Boolean).join(" · ")}
+                  ...(s.offUs === "all" ? [`payments ${UNCHECKED}`] : [`${s.monthsPaid} month${s.monthsPaid === 1 ? "" : "s"} paid`, `${money(s.totalPaidCents)} paid (${s.totalCaption})`])].filter(Boolean).join(" · ")}
               </div>
             </div>
           )}
@@ -238,7 +240,7 @@ export function MembershipHistoryCompact({ read, history, neverLine }: { read: H
         {h.now.sub && !(h.now.title === "Active" || h.now.title === "Cancelling") && <div className="text-[12px]" style={{ color: MUTED }}>{h.now.sub}</div>}
         <div className="text-[12px]" style={{ color: MUTED }}>
           {[s.memberSince ? `Member since ${s.memberSince}` : null, `${s.memberships} membership${s.memberships === 1 ? "" : "s"}`,
-            `${s.monthsPaid} month${s.monthsPaid === 1 ? "" : "s"} paid`, `${money(s.totalPaidCents)} total`].filter(Boolean).join(" · ")}
+            ...(s.offUs === "all" ? [`payments ${UNCHECKED}`] : [`${s.monthsPaid} month${s.monthsPaid === 1 ? "" : "s"} paid`, `${money(s.totalPaidCents)} total${s.offUs === "some" ? " (US memberships only)" : ""}`])].filter(Boolean).join(" · ")}
         </div>
       </div>
       {h.notices.map((n) => <p key={n} className="text-[12px]" style={{ color: "#8a6300" }}>{n}</p>)}

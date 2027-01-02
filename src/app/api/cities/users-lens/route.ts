@@ -19,6 +19,7 @@
 // PII note: mdapi_users contains emails. The aggregations below
 // expose counts only — no row-level data leaves this handler.
 
+import { CITY_ACCOUNT_SELECT, isUsRow } from "@/lib/cityAccount";
 import { timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isInternalUser } from "@/lib/users";
@@ -224,6 +225,8 @@ export type SubRow = {
   status: string | null;
   price: number | null;
   member_email: string | null;
+  city_identifier?: string | null;
+  city_account?: string | null;
 };
 
 // Phase 3 audit instrumentation — per-table timing logged to Vercel
@@ -279,7 +282,7 @@ export async function fetchAll(supabase: SupabaseClient) {
   const subs = await selectAll<SubRow>(() =>
     supabase
       .from("mdapi_subscriptions")
-      .select("user_id, status, price, member_email, membership_id")
+      .select(`user_id, status, price, member_email, membership_id, city_identifier, ${CITY_ACCOUNT_SELECT}`)
       .order("membership_id"),
   );
   console.log(
@@ -429,6 +432,7 @@ export function aggregate(
   const memberUserIds = new Set<number>();
   for (const s of subs) {
     if (!s.user_id) continue;
+    if (!isUsRow(s)) continue; // US members only (lib/cityAccount)
     if (!isPaidActiveSub(s)) continue; // shared with Locations (src/lib/playerActivity.ts)
     memberUserIds.add(s.user_id);
   }

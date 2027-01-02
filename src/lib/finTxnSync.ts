@@ -18,6 +18,7 @@
  * Central job is unchanged. Nothing in this file reads or writes it.
  */
 
+import { CITY_ACCOUNT_SELECT, isUsRow } from "./cityAccount";
 import Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { classifyCharge, cityFromIdentifier, DELETED_ACCOUNT_CITY } from "./financeImport";
@@ -79,9 +80,11 @@ type CityMaps = { emailToCity: Map<string, string>; matchToCity: Map<string, str
 
 async function cityMaps(sb: SupabaseClient): Promise<CityMaps> {
   const emailToCity = new Map<string, string>();
-  const subs = await selectAll<{ member_email: string | null; city_identifier: string | null }>(() =>
-    sb.from("mdapi_subscriptions").select("member_email, city_identifier").order("membership_id"));
-  for (const m of subs) if (m.member_email) emailToCity.set(m.member_email.toLowerCase().trim(), cityFromAbbr(m.city_identifier) ?? DELETED_ACCOUNT_CITY);
+  // US memberships only (lib/cityAccount): these charges are the US account's, and a later membership on
+  // another account must not move a person's US charges to Unassigned.
+  const subs = await selectAll<{ member_email: string | null; city_identifier: string | null; city_account: string | null }>(() =>
+    sb.from("mdapi_subscriptions").select(`member_email, city_identifier, ${CITY_ACCOUNT_SELECT}`).order("membership_id"));
+  for (const m of subs) if (m.member_email && isUsRow(m)) emailToCity.set(m.member_email.toLowerCase().trim(), cityFromAbbr(m.city_identifier) ?? DELETED_ACCOUNT_CITY);
   const users = await selectAll<{ email: string | null; preferable_city_normalized: string | null }>(() =>
     sb.from("mdapi_users").select("email, preferable_city_normalized").not("email", "is", null).not("preferable_city_normalized", "is", null).order("id"));
   for (const u of users) {

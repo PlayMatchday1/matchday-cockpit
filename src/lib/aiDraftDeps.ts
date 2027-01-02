@@ -1,3 +1,5 @@
+import { playerStripeAccount } from "@/lib/membershipRouteCommon";
+import { HOME_ACCOUNT_SELECT, MATCH_ACCOUNT_SELECT, rowAccount, type CityAccountRow } from "@/lib/cityAccount";
 import "server-only"; // no-op under --conditions=react-server
 // THE REAL DATA BEHIND runDraft: Supabase, the MatchDay profile read and the Anthropic API. Shared by
 // the card's route (a person asked) and the inbound tick (nobody asked yet), so a draft is built the
@@ -193,12 +195,15 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       };
       if (thread.player_id == null) return { ctx: ctxIn, keys };
 
-      const u = await supabase.from("mdapi_users").select("first_name, preferable_city_name, preferable_city_normalized, is_member").eq("id", thread.player_id).maybeSingle();
+      let homeAccount: number | null = null;
+      const u = await supabase.from("mdapi_users").select(`first_name, preferable_city_name, preferable_city_normalized, is_member, ${HOME_ACCOUNT_SELECT}`).eq("id", thread.player_id).maybeSingle();
       if (!u.error && u.data) {
         ctxIn.firstName = (u.data.first_name as string | null)?.trim() || null;
         ctxIn.city = (u.data.preferable_city_name as string | null) ?? null;
         ctxIn.cityCode = resolveCityScope(u.data.preferable_city_normalized as string | null)?.identifier ?? null;
         ctxIn.isMember = u.data.is_member === true;
+        homeAccount = rowAccount(u.data as unknown as CityAccountRow);
+        ctxIn.stripeAccount = homeAccount;
         keys.push("first_name", "city");
       }
 
@@ -221,7 +226,8 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
         try {
           const mirrorRows = await loadMirrorHistory(supabase, thread.player_id);
           // No Stripe read and no ban-actor lookup: card details and staff names stay out.
-          const p = await buildProfile({ raw, listRow, mirrorRows, charges: null, resolveActor: async () => null });
+          const p = await buildProfile({ raw, listRow, mirrorRows, charges: null, resolveActor: async () => null, homeAccount });
+          ctxIn.stripeAccount = p.player.account;
           ctxIn.creditsCents = p.player.credits;
           ctxIn.matchesPlayed = p.player.matchesPlayed;
           ctxIn.city = p.player.city ?? ctxIn.city;
@@ -331,6 +337,15 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       if (r.error) throw new Error(r.error.message);
       return (r.data ?? []) as ScheduleRow[];
     },
+
+    // Which Stripe account a city bills on: its newest match carries the city's own setting (lib/cityAccount).
+    async cityAccount(cityCode) {
+      const r = await supabase.from("mdapi_matches").select(`city_identifier, ${MATCH_ACCOUNT_SELECT}`).eq("city_identifier", cityCode)
+        .order("start_date_utc", { ascending: false }).limit(1).maybeSingle();
+      if (r.error) throw new Error(r.error.message);
+      return rowAccount((r.data ?? { city_identifier: cityCode }) as unknown as CityAccountRow);
+    },
+    homeAccount: (playerId) => playerStripeAccount(supabase, playerId, null),
 
     async priorCategory() {
       const r = await supabase.from("crm_ai_drafts").select("category").eq("thread_id", threadId).not("category", "is", null).order("created_at", { ascending: false }).limit(1).maybeSingle();

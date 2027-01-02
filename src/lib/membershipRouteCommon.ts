@@ -4,12 +4,14 @@
  * the confinement check against the server's own copy of the player, how a membership is read off
  * a player payload, and how the two reads are turned into a verdict.
  */
+import { CITY_ACCOUNT_SELECT, HOME_ACCOUNT_SELECT, US_STRIPE_ACCOUNT_ID, cityObjectAccount, isUsAccount, rowAccount, subscriptionAccount, stripeAccountOf, type CityAccountRow } from "./cityAccount";
 import { apiGet, type MatchdayEnv } from "./matchdayStageApi";
 import { readStripeSubscription } from "./stripePayments";
 import { CONFINED_CITY_ERROR, playerCityAllowed } from "./cityConfinement";
 import { hasPlayedInCity } from "./playerCityScope";
 import { cityNameFor } from "./cityScope";
 import { makeServerClient } from "./supabaseServer";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { MemFacts, WriteVerdict } from "./membershipAdminModel";
 
 export const isEnv = (x: string): x is MatchdayEnv => x === "staging" || x === "production";
@@ -82,13 +84,62 @@ export async function verdictFrom(
   rowMoved: boolean,
   subscriptionId: string | null,
   stripeMoved: (s: Awaited<ReturnType<typeof readStripeSubscription>>) => boolean,
+  account: number,
+  readStripe: typeof readStripeSubscription = readStripeSubscription,
 ): Promise<WriteVerdict> {
   const row: WriteVerdict["row"] = rowMoved ? "moved" : "unchanged";
+  /* NOT ON THE US ACCOUNT: never asked, with or without a subscription id. US Stripe would answer "no such
+   * subscription", and a one-month pass has no id at all; both used to read as "nothing was being charged". */
+  if (!isUsAccount(account)) return { row, stripe: "elsewhere", subscriptionId };
   if (!subscriptionId) return { row, stripe: "absent", subscriptionId: null };
-  const s = await readStripeSubscription(subscriptionId);
+  const s = await readStripe(subscriptionId);
   if (s.error) return { row, stripe: "unreadable", subscriptionId };
   // NOT FOUND IS AN ABSENCE, NOT A FAILURE. Stripe purges some cancelled ids; saying "Stripe did
   // not move" about an object it does not hold would be a false alarm on a write that worked.
   if (!s.found) return { row, stripe: "absent", subscriptionId };
   return { row, stripe: stripeMoved(s) ? "moved" : "unchanged", subscriptionId };
+}
+
+/* ── WHICH STRIPE ACCOUNT, DECIDED BEFORE THE WRITE ──────────────────────────────────────────
+ * The membership's own account or city when the payload says it, else the player's home city from our
+ * copy (GET /admin/players/{id} is not relied on to carry it). A failed read THROWS: guessing "US" is how
+ * a Warsaw member would be told nothing was being charged. */
+export async function playerStripeAccount(sb: SupabaseClient, playerId: number, playerRaw: Record<string, unknown> | null, subId?: number): Promise<number> {
+  const d = (playerRaw && "data" in playerRaw ? (playerRaw.data as Record<string, unknown>) : playerRaw) ?? {};
+  const rows = Array.isArray(d.userSubscriptions) ? (d.userSubscriptions as Record<string, unknown>[]) : [];
+  const sub = subId != null ? rows.find((r) => num(r.id) === subId) : rows[0];
+  const own = subscriptionAccount(sub) ?? cityObjectAccount(d.preferableCity);
+  if (own != null) return own;
+  const { data, error } = await sb.from("mdapi_users").select(`preferable_city_normalized, ${HOME_ACCOUNT_SELECT}`).eq("id", playerId).maybeSingle();
+  if (error) throw new Error(`Could not read which Stripe account player ${playerId}'s city is on, so nothing was sent: ${error.message}`);
+  return rowAccount((data ?? {}) as unknown as CityAccountRow);
+}
+
+/** A city's account from MatchDay's own city list. Null when the list can't be read. */
+export async function cityStripeAccount(env: MatchdayEnv, abbr: string): Promise<number | null> {
+  const list = await apiGet<{ abbr?: string; stripeAccountId?: number | null }[]>(env, "/admin/cities").catch(() => null);
+  if (!Array.isArray(list)) return null;
+  return stripeAccountOf(list.find((c) => c.abbr === abbr)?.stripeAccountId, abbr);
+}
+
+/** The account a payments ask is about: the player by id, or by email when that is all there is. Throws when unreadable. */
+export async function paymentsStripeAccount(sb: SupabaseClient, env: MatchdayEnv, userId: string | null, email: string | null): Promise<number> {
+  let id = userId && /^\d+$/.test(userId) ? Number(userId) : null;
+  if (id == null && email) {
+    const { data, error } = await sb.from("mdapi_users").select("id").ilike("email", email.trim().replace(/[\\%_]/g, "\\$&")).limit(1);
+    if (error) throw new Error(error.message);
+    id = (data?.[0]?.id as number | undefined) ?? null;
+  }
+  if (id == null) return US_STRIPE_ACCOUNT_ID;
+  // Our own copy answers, so this adds no request to MatchDay: the membership they hold, else their home city.
+  // A player not in our copy yet (joined today) is read live.
+  const [u, m] = await Promise.all([
+    sb.from("mdapi_users").select(`preferable_city_normalized, ${HOME_ACCOUNT_SELECT}`).eq("id", id).maybeSingle(),
+    sb.from("mdapi_subscriptions").select(`city_identifier, ${CITY_ACCOUNT_SELECT}`).eq("user_id", id).eq("status", "ACTIVE").limit(1),
+  ]);
+  if (u.error || m.error) throw new Error((u.error ?? m.error)!.message);
+  const held = (m.data ?? [])[0] as unknown as CityAccountRow | undefined;
+  if (held) return rowAccount(held);
+  if (u.data) return rowAccount(u.data as unknown as CityAccountRow);
+  return playerStripeAccount(sb, id, await readPlayer(env, id).catch(() => null));
 }

@@ -15,6 +15,7 @@
 // re-pointing it, which is the rule the Player Finder learned by turning confinement into an
 // intersection and losing nine Warsaw signups.
 
+import { CITY_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "@/lib/cityAccount";
 import { authenticateCapability } from "@/lib/capabilityAuth";
 import { includedLinks } from "@/lib/venueLinkFilter";
 import { assertScope } from "@/lib/cityConfinement";
@@ -216,12 +217,15 @@ export async function GET(req: Request) {
     const subs: { status: string | null; user_id?: number | null; price?: number | null; member_email?: string | null }[] = [];
     for (let off = 0; ; off += 1000) {
       let q = sb.from("mdapi_subscriptions")
-        .select("membership_id,user_id,city_identifier,status,price,member_email,activation_date,canceled_at")
+        .select(`membership_id,user_id,city_identifier,status,price,member_email,activation_date,canceled_at,${CITY_ACCOUNT_SELECT}`)
         .order("membership_id").range(off, off + 999);
       if (scopeCity) q = q.eq("city_identifier", scopeCity);
       const { data, error } = await q;
       if (error) throw new Error(`mdapi_subscriptions read failed: ${error.message}`);
-      subs.push(...(data ?? []));
+      /* THE NETWORK VIEW IS THE US ACCOUNT (lib/cityAccount): a city on its own Stripe account sells in
+       * its own currency and is counted on its own. Scoped to one city, the read is that city alone. */
+      const page = (data ?? []) as unknown as ((typeof subs)[number] & CityAccountRow)[];
+      subs.push(...(scopeCity ? page : page.filter(isUsRow)));
       if ((data ?? []).length < 1000) break;
     }
     /* TWO NUMBERS FROM ONE FETCH, and they are DIFFERENT QUESTIONS said out loud:

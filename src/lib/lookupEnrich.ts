@@ -1,3 +1,4 @@
+import { MATCH_ACCOUNT_SELECT, stripeAccountOf } from "@/lib/cityAccount";
 import "server-only";
 
 /* PLAYER LOOKUP 2.0: THE READS THE API'S PLAYER RECORD CANNOT ANSWER (2026-12-09).
@@ -29,7 +30,7 @@ export async function enrichProfile<T extends HistoryRow>(sb: SupabaseClient, a:
 
   const [ms, ps, thread, credit] = await Promise.all([
     matchIds.length
-      ? sb.from("mdapi_matches").select("api_id, city_name, manager_first_name, manager_last_name, second_manager_id, field_title").in("api_id", matchIds)
+      ? sb.from("mdapi_matches").select(`api_id, city_name, manager_first_name, manager_last_name, second_manager_id, field_title, ${MATCH_ACCOUNT_SELECT}`).in("api_id", matchIds)
       : Promise.resolve({ data: [], error: null }),
     promoIds.length
       ? sb.from("mdapi_promocodes").select("api_id, code").in("api_id", promoIds)
@@ -40,11 +41,12 @@ export async function enrichProfile<T extends HistoryRow>(sb: SupabaseClient, a:
 
   const where = new Map<number, MatchWhere>();
   if (ms.error) notes.push("Field and manager could not be read.");
-  for (const m of (ms.data ?? []) as Record<string, unknown>[]) {
+  for (const m of (ms.data ?? []) as unknown as Record<string, unknown>[]) {
     const mgr = [m.manager_first_name, m.manager_last_name].map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean).join(" ");
     where.set(m.api_id as number, {
       field: (m.field_title as string | null) ?? null,
       city: (m.city_name as string | null) ?? null,
+      account: stripeAccountOf(m.city_account, m.city_name as string | null),
       manager: mgr || null,
       coManaged: m.second_manager_id != null,
     });

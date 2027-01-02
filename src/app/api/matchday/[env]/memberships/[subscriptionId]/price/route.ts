@@ -22,8 +22,10 @@ import { randomUUID } from "node:crypto";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
-import { priceRefusal, verdictSentence, verdictLogValue, dollarsFromCents, isComp } from "@/lib/membershipAdminModel";
-import { isEnv, membershipById, confinementRefusal, readPlayer, verdictFrom } from "@/lib/membershipRouteCommon";
+import { priceRefusal, verdictSentence, verdictLogValue, isComp } from "@/lib/membershipAdminModel";
+import { isEnv, membershipById, confinementRefusal, readPlayer, verdictFrom, playerStripeAccount } from "@/lib/membershipRouteCommon";
+import { accountMoney } from "@/lib/cityAccount";
+import { makeServerClient } from "@/lib/supabaseServer";
 import type { Change } from "@/lib/changeLogModel";
 import { errToResponse } from "@/lib/membershipRouteErrors";
 
@@ -69,6 +71,9 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ env: string; 
     const why = priceRefusal(before, cents);
     if (why) return Response.json({ error: why }, { status: 409 });
 
+    // Before the write: which Stripe account this is on decides the currency and whether we can check it.
+    const account = await playerStripeAccount(makeServerClient(), playerId, playerRaw, subId);
+
     const path = `/admin/subscriptions/${subId}`;
     const writeBody = { price: cents };
 
@@ -83,8 +88,8 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ env: string; 
     const changes: Change[] = [{
       key: "membershipPrice",
       field: `Membership ${subId} price`,
-      before: `$${dollarsFromCents(before.price)} (${before.price ?? 0} cents)`,
-      after: `$${dollarsFromCents(cents)} (${cents} cents)`,
+      before: `${accountMoney(before.price, account)} (${before.price ?? 0} cents)`,
+      after: `${accountMoney(cents, account)} (${cents} cents)`,
     }];
 
     const { result, error, outcome, logged } = await recordWrite(
@@ -110,6 +115,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ env: string; 
       rowMoved,
       isComp(before) ? null : before.stripeSubscriptionId,
       (s) => s.unitAmount === cents,
+      account,
     );
 
     // BOTH FACTS INTO THE LOG, not just ours.

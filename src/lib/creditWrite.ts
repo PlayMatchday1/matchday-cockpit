@@ -11,7 +11,10 @@
 import { randomUUID } from "node:crypto";
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, StageHostGuardError, StageConfigError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
-import { raceCheck, fmtUsd } from "@/lib/creditsModel";
+import { raceCheck } from "@/lib/creditsModel";
+import { US_STRIPE_ACCOUNT_ID, accountMoney } from "@/lib/cityAccount";
+import { playerStripeAccount } from "@/lib/membershipRouteCommon";
+import { makeServerClient } from "@/lib/supabaseServer";
 import type { Change } from "@/lib/changeLogModel";
 
 export type WriteAnswer = { status: number; json: Record<string, unknown> };
@@ -38,15 +41,18 @@ export async function applyCreditAdjustment(a: {
     const refused = a.boundary ? await a.boundary(player) : null;
     if (refused) return { status: 403, json: { error: refused } };
     const before = balanceOf(player);
-    const race = raceCheck(expected, before);
+    // Words only: the balance in the player's own currency (lib/cityAccount). A failed lookup changes no amount.
+    const account = await playerStripeAccount(makeServerClient(), Number(playerId), player).catch(() => US_STRIPE_ACCOUNT_ID);
+    const money = (cents: number) => accountMoney(cents, account);
+    const race = raceCheck(expected, before, money);
     if (!race.ok) return { status: 409, json: { error: race.error, aborted: true, balanceCents: before, landed: false, outcome: "NOT APPLIED" } };
     const after = before + delta;
-    if (after < 0) return { status: 400, json: { error: `That would take the balance to ${fmtUsd(after)}. Clubhouse does not send a negative balance.` } };
+    if (after < 0) return { status: 400, json: { error: `That would take the balance to ${money(after)}. Clubhouse does not send a negative balance.` } };
 
     // ── The audit record. PLAYER ID ONLY. The REASON is the point of it.
     const changes: Change[] = [
       { key: "creditAmount", field: "Credit balance", before, after },
-      { key: "delta", field: "Adjustment", before: "—", after: `${delta > 0 ? "+" : ""}${delta} cents (${fmtUsd(delta)})` },
+      { key: "delta", field: "Adjustment", before: "—", after: `${delta > 0 ? "+" : ""}${delta} cents (${money(delta)})` },
       { key: "reason", field: "Reason", before: "—", after: reason },
     ];
 

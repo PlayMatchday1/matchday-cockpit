@@ -11492,3 +11492,21 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   892's `description` read "You must create a Waiver! https://katyisc.com/waiver-form" earlier that day and no longer
   does. The Katy ISC text is also in the description of all 9 upcoming Hattrick Oakridge matches (22513 to 22521, our
   copy). `aiDraftFields.strayWaiver` keeps it from the bot everywhere but 1156.
+
+## A city on its own Stripe account: what the US pages leave out (2027-01-01)
+
+- **The setting is MatchDay's `City.stripeAccountId`** (1 US, 2 Poland), and `src/lib/cityAccount.ts` is the only place that
+  reads it. Our copy has it on `mdapi_users.raw.preferableCity` and `mdapi_matches.raw.field.city`; 446 of 446 Warsaw-home
+  players and 73 of 73 Warsaw matches say 2 (mirror, 2027-01-01). Missing means US, except WAW / Warsaw, which means 2.
+- **The membership list row (`GET /admin/subscriptions`) does not carry it**, so the sync stamps the city's setting on
+  `raw.cityStripeAccountId` (`mdapiSubscriptionsSync.mapToDbRow`; existing jsonb column, no migration). Rows written before
+  that have no stamp: Warsaw is still caught by its code, another city is not until its first sync.
+- **0 of the 3,253 membership rows are off the US account today.** Old and new code run on the same rows at the same instant
+  gave the same Membership counts (229 active, 190 paid), Members by City table, Growth payload, Members page list, Cities
+  members, membership windows and safety-check input. Lapsed Spots drops the 4 upcoming Warsaw matches from the all-cities
+  view (581 to 577); its 83 US rows are the same.
+- **The sync's safety check counts US memberships only**, so a wrong drop in another city's memberships is not stopped by it.
+- **SQL still reads every city**: `paid_member_subscription` (0235) has no account condition, and `dataroom_contact.is_member`
+  and the Player Finder read it. `fin_member_spots_by_venue_month` (0287) names its eight US cities, so Warsaw matches are out.
+- **US Stripe has customer records for Warsaw players** (447, and two Austin drop-in charges), so "nothing found there" says
+  nothing about a Polish membership. Nothing here asks it about an off-US player; the screen says it could not be checked.

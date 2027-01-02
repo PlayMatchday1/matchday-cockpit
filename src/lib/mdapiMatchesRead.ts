@@ -26,6 +26,7 @@
 // cities excluded (cityFromAbbr → null), unparseable match dates
 // excluded.
 
+import { CITY_ACCOUNT_SELECT, isUsRow } from "./cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectAll, selectAllParallel } from "./supabasePagination";
 import { membershipEndIso, STRIPE_END_COLUMNS, type StripeEndForEnd } from "./membershipEnd";
@@ -356,16 +357,21 @@ export async function loadMembershipWindowsByUserId(
     status: string | null;
     price: number | string | null;
     member_email: string | null;
+    city_identifier: string | null;
+    city_account: string | null;
   }>(() =>
     supabase
       .from("mdapi_subscriptions")
-      .select("membership_id, user_id, activation_date, canceled_at, status, price, member_email")
+      .select(`membership_id, user_id, activation_date, canceled_at, status, price, member_email, city_identifier, ${CITY_ACCOUNT_SELECT}`)
       .order("membership_id"),
   );
   const stripeEnds = await loadStripeEnds(supabase);
   const map: MembershipWindowsByUserId = new Map();
   for (const r of rows) {
     if (r.user_id == null || !r.activation_date) continue;
+    // US memberships only (lib/cityAccount): these windows value US member spots and partner payouts, and a
+    // one-month pass on another account carries no cancel date, so its window would never close.
+    if (!isUsRow(r)) continue;
     if (opts?.anyPlan ? String(r.status ?? "").toUpperCase().startsWith("INCOMPLETE") : !isPaidMemberSubscription(r)) continue;
     const key = String(r.user_id);
     const list = map.get(key) ?? [];

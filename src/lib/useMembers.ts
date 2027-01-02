@@ -12,6 +12,7 @@
 // the /cities critical path. useFinanceData stays full-fat for the
 // Finance pages that actually consume the rest of its payload.
 
+import { CITY_ACCOUNT_SELECT, isUsRow } from "./cityAccount";
 import { useEffect, useState } from "react";
 import { supabase } from "./supabase";
 import { selectAll } from "./supabasePagination";
@@ -42,6 +43,7 @@ type MdapiSubRow = {
   activation_date: string | null;
   canceled_at: string | null;
   city_identifier: string | null;
+  city_account: string | null;
 };
 
 async function load(): Promise<void> {
@@ -56,7 +58,7 @@ async function load(): Promise<void> {
       supabase
         .from("mdapi_subscriptions")
         .select(
-          "status, price, member_email, activation_date, canceled_at, city_identifier",
+          `status, price, member_email, activation_date, canceled_at, city_identifier, ${CITY_ACCOUNT_SELECT}`,
         )
         .order("membership_id"),
     );
@@ -73,6 +75,7 @@ async function load(): Promise<void> {
   // dollars→cents shim, lowercased email comes from the API already.
   const members: MemberLike[] = [];
   for (const r of rows) {
+    if (!isUsRow(r)) continue; // a city on its own Stripe account (lib/cityAccount)
     const city = cityFromAbbr(r.city_identifier);
     if (!city) continue;
     members.push({

@@ -1,3 +1,4 @@
+import { CITY_ACCOUNT_SELECT, isUsRow } from "./cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 import { selectAll } from "./supabasePagination";
@@ -507,7 +508,7 @@ export async function previewStripe(
     }>(() =>
       supabase
         .from("mdapi_subscriptions")
-        .select("member_email, city_identifier")
+        .select(`member_email, city_identifier, ${CITY_ACCOUNT_SELECT}`)
         .order("membership_id"),
     );
   } catch (e) {
@@ -519,7 +520,8 @@ export async function previewStripe(
   // PRIMARY: mdapi_subscriptions.
   let primaryCount = 0;
   for (const m of memberRows) {
-    if (m.member_email) {
+    // US memberships only (lib/cityAccount): the charges being placed are the US account's.
+    if (m.member_email && isUsRow(m)) {
       emailToCity.set(
         m.member_email.toLowerCase().trim(),
         cityFromAbbr(m.city_identifier) ?? DELETED_ACCOUNT_CITY,

@@ -58,6 +58,9 @@ const NODE_SUITES = [
   // manager can open. The suite tested the rooms and nothing tested the door.
   "scripts/pwa-launch-door-test.ts",
   "scripts/warsaw-city-test.ts",
+  // A CITY ON ITS OWN STRIPE ACCOUNT stays out of the US numbers, US Stripe is never asked about its members,
+  // and the bot hands its membership questions to a person (Ryan, 2027-01-01).
+  "scripts/city-account-test.ts",
   // CITY ORDER. Every city list alphabetical by the name shown, from one list (cityOrder.ts): the shared
   // lists and ordering helpers at runtime, plus a scan of src/ for a city literal out of order (Ryan,
   // 2026-12-04). Display only, but the one way a new page can come out of order again.

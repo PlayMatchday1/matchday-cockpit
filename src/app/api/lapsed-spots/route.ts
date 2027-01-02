@@ -13,6 +13,7 @@
  * failure the denominator exists to catch. Every page checks `error` and throws.
  */
 
+import { MATCH_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "@/lib/cityAccount";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { buildLapsedSpots, type MatchRow, type SpotRow, type SubRow } from "@/lib/lapsedSpots";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -54,8 +55,8 @@ export async function GET(req: Request) {
   }).format(new Date());
 
   try {
-    const matches = await pageAll<MatchRow & { api_id: number }>(
-      sb, "mdapi_matches", "api_id, name, start_date, is_cancelled, city_name, field_title",
+    const allMatches = await pageAll<MatchRow & { api_id: number } & CityAccountRow>(
+      sb, "mdapi_matches", `api_id, name, start_date, is_cancelled, city_name, field_title, city_identifier, ${MATCH_ACCOUNT_SELECT}`,
       /* THE CITY BOUNDARY, FROM THE SESSION (2026-12-03). A confined account, and a city manager
        * on the desktop (cityManagerMatchAccess.ts), sees only its own city's matches, filtered in
        * SQL. A confined account whose city does not resolve gets no rows, never every city. */
@@ -65,6 +66,10 @@ export async function GET(req: Request) {
         return r;
       },
     );
+    /* THE ALL-CITIES VIEW IS THE US ACCOUNT (lib/cityAccount). A city on its own Stripe account sells other
+     * memberships in another currency, so its spots are not mixed into these counts. An account confined
+     * to one city keeps that city, whichever it is. */
+    const matches = auth.confined ? allMatches : allMatches.filter(isUsRow);
     const ids = new Set(matches.map((m) => m.api_id));
     // Only the spots on those matches: a full read of mdapi_match_players is 246k rows.
     const spots: SpotRow[] = [];
@@ -106,12 +111,13 @@ export async function GET(req: Request) {
      * access rules than a convenience column deserves. */
     const logMatchIds = [...new Set(logRows.map((r) => Number(r.match_id)).filter(Boolean))];
     const mInfo = new Map<number, { date: string; city: string; field: string }>();
-    const inScope = new Set<number>();
+    const inScope = new Set<number>(), offUs = new Set<number>();
     for (let i = 0; i < logMatchIds.length; i += 200) {
       const { data, error: mErr } = await sb.from("mdapi_matches")
-        .select("api_id, start_date, city_name, city_identifier, field_title").in("api_id", logMatchIds.slice(i, i + 200));
+        .select(`api_id, start_date, city_name, city_identifier, field_title, ${MATCH_ACCOUNT_SELECT}`).in("api_id", logMatchIds.slice(i, i + 200));
       if (mErr) throw new Error(`mdapi_matches: ${mErr.message}`);
-      for (const m of (data ?? []) as Record<string, unknown>[]) {
+      for (const m of (data ?? []) as unknown as (Record<string, unknown> & CityAccountRow)[]) {
+        if (!auth.confined && !isUsRow(m)) offUs.add(Number(m.api_id));
         if (!auth.confined || (auth.confinedCity && m.city_identifier === auth.confinedCity)) inScope.add(Number(m.api_id));
         mInfo.set(Number(m.api_id), {
           date: String(m.start_date ?? "").slice(0, 10),
@@ -121,7 +127,7 @@ export async function GET(req: Request) {
     }
     /* The Removed tab is bounded the same way: a confined account sees removals on its own city's
      * matches only. A removal whose match the mirror does not carry is not shown to it. */
-    const removed = logRows.filter((r) => !auth.confined || inScope.has(Number(r.match_id))).map((r) => {
+    const removed = logRows.filter((r) => (auth.confined ? inScope.has(Number(r.match_id)) : !offUs.has(Number(r.match_id)))).map((r) => {
       const ch = (r.changes as { key?: string; before?: unknown }[] | null) ?? [];
       const who = ch.find((c) => c.key === "remove")?.before;
       const info = mInfo.get(Number(r.match_id));

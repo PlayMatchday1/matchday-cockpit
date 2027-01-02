@@ -24,8 +24,10 @@ import { randomUUID } from "node:crypto";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
-import { endRefusal, verdictSentence, verdictLogValue, isComp, dollarsFromCents } from "@/lib/membershipAdminModel";
-import { isEnv, membershipById, confinementRefusal, readPlayer, verdictFrom } from "@/lib/membershipRouteCommon";
+import { endRefusal, verdictSentence, verdictLogValue, isComp } from "@/lib/membershipAdminModel";
+import { isEnv, membershipById, confinementRefusal, readPlayer, verdictFrom, playerStripeAccount } from "@/lib/membershipRouteCommon";
+import { accountMoney } from "@/lib/cityAccount";
+import { makeServerClient } from "@/lib/supabaseServer";
 import type { Change } from "@/lib/changeLogModel";
 import { errToResponse } from "@/lib/membershipRouteErrors";
 
@@ -71,6 +73,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; s
     const why = endRefusal(before, reason);
     if (why) return Response.json({ error: why }, { status: why.startsWith("A reason") ? 400 : 409 });
 
+    // Before the write: which Stripe account this is on decides the currency and whether we can check it.
+    const account = await playerStripeAccount(makeServerClient(), playerId, playerRaw, subId);
+
     const path = `/admin/subscriptions/${subId}/unsubscribe`;
     const writeBody = { reason };
 
@@ -101,7 +106,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; s
 
     const changes: Change[] = [{
       key: "endMembership",
-      field: `End membership ${subId}${before.price ? ` ($${dollarsFromCents(before.price)})` : ""}`,
+      field: `End membership ${subId}${before.price ? ` (${accountMoney(before.price, account)})` : ""}`,
       before: `${before.statusRaw ?? "unknown"}${before.canceledAt ? " (player had already cancelled)" : ""}`,
       after: `CANCELED — ${reason}`,
     }];
@@ -130,6 +135,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; s
       rowMoved,
       isComp(before) ? null : before.stripeSubscriptionId,
       (s) => s.status === "canceled",
+      account,
     );
 
     await recordWrite(

@@ -13,6 +13,7 @@
 // EDIT MATCHES gate, deny-lists and recordWrite already on it. canEdit here is only a
 // courtesy gate — the server refuses regardless (zero-network 403 for read-only users).
 
+import { ADD_OFF_US, NOT_CHECKABLE, OTHER_ACCOUNT, PAYMENTS_NOT_CHECKABLE, accountDay, accountMoney, currencyWord, isUsAccount, stripeAccountOf } from "@/lib/cityAccount";
 import FormerStaffCard from "@/components/FormerStaffCard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -32,7 +33,7 @@ import { memKind, actionsFor, isComp, centsFromDollars, dollarsFromCents, addPat
 import PlayerFinder from "./PlayerFinder";
 import MatchManagersPanel from "./MatchManagersPanel";
 import MatchManagerRosterCard from "./MatchManagerRosterCard";
-import { validateAdjustment, fmtUsd, MAX_ADJUSTMENT_CENTS, REASON_REQUIRED } from "@/lib/creditsModel";
+import { validateAdjustment, MAX_ADJUSTMENT_CENTS, REASON_REQUIRED } from "@/lib/creditsModel";
 import { MATCH_STATE_LABEL, atPitchClock, attachCharges, hoursBeforeKickoff, isCancelled, type HistoryRow as MatchHistoryRow } from "@/lib/matchHistory";
 import { useDockSubject } from "@/lib/useDockSubject";
 import { FULL_EDITOR_ENV } from "@/lib/matchEnv";
@@ -130,6 +131,8 @@ type Membership = {
   stripeSubscriptionId: string | null;
   since: string | null; renews: string | null; canceledAt: string | null;
   price: number | null; city: string | null;
+  /** lib/cityAccount: which Stripe account bills it. oneMonth = bought a month at a time, no renewal. */
+  account?: number; oneMonth?: boolean;
 } | null;
 // id = the strike-log id the DELETE addresses. userMatchId = what the API wants as `matchId` in the
 // body: the user-match row id, not the match id, despite the key. Both are nullable because a log
@@ -145,6 +148,7 @@ type Profile = {
     level: number | null; registered: string | null; goals: number; cityManager: boolean; credits: number;
     status: "expelled" | "suspended" | "ok"; banReason: string | null; bannedAt: string | null; banExpiredAt: string | null;
     matchesPlayed: number; upcoming: number;
+    account?: number;
   };
   membership: Membership;
   matches: MatchRow[];
@@ -164,6 +168,8 @@ const RECENT_LS = "pl-recent-v1";
 // the local clock, not a true instant). Format in UTC so the printed date/time is the
 // clock the API meant — and so a date-only midnight value never renders a day early in
 // a negative-offset timezone.
+/** An amount in the currency of the Stripe account it belongs to (lib/cityAccount). US amounts print as they always have. */
+const cash = (cents: number | null | undefined, account: number | undefined) => (isUsAccount(account) ? money(cents) : accountMoney(cents, account));
 const fmtDate = (iso: string | null) => {
   if (!iso) return "—";
   const t = Date.parse(iso);
@@ -543,7 +549,7 @@ function ProfileView({ p, canEdit, canManage, canCredit, canMember, canActivity,
    *
    * `undefined` while it is in flight or unavailable means "not looked for", which a row renders as
    * nothing. `null` would mean "looked and found none". */
-  const payments = usePayments(p.player.id, p.player.email);
+  const payments = usePayments(p.player.id, p.player.email, p.player.account);
   const matches = useMemo(
     () => attachCharges(p.matches, payments.phase === "ok" ? (payments.data?.rows ?? []) : null),
     [p.matches, payments],
@@ -569,7 +575,7 @@ function ProfileView({ p, canEdit, canManage, canCredit, canMember, canActivity,
    * re-read it through bumpMem, exactly as before. */
   const [memKey, setMemKey] = useState(0);
   const memRead = useMembershipHistory(ENV, pl.id, memKey);
-  const memLive: LiveMembership = useMemo(() => (p.membership ? { id: p.membership.id, statusRaw: p.membership.statusRaw, canceledAt: p.membership.canceledAt, renews: p.membership.renews, priceCents: p.membership.price } : null),
+  const memLive: LiveMembership = useMemo(() => (p.membership ? { id: p.membership.id, statusRaw: p.membership.statusRaw, canceledAt: p.membership.canceledAt, renews: p.membership.renews, account: p.membership.account, oneMonth: p.membership.oneMonth, priceCents: p.membership.price } : null),
     [p.membership]);
   const memHistory = useBuiltHistory(memRead, memLive);
   const memCurrent = !!memHistory && !memHistory.never && (memHistory.now.title === "Active" || memHistory.now.title === "Cancelling" || memHistory.now.title === "Comped" || memHistory.now.badge === "PAST DUE");
@@ -678,7 +684,7 @@ function ProfileView({ p, canEdit, canManage, canCredit, canMember, canActivity,
 
         {/* ── THE STAT STRIP. Played, Upcoming and No-shows are the SAME counts as the tabs below. ── */}
         <div className="p2-stats" data-testid="p2-stats">
-          <Stat2 k="Credits" v={money(liveCredits ?? pl.credits)} testId="p2-stat-credits" />
+          <Stat2 k="Credits" v={cash(liveCredits ?? pl.credits, pl.account)} testId="p2-stat-credits" />
           <Stat2 k="Played" v={counts.played} s={lastPlayed ? `Last: ${fmtDayWall(lastPlayed.startDate)}, ${shortName(lastPlayed)}` : "Never played"} testId="p2-stat-played" />
           <Stat2 k="Upcoming" v={counts.upcoming} s={nextUp ? `Next: ${fmtDayWall(nextUp.startDate)}, ${shortName(nextUp)}` : "Nothing booked"} testId="p2-stat-upcoming" />
           <Stat2 k="No-shows" v={counts.noshow} testId="p2-stat-noshows" />
@@ -701,11 +707,11 @@ function ProfileView({ p, canEdit, canManage, canCredit, canMember, canActivity,
           {(p.enrichNotes ?? []).length > 0 && <p className="p2-muted" data-testid="p2-enrich-notes">{(p.enrichNotes ?? []).join(" ")}</p>}
         </div>
         <div className="p2-right">
-          <CreditPanel playerId={pl.id} playerName={pl.name} balanceCents={liveCredits ?? pl.credits}
+          <CreditPanel playerId={pl.id} playerName={pl.name} balanceCents={liveCredits ?? pl.credits} account={pl.account}
             canCredit={canCredit} onBalance={setLiveCredits} open={creditOpen} onToggle={() => setCreditOpen((v) => !v)}
             panelRef={creditRef} last={lastCredit}
             onLanded={(delta, reason) => setLastCredit({ at: new Date().toISOString(), deltaCents: delta, afterCents: null, by: "you", reason })} />
-          <MembershipPanel m={p.membership} playerId={pl.id} playerName={pl.name} playerCity={pl.city}
+          <MembershipPanel m={p.membership} playerId={pl.id} playerName={pl.name} playerCity={pl.city} playerAccount={pl.account}
             canEdit={canMember} onChanged={onReload} played={counts.played} firstPlayed={firstPlayed}
             read={memRead} history={memHistory} bumpHistory={() => setMemKey((k) => k + 1)} />
           <StrikePanel s={p.strikes} isMember={!!p.membership} playerId={pl.id} playerName={pl.name}
@@ -811,12 +817,14 @@ const fmtRowWhen = (iso: string | null) => {
 //
 // The route is the control; every rule here is re-checked server-side against a fresh read of the
 // permission and a fresh read of the balance.
-function CreditPanel({ playerId, playerName, balanceCents, canCredit, onBalance, open, onToggle, panelRef, last, onLanded }: {
-  playerId: number; playerName: string; balanceCents: number; canCredit: boolean; onBalance: (cents: number) => void;
+function CreditPanel({ playerId, playerName, balanceCents, account, canCredit, onBalance, open, onToggle, panelRef, last, onLanded }: {
+  playerId: number; playerName: string; balanceCents: number; account?: number; canCredit: boolean; onBalance: (cents: number) => void;
   /** 2.0: the form is revealed by Adjust (or the header's Give credit). The form itself is unchanged. */
   open: boolean; onToggle: () => void; panelRef: React.MutableRefObject<HTMLElement | null>;
   last: LastCredit | null; onLanded: (deltaCents: number, reason: string) => void;
 }) {
+  // Every amount on this card is in the player's own currency (lib/cityAccount).
+  const fmtUsd = (cents: number) => accountMoney(cents, account);
   const [amt, setAmt] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -829,7 +837,7 @@ function CreditPanel({ playerId, playerName, balanceCents, canCredit, onBalance,
   const [attempted, setAttempted] = useState(false);
   const [res, setRes] = useState<{ verdict: "LANDED" | "FAILED" | "NOT APPLIED" | "UNKNOWN" | "ABORTED"; text: string } | null>(null);
 
-  const v = validateAdjustment({ raw: amt, reason, beforeCents: balanceCents, playerName, canEdit: canCredit });
+  const v = validateAdjustment({ raw: amt, reason, beforeCents: balanceCents, playerName, canEdit: canCredit, money: fmtUsd });
   // The BUTTON still uses the full validation — readiness is unchanged, only what is SHOWN moves.
   const shownErrors = v.errors.filter((e) => e !== REASON_REQUIRED || reasonTouched || attempted);
 
@@ -930,14 +938,16 @@ type PayStatus = "succeeded" | "pending" | "refunded" | "failed" | "disputed";
 type PaymentRow = { id: string; description: string; created: string; card: string | null; status: PayStatus; amount: number; matchId: string | null; userMatchId: string | null; isMembership: boolean };
 type PaymentsResp = { ok: boolean; rows?: PaymentRow[]; foundVia?: ("email" | "userId")[]; customerMatched?: boolean; email?: string | null; error?: string; kind?: string };
 
-type PaymentsState = { phase: "loading" | "ok" | "error"; data?: PaymentsResp };
+/** "elsewhere": the player's city is on another Stripe account, so US Stripe was not asked. */
+type PaymentsState = { phase: "loading" | "ok" | "error" | "elsewhere"; data?: PaymentsResp };
 
 /** The one live Stripe read per profile view. Lifted out of PaymentsPanel so the match rows can
  *  carry their charge too — same request, same failure isolation, different owner. */
-function usePayments(playerId: number, email: string | null): PaymentsState {
+function usePayments(playerId: number, email: string | null, account?: number): PaymentsState {
   const [state, setState] = useState<PaymentsState>({ phase: "loading" });
   useEffect(() => {
     let live = true;
+    if (!isUsAccount(account)) { setState({ phase: "elsewhere" }); return; }
     setState({ phase: "loading" });
     if (!email) { setState({ phase: "ok", data: { ok: true, rows: [], customerMatched: false, email: null } }); return; }
     (async () => {
@@ -946,12 +956,13 @@ function usePayments(playerId: number, email: string | null): PaymentsState {
         const res = await authFetch(`/api/lookup/${ENV}/payments?id=${playerId}&email=${encodeURIComponent(email)}`);
         const j = (await res.json().catch(() => ({}))) as PaymentsResp;
         if (!live) return;
-        if (!res.ok || j.ok === false) setState({ phase: "error", data: j });
+        if (j.kind === OTHER_ACCOUNT) setState({ phase: "elsewhere" });
+        else if (!res.ok || j.ok === false) setState({ phase: "error", data: j });
         else setState({ phase: "ok", data: j });
       } catch (e) { if (live) setState({ phase: "error", data: { ok: false, error: e instanceof Error ? e.message : String(e), kind: "unreachable" } }); }
     })();
     return () => { live = false; };
-  }, [playerId, email]);
+  }, [playerId, email, account]);
   return state;
 }
 
@@ -967,6 +978,16 @@ function PaymentsPanel({ state, email, matches }: { state: PaymentsState; email:
 
   if (state.phase === "loading") {
     return <div className="panel" data-testid="payments"><div className="ptitle"><h3>Payments</h3><span className="note">reading Stripe…</span></div><p className="empty small">Reading live charges from Stripe…</p></div>;
+  }
+
+  // ANOTHER STRIPE ACCOUNT (lib/cityAccount): not asked, and never an empty list that reads as "never paid".
+  if (state.phase === "elsewhere") {
+    return (
+      <div className="panel" data-testid="payments">
+        <div className="ptitle"><h3>Payments</h3></div>
+        <div className="warn" data-testid="pay-elsewhere" style={{ margin: 16 }}><b>Could not be checked from here.</b>{PAYMENTS_NOT_CHECKABLE}</div>
+      </div>
+    );
   }
 
   // FAILURE MODE 2 — Stripe unreachable/erroring. Never degrade to an empty list.
@@ -1208,8 +1229,8 @@ function MatchHistoryPanel({ matches, counts, canEdit, member, onOpenMatch, onAd
  *   stripe.subscriptions.cancel() and ends it the moment it is pressed, with no refund. Shipping
  *   End without splitting that sentence would put a false reassurance on screen.
  */
-function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChanged, played, firstPlayed, read, history, bumpHistory }: {
-  m: Membership; playerId: number; playerName: string; playerCity: string | null;
+function MembershipPanel({ m, playerId, playerName, playerCity, playerAccount, canEdit, onChanged, played, firstPlayed, read, history, bumpHistory }: {
+  m: Membership; playerId: number; playerName: string; playerCity: string | null; playerAccount?: number;
   canEdit: boolean; onChanged: () => void;
   /** For the never-a-member line: matches played and the first one's wall-clock start. */
   played: number; firstPlayed: string | null;
@@ -1230,6 +1251,12 @@ function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChang
   const kind = memKind(facts);
   const allowed = actionsFor(facts);
   const comped = isComp(facts);
+  /* OFF THE US ACCOUNT (lib/cityAccount): the city's own currency, the member's own dates, and no sentence
+   * here about what Stripe did or did not charge, because this page reads US Stripe only. */
+  const off = !!m && !isUsAccount(m.account);
+  const addOff = !isUsAccount(playerAccount);
+  const billDay = (iso: string | null) => (off ? accountDay(iso, m?.account) : fmtDayUTC(iso));
+  const didDay = (iso: string | null) => (off ? accountDay(iso, m?.account) : fmtDayCT(iso));
 
   const run = async (path: string, body: unknown, ok: string) => {
     if (busy) return;
@@ -1268,7 +1295,7 @@ function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChang
     : comped ? (["comp", "COMPED"] as const)
     : kind === "ended" ? (["none", "ENDED"] as const)
     : m.canceledAt || st.includes("cancel")
-    ? (["none", stillRunning ? `CANCELLED, RUNS TO ${fmtDayUTC(endsAt).toUpperCase()}` : "CANCELLED"] as const)
+    ? (["none", stillRunning ? `CANCELLED, RUNS TO ${billDay(endsAt).toUpperCase()}` : "CANCELLED"] as const)
     : st.includes("past") || st.includes("due") || st.includes("unpaid") ? (["susp", "PAST DUE"] as const)
     : (["ok", "ACTIVE"] as const);
 
@@ -1286,34 +1313,37 @@ function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChang
               {/* TWO IDS, ON PURPOSE. The numeric one is what every write is keyed on; the Stripe one is
                   what Payments reconciles against. Showing only `number` hid the first behind the second. */}
               {m.id != null && <Fact k="MEMBERSHIP ID" v={String(m.id)} />}
-              <Fact k="SUBSCRIPTION" v={m.stripeSubscriptionId ?? "none in Stripe"} />
+              <Fact k="SUBSCRIPTION" v={off ? (m.oneMonth ? "one month at a time, no subscription" : m.stripeSubscriptionId ?? "not on the US Stripe account") : m.stripeSubscriptionId ?? "none in Stripe"} />
               <Fact k="STATUS" v={`${m.statusRaw || m.status || "—"}${m.canceledAt && !st.includes("cancel") ? " at MatchDay" : ""}`} />
-              {m.canceledAt && <Fact k="CANCELLED" v={fmtDateCT(m.canceledAt)} />}
-              {m.renews && <Fact k={m.canceledAt ? "ENDS" : "RENEWS"} v={fmtDate(m.renews)} />}
-              {m.price != null && <Fact k="PRICE" v={money(m.price)} />}
+              {m.canceledAt && <Fact k="CANCELLED" v={off ? accountDay(m.canceledAt, m.account, true) : fmtDateCT(m.canceledAt)} />}
+              {m.renews && <Fact k={m.canceledAt || m.oneMonth ? "ENDS" : "RENEWS"} v={off ? accountDay(m.renews, m.account, true) : fmtDate(m.renews)} />}
+              {m.price != null && <Fact k="PRICE" v={cash(m.price, m.account)} />}
               {m.city && <Fact k="CITY" v={m.city} />}
             </div>
           ) : <p className="whynot" style={{ margin: 0 }}>No membership on file at MatchDay.</p>}
 
-          {comped && (
+          {off && <p className="warn" data-testid="off-us-note"><b>Charges could not be checked from here.</b>{" "}{NOT_CHECKABLE}</p>}
+          {!off && comped && (
             <p className="warn" data-testid="comp-note"><b>This membership has never been charged.</b>{" "}
               It was added by an admin, so there is no Stripe subscription behind it. The price above is what
               the record says the plan is worth, <b>not money collected</b>. It does not count toward paid members,
               and it does not appear on any Membership page.</p>
           )}
-          {!comped && kind === "free" && (
+          {!off && !comped && kind === "free" && (
             <p className="warn" data-testid="zero-note"><b>A real Stripe subscription at $0.00.</b>{" "}
               Unlike a comp this one exists in Stripe: it renews on schedule and can fail, it simply charges
               nothing. It does <b>not count toward paid members</b>, which require a price above zero.</p>
           )}
           {m && kind === "ended" && (
-            <p className="memsum" data-testid="ended-admin">Ended by an admin {fmtDayCT(m.canceledAt)}, <b>immediately</b>.{" "}
-              Stripe was cancelled the same moment, and the rest of the paid period was not refunded.</p>
+            <p className="memsum" data-testid="ended-admin">Ended by an admin {didDay(m.canceledAt)}, <b>immediately</b>.{" "}
+              {!off && <>Stripe was cancelled the same moment, and the rest of the paid period was not refunded.</>}</p>
           )}
           {m && kind === "selfcancel" && stillRunning && (
             <p className="memsum" data-testid="ended-player">
-              Cancelled by the player {fmtDayCT(m.canceledAt)}, already paid to {fmtDayUTC(m.renews)}.{" "}
-              <b>Nothing further will be charged</b>, and they keep the membership until then.
+              {off
+                ? <>Cancelled by the player {didDay(m.canceledAt)}. They keep the membership until {billDay(m.renews)}.</>
+                : <>Cancelled by the player {fmtDayCT(m.canceledAt)}, already paid to {fmtDayUTC(m.renews)}.{" "}
+              <b>Nothing further will be charged</b>, and they keep the membership until then.</>}
             </p>
           )}
 
@@ -1322,16 +1352,17 @@ function MembershipPanel({ m, playerId, playerName, playerCity, canEdit, onChang
               <>
                 {canEdit && allowed.price && <button className="rm" data-testid="act-price" disabled={busy} onClick={() => setDlg("price")}>Change price</button>}
                 {canEdit && allowed.end && <button className="rm danger" data-testid="act-end" disabled={busy} onClick={() => setDlg("end")}>End membership</button>}
-                {canEdit && allowed.add && <button className="rm" data-testid="act-add" disabled={busy} onClick={() => setDlg("add")}>Add membership</button>}
+                {canEdit && allowed.add && <button className="rm" data-testid="act-add" disabled={busy || addOff} title={addOff ? ADD_OFF_US : undefined} onClick={() => setDlg("add")}>Add membership</button>}
                 {allowed.why && <span className="whynot" data-testid="add-why">{allowed.why}</span>}
                 {canEdit && allowed.price && comped && <span className="whynot" data-testid="price-why">Changing the price on a comp changes the record, not a charge.</span>}
               </>
             ) : (
               <>
-                {canEdit && <button className="rm" data-testid="act-add" disabled={busy} onClick={() => setDlg("add")}>Add membership</button>}
+                {canEdit && <button className="rm" data-testid="act-add" disabled={busy || addOff} title={addOff ? ADD_OFF_US : undefined} onClick={() => setDlg("add")}>Add membership</button>}
                 <span className="whynot" data-testid="add-why">No membership on file.</span>
               </>
             )}
+            {canEdit && addOff && allowed.add && <span className="whynot" data-testid="add-off-us">{ADD_OFF_US}</span>}
             {!canEdit && <span className="whynot" data-testid="mem-noedit">Changing a membership needs EDIT MEMBERSHIPS.</span>}
           </div>
           <p className="pfoot" style={{ padding: "8px 0 0", margin: 0 }}>Every change here is written to the change log with your name and a reason.</p>
@@ -1383,18 +1414,20 @@ function PriceDialog({ m, comped, busy, onCancel, onGo }: {
       <div className="dlg" role="dialog" aria-modal="true">
         <h3>Change the membership price</h3>
         <div className="what">
-          {comped
+          {!isUsAccount(m.account)
+            ? <><b>This changes the price at MatchDay.</b> {NOT_CHECKABLE}</>
+          : comped
             ? <><b>No charge exists to change.</b> This is a comped membership with no Stripe subscription, so
               this updates the amount on the record and creates the matching Stripe price for later. Nobody is billed.</>
             : <><b>Future charges only.</b> The new price takes effect at the next renewal on{" "}
               {fmtDayUTC(m.renews)}. Stripe is updated with <b>proration off</b>, so this month is neither
               re-charged nor refunded.</>}
         </div>
-        <label className="lbl" htmlFor="px">New price (dollars)</label>
+        <label className="lbl" htmlFor="px">New price ({currencyWord(m.account)})</label>
         <input className="fld" id="px" type="text" inputMode="decimal" data-testid="px" value={dollars} disabled={busy}
           onChange={(e) => setDollars(e.target.value)} />
-        <p className="hint" data-testid="wire">Now <b>{money(m.price)}</b> ·{" "}
-          sends <b data-testid="cents">{valid ? cents : "—"}</b> cents to MatchDay</p>
+        <p className="hint" data-testid="wire">Now <b>{cash(m.price, m.account)}</b> ·{" "}
+          sends <b data-testid="cents">{valid ? cents : "—"}</b> {isUsAccount(m.account) ? "cents" : "(hundredths)"} to MatchDay</p>
         <div className="dbtns">
           <button className="btn" data-testid="cancel" onClick={onCancel}>Cancel</button>
           <button className="btn go" data-testid="save" disabled={!changed || busy}
@@ -1420,7 +1453,10 @@ function EndDialog({ m, comped, playerName, busy, onCancel, onGo }: {
         <h3>End this membership</h3>
         <div className="what hot">
           <b>This ends the membership immediately.</b>{" "}
-          {comped || !m.stripeSubscriptionId
+          {!isUsAccount(m.account)
+            ? <>{playerName}&apos;s current period runs to {accountDay(m.renews, m.account)}. Whether billing stops, and whether
+              anything is refunded, could not be checked from here: this is on a different Stripe account from the US one.</>
+          : comped || !m.stripeSubscriptionId
             ? <>There is <b>no Stripe subscription behind this comp</b>, so nothing is refunded or cancelled
               at Stripe. The record is closed.</>
             : <>Stripe is cancelled the moment you press this, <b>not at the end of the paid period</b>.{" "}
@@ -1649,7 +1685,7 @@ function RemoveStrikeConfirm({ log, s, playerId, playerName, reason, setReason, 
 }
 
 // ---------- add to a match ----------
-type Candidate = { id: number; name: string; startDateUtc: string; startDate: string; city: string | null; price: number | null; open: number; full: boolean };
+type Candidate = { id: number; name: string; startDateUtc: string; startDate: string; city: string | null; account?: number; price: number | null; open: number; full: boolean };
 type RosterResp = { teams: { teamNumber: number; name: string }[]; players: { team: number; playerNumber: number }[]; shape: { teamN: number; perTeam: number }; maxPlayerCount: number | null };
 
 function AddMatchModal({ p, canEdit, onClose, onDone }: { p: Profile; canEdit: boolean; onClose: () => void; onDone: (msg: string) => void }) {
@@ -1677,12 +1713,13 @@ function AddMatchModal({ p, canEdit, onClose, onDone }: { p: Profile; canEdit: b
           const cap = typeof m.maxPlayerCount === "number" ? m.maxPlayerCount : null;
           const filled = (m._count as { players?: number } | undefined)?.players ?? 0;
           const open = cap != null ? Math.max(0, cap - filled) : 0;
-          const field = (m.field as { city?: { name?: string } } | undefined);
+          const field = (m.field as { city?: { name?: string; stripeAccountId?: number } } | undefined);
           return {
             id: m.id as number, name: (m.name as string) ?? `Match ${m.id}`,
             startDateUtc: (m.startDateUtc as string) ?? (m.startDate as string) ?? "",
             startDate: (m.startDate as string) ?? "",
             city: field?.city?.name ?? null,
+            account: stripeAccountOf(field?.city?.stripeAccountId, field?.city?.name),
             price: (m.registrationPrice as number | null) ?? null,
             open, full: !m.isCancelled ? open === 0 : true,
           };
@@ -1746,7 +1783,7 @@ function AddMatchModal({ p, canEdit, onClose, onDone }: { p: Profile; canEdit: b
             const why = dup ? "already in" : m.full ? "full" : `${m.open} open`;
             return (
               <button key={m.id} type="button" className="mopt" aria-pressed={sel === m.id} disabled={dead} data-mid={m.id} onClick={() => selectMatch(m.id)}>
-                <span><span className="l1">{m.name}</span><span className="l2">{fmtWhen(m.startDate)} · {m.city ?? "—"}{m.price != null ? ` · ${money(m.price)}` : ""}</span></span>
+                <span><span className="l1">{m.name}</span><span className="l2">{fmtWhen(m.startDate)} · {m.city ?? "—"}{m.price != null ? ` · ${cash(m.price, m.account)}` : ""}</span></span>
                 <span className="rt2">{why}</span>
               </button>
             );
@@ -1784,7 +1821,7 @@ function AddMatchModal({ p, canEdit, onClose, onDone }: { p: Profile; canEdit: b
       {writeErr && <div className="warn hard" data-testid="add-err"><b>That didn&apos;t work.</b>{writeErr}</div>}
       {sel != null && pick && selMatch && (
         <span className="summary" data-testid="add-summary"><b>Add {p.player.name} to {selMatch.name}</b>
-          {fmtWhen(selMatch.startDate)} · {roster?.teams[pick.team]?.name ?? `Team ${pick.team + 1}`} spot {pick.spot}{selMatch.price != null ? ` · ${money(selMatch.price)}` : ""}<br />
+          {fmtWhen(selMatch.startDate)} · {roster?.teams[pick.team]?.name ?? `Team ${pick.team + 1}`} spot {pick.spot}{selMatch.price != null ? ` · ${cash(selMatch.price, selMatch.account)}` : ""}<br />
           One production write. It will appear in the Change Log with your name on it.</span>
       )}
 
@@ -1825,7 +1862,7 @@ function RemoveModal({ p, m, canEdit, onClose, onDone }: { p: Profile; m: MatchR
       <div className="warn hard"><b>This removes a real person from a real match.</b>
         {p.player.name} · {m.name} · {fmtWhen(m.startDate)}{m.team != null ? ` · team ${m.team}` : ""}{m.num != null ? `, spot ${m.num}` : ""}</div>
       {(m.price ?? 0) > 0 && (
-        <div className="warn"><b>They paid {money(m.price ?? 0)} for this spot (MatchDay).</b>
+        <div className="warn"><b>They paid {cash(m.price ?? 0, m.where?.account)} for this spot (MatchDay).</b>
           Whether removing them refunds it is UNCONFIRMED — the question is open with the backend. Assume it does not.
           <br /><b>After removing, re-check this player&apos;s Payments panel</b> (live Stripe) to see if a refund appears — this dialog can&apos;t tell you whether it does.</div>
       )}

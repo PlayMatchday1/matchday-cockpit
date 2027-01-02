@@ -14,6 +14,7 @@
  * Every instant here is TRUE UTC (activation, canceled_at, Stripe's dates, invoice dates) — none is a
  * match wall clock. They are printed in America/Chicago, never with a fixed offset. */
 
+import { NOT_CHECKABLE } from "./cityAccount";
 import { STRIKE_LIMIT } from "./playerLookupModel";
 import { compareCityLabels } from "./cityOrder";
 import { attemptsLabel, failureReason, type PastDue } from "./pastDue";
@@ -650,7 +651,7 @@ export function commentRefusal(next: string, stored: string | null): string | nu
  * `absent` is not a failure — there is no Stripe object to check (a comp, a strike fine, a comment). */
 export type FactState = "ok" | "bad" | "unknown" | "absent";
 export type Fact = { who: "MatchDay" | "Stripe"; state: FactState; text: string };
-export type StripeVerdict = "moved" | "unchanged" | "absent" | "unreadable";
+export type StripeVerdict = "moved" | "unchanged" | "absent" | "unreadable" | "elsewhere";
 
 export function twoFacts(
   action: "end" | "price" | "plan" | "fine" | "comment",
@@ -675,7 +676,9 @@ export function twoFacts(
       : { who: "MatchDay", state: "unknown", text: "Could not read the record back, so whether it changed is UNKNOWN. Check before trying again." };
 
   const st: Fact =
-    stripe === "absent"
+    stripe === "elsewhere"
+      ? { who: "Stripe", state: "unknown", text: NOT_CHECKABLE }
+    : stripe === "absent"
       ? { who: "Stripe", state: "absent", text:
           action === "fine" ? "No Stripe object: the fine is charged at the price current when a player pays"
           : action === "comment" ? "Nothing in Stripe"

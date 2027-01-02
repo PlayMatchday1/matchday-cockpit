@@ -3,6 +3,7 @@
 // labels its own window (Home has no month picker). Ran against prod before
 // shipping; see the ship report for query text + output.
 
+import { CITY_ACCOUNT_SELECT } from "./cityAccount";
 import { supabase } from "@/lib/supabase";
 import { RATES_FOR_SQL, type RollupRow } from "@/lib/revenueTxn";
 import { pagedRpc } from "@/lib/pagedRpc";
@@ -106,9 +107,9 @@ async function fetchRevenueGross(now = new Date()): Promise<number | null> {
 async function fetchActiveMembers(): Promise<number | null> {
   const rows = await pageAll<{
     status: string | null; price: number | null; member_email: string | null;
-    activation_date: string | null; canceled_at: string | null; city_identifier: string | null;
+    activation_date: string | null; canceled_at: string | null; city_identifier: string | null; city_account: string | null;
   }>((from, to) => supabase.from("mdapi_subscriptions")
-    .select("status,price,member_email,activation_date,canceled_at,city_identifier")
+    .select(`status,price,member_email,activation_date,canceled_at,city_identifier,${CITY_ACCOUNT_SELECT}`)
     .eq("status", "ACTIVE").order("membership_id").range(from, to)).catch(() => null);
   if (!rows) return null;
   return countActiveMembers(rows, new Date());

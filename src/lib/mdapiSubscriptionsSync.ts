@@ -94,6 +94,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getPacedClient, MatchdayApiError } from "./matchdayApi";
 import { withLogPatch } from "./syncLogging";
 import { breakerVerdict, loadBreakerInput } from "./subsBreaker";
+import { CITY_ACCOUNT_KEY, rowAccount, US_STRIPE_ACCOUNT_ID, stripeAccountOf } from "./cityAccount";
 
 const PAGE_LIMIT = 100;
 const UPSERT_BATCH = 500;
@@ -103,7 +104,7 @@ const UPSERT_BATCH = 500;
 // the ignored-filter dump (returns CANCELED + PAST_DUE rows).
 const STATUSES = ["ACTIVE", "CANCELED", "PAST_DUE"] as const;
 
-type CityRow = { abbr?: string };
+type CityRow = { abbr?: string; stripeAccountId?: number | null };
 
 type ApiSubRow = {
   membershipId?: number;
@@ -231,6 +232,9 @@ export async function syncMdapiSubscriptions(
   const cityAbbrs = cities
     .map((c) => c.abbr)
     .filter((a): a is string => typeof a === "string" && a.length > 0);
+  // THE CITY'S STRIPE ACCOUNT, stamped on every row's raw (lib/cityAccount), so a reader can leave a city
+  // on its own account out of the US numbers without knowing its name. A city without the setting is US.
+  const accountOf = new Map(cities.map((c) => [c.abbr ?? "", stripeAccountOf(c.stripeAccountId, c.abbr)]));
   if (cityAbbrs.length === 0) {
     throw new Error(
       "mdapi_subscriptions: /admin/cities returned no usable abbrs",
@@ -341,7 +345,7 @@ export async function syncMdapiSubscriptions(
             blockedActiveOverwrites++;
             continue;
           }
-          dedupedById.set(r.membershipId, mapToDbRow(r, cityAbbr, syncedAt));
+          dedupedById.set(r.membershipId, mapToDbRow(r, cityAbbr, syncedAt, accountOf.get(cityAbbr)));
         }
         // totalItems is broken on this endpoint — terminate on
         // partial-page only.
@@ -411,7 +415,10 @@ export async function syncMdapiSubscriptions(
   // refused a real end-of-period drop and stayed stuck, since it compared against a table it never let
   // change). A refused run writes nothing and its message starts with SYNC_BLOCKED_PREFIX.
   const inBasis = (s: string | null) => (current ? s === "ACTIVE" : s === "ACTIVE" || s === "PAST_DUE");
-  const breaker = breakerVerdict(await loadBreakerInput(supabase, current ? "current" : "full", dbRows.filter((r) => inBasis(r.status)).length));
+  // US MEMBERSHIPS ONLY, on both sides of the check: it asks US Stripe to explain a drop, and US Stripe
+  // knows nothing of a city on its own account, where a one-month pass ending is ordinary.
+  const isUs = (r: DbRow) => rowAccount({ city_account: (r.raw as Record<string, number>)[CITY_ACCOUNT_KEY], city_identifier: r.city_identifier }) === US_STRIPE_ACCOUNT_ID;
+  const breaker = breakerVerdict(await loadBreakerInput(supabase, current ? "current" : "full", dbRows.filter((r) => inBasis(r.status) && isUs(r)).length));
   if (breaker.blocked) {
     throw withLogPatch(new Error(`${breaker.message} (blockedActiveOverwrites this run=${blockedActiveOverwrites})`), { api_calls: client.calls });
   }
@@ -450,7 +457,7 @@ export async function syncMdapiSubscriptions(
   };
 }
 
-function mapToDbRow(r: ApiSubRow, cityAbbr: string, syncedAt: string): DbRow {
+export function mapToDbRow(r: ApiSubRow, cityAbbr: string, syncedAt: string, cityAccount?: number): DbRow {
   return {
     membership_id: r.membershipId as number,
     user_id: r.userId as number,
@@ -470,7 +477,7 @@ function mapToDbRow(r: ApiSubRow, cityAbbr: string, syncedAt: string): DbRow {
     suspended_to: r.suspendedTo ?? null,
     strike_points: r.strikePoints ?? null,
     absent_owed: r.absentOwed ?? null,
-    raw: r,
+    raw: { ...r, [CITY_ACCOUNT_KEY]: cityAccount ?? stripeAccountOf(null, cityAbbr) },
     synced_at: syncedAt,
   };
 }

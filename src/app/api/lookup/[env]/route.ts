@@ -24,6 +24,7 @@
 // guarded roster route (/api/matchday/{env}/roster/{matchId}) so there is ONE write
 // path with the EDIT MATCHES gate, deny-lists and recordWrite already on it.
 
+import { playerStripeAccount } from "@/lib/membershipRouteCommon";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { cityNameFor } from "@/lib/cityScope";
 import { CONFINED_CITY_ERROR, playerInConfinedScope } from "@/lib/cityConfinement";
@@ -172,6 +173,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
       const profile = await buildProfile({
         raw,
         listRow,
+        // The list row carries the home city; when that read failed, our copy answers (lib/cityAccount).
+        homeAccount: await playerStripeAccount(makeServerClient(), Number(id), { preferableCity: (listRow as Record<string, unknown> | null)?.preferableCity }).catch(() => null),
         mirrorRows,
         resolveActor: async (userId) => {
           const b = await apiGet<Record<string, unknown>>(env, `/admin/players/${userId}`).catch(() => null);

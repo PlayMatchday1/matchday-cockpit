@@ -164,7 +164,9 @@ export type HistoryRow = {
   where?: MatchWhere | null;
 };
 
-export type MatchWhere = { field: string | null; city: string | null; manager: string | null; coManaged: boolean };
+export type MatchWhere = { field: string | null; city: string | null; manager: string | null; coManaged: boolean;
+  /** The match city's Stripe account (lib/cityAccount): its price is in that account's currency. */
+  account?: number };
 
 export type MirrorRow = {
   matchId: number;

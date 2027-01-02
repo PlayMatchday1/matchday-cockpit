@@ -9,6 +9,7 @@
 //     through new Date() for display (wallClockWhen below). startDateUtc is a true instant and
 //     is used ONLY to order matches, never formatted.
 
+import { accountMoney } from "./cityAccount";
 import { WHATSAPP_WINDOW_MS } from "@/lib/crmWindow";
 import { isOverdue } from "@/lib/awaitingReply";
 
@@ -91,11 +92,11 @@ export { WHATSAPP_WINDOW_MS };
 
 // ── GIVE CREDIT ─────────────────────────────────────────────────────────────────────────────────
 export const CREDIT_PRESETS_CENTS = [500, 900, 1500] as const;
-/** Whole dollars without ".00" ("$9"), cents when there are any ("$9.50"). */
-export const dollars = (cents: number) => `$${cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)}`;
+/** In the player's own currency (lib/cityAccount). Whole dollars without ".00" ("$9"), cents when there are any ("$9.50"). */
+export const dollars = (cents: number, account?: number) => accountMoney(cents, account).replace(/\.00(?= |$)/, "");
 /** What validateAdjustment parses: a positive amount typed as dollars. */
 export const presetRaw = (cents: number) => (cents / 100).toFixed(2);
-export const creditReplyLine = (cents: number) => `${dollars(cents)} credit is on your account.`;
+export const creditReplyLine = (cents: number, account?: number) => `${dollars(cents, account)} credit is on your account.`;
 /** Appends the credit line to what is already in the box, on its own line; never replaces it. */
 export function appendLine(body: string, line: string): string {
   const b = body.replace(/\s+$/, "");

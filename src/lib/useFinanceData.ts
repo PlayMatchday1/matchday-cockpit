@@ -1,5 +1,6 @@
 "use client";
 
+import { CITY_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "./cityAccount";
 import { parsePaySchedule, parseRateDays, type DayRate, type PaySchedule } from "./venuePay";
 import { useEffect, useState } from "react";
 import { includedLinks } from "./venueLinkFilter";
@@ -716,7 +717,7 @@ async function load(quarter: QuarterInfo): Promise<void> {
         supabase
           .from("mdapi_subscriptions")
           .select(
-            "membership_id, city_member_slug, member_email, status, price, city_identifier, activation_date, canceled_at",
+            `membership_id, city_member_slug, member_email, status, price, city_identifier, activation_date, canceled_at, ${CITY_ACCOUNT_SELECT}`,
           )
           .order("membership_id"),
       ),
@@ -1071,6 +1072,7 @@ async function load(quarter: QuarterInfo): Promise<void> {
   //     CSV-era format used the same slug shape.
   const members: FinMember[] = [];
   for (const r of mbrRows) {
+    if (!isUsRow(r as CityAccountRow)) continue; // a city on its own Stripe account (lib/cityAccount)
     const city = cityFromAbbr(cleanTextNullable(r.city_identifier));
     if (!city) continue;
     members.push({

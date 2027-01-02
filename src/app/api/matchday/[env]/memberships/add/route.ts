@@ -19,7 +19,9 @@ import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { actionsFor, addApplied, addPathFor, COMP_ADD_ENABLED, COMP_DISABLED_REASON, type AddKind } from "@/lib/membershipAdminModel";
-import { isEnv, membershipOf, confinementRefusal, readPlayer } from "@/lib/membershipRouteCommon";
+import { isEnv, membershipOf, confinementRefusal, readPlayer, playerStripeAccount } from "@/lib/membershipRouteCommon";
+import { ADD_OFF_US, isUsAccount } from "@/lib/cityAccount";
+import { makeServerClient } from "@/lib/supabaseServer";
 import type { Change } from "@/lib/changeLogModel";
 import { errToResponse } from "@/lib/membershipRouteErrors";
 
@@ -69,6 +71,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
     const allowed = actionsFor(before);
     if (!allowed.add) {
       return Response.json({ error: "This player already holds a membership. End it before adding another." }, { status: 409 });
+    }
+
+    // THE FREE ADD MAKES A $0 SUBSCRIPTION ON THE US ACCOUNT. Not for a city on its own (lib/cityAccount).
+    if (!isUsAccount(await playerStripeAccount(makeServerClient(), playerId, playerRaw))) {
+      return Response.json({ error: ADD_OFF_US }, { status: 409 });
     }
 
     const path = addPathFor(playerId, kind);

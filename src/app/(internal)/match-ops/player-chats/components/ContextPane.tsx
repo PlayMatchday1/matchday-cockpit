@@ -24,6 +24,7 @@
  * draws the conclusion.
  */
 
+import { OTHER_ACCOUNT, accountDay, accountMoney, isUsAccount } from "@/lib/cityAccount";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { linkThreadToPlayer, THREAD_LINKED_EVENT } from "@/lib/crmLinkClient";
 import { freshAccessToken } from "@/lib/crmSession";
@@ -71,10 +72,12 @@ export type Profile = {
     level: number | null; registered: string | null; credits: number;
     status: "ok" | "suspended" | "expelled"; banReason: string | null; banExpiredAt: string | null;
     matchesPlayed: number; upcoming: number;
+    /** lib/cityAccount: the Stripe account, so the currency and the dates. */
+    account?: number;
   };
   membership: { status: string; number: string | null; since: string | null; renews: string | null; canceledAt: string | null; price: number | null; city: string | null;
     /** Both come from the same /api/lookup route (playerProfile.ts); optional so older fixtures still type. */
-    id?: number | null; statusRaw?: string | null } | null;
+    id?: number | null; statusRaw?: string | null; account?: number; oneMonth?: boolean } | null;
   matches: ProfileMatch[];
   strikes: { activeCount: number; limit: number; isSuspended: boolean; suspendedTo: string | null };
   accountHistory: { action: "suspend" | "expel"; reason: string | null; when: string | null; until: string | null; by: string | null }[];
@@ -85,7 +88,7 @@ export type ContextResponse = {
     email?: string | null; } | null;
   recent_matches: RecentMatch[];
   profile: Profile | null;
-  payments: { ok: true; result: { rows: PaymentRow[]; customerMatched: boolean } } | { ok: false; error: string } | null;
+  payments: { ok: true; result: { rows: PaymentRow[]; customerMatched: boolean } } | { ok: false; error: string; kind?: string } | null;
 };
 type SearchRow = { id: number; name: string; email: string | null; phone: string | null; city: string | null };
 
@@ -94,6 +97,9 @@ const TONE_COLOR: Record<Tone, string> = { plain: MUTED, amber: "#8a6300", red: 
 /* NEITHER CANCELLATION IS RED. "He cancelled" is amber — it may carry a strike. "We cancelled" is
  * informational: he did nothing wrong, and it is the row an operator points at about money. */
 export const PANE_TONE: Record<MatchTone, Tone> = { plain: "plain", amber: "amber", info: "info" };
+
+/** A membership date: the member's own calendar off the US account, and as it always printed on it. */
+export const memDay = (iso: string | null, account?: number): string => (isUsAccount(account) ? dayOf(iso) : accountDay(iso, account));
 
 export async function authFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = await freshAccessToken();
@@ -180,6 +186,7 @@ export default function ContextPane({ threadId, phone, playerId, onClose }: {
    * them; when they lived here, the pane could show a match the full page could not, and the
    * pane's own footer button sent the operator to that page. */
   const history = prof?.matches ?? [];
+  const payKind = data?.payments && !data.payments.ok ? data.payments.kind ?? null : null;
   const payError = data?.payments && !data.payments.ok ? data.payments.error : null;
 
   const cityCode = mirror?.preferable_city_normalized || null;
@@ -282,7 +289,7 @@ export default function ContextPane({ threadId, phone, playerId, onClose }: {
               inbox. No no-shows: nearly always zero, and it earns nothing in a strip this narrow. */}
           <div className="grid grid-cols-3 border-b" data-testid="ctx-headline" style={{ borderColor: LINE }}>
             {([
-              ["credits", credits == null ? "—" : fmtUsd(credits)],
+              ["credits", credits == null ? "—" : accountMoney(credits, prof?.player.account)],
               // The API's played count, so the headline agrees with Player Lookup. The merged list
               // below adds only matches the API omits, and it omits none that were PLAYED.
               ["played", prof ? String(prof.player.matchesPlayed) : "—"],
@@ -308,8 +315,8 @@ export default function ContextPane({ threadId, phone, playerId, onClose }: {
 
           {prof && (
             <>
-              <Section id="credits" summary={creditsSummary(credits)} open={open.credits} onToggle={toggle}>
-                <CreditBox playerId={prof.player.id} playerName={prof.player.name} balanceCents={credits ?? 0}
+              <Section id="credits" summary={creditsSummary(credits, prof.player.account)} open={open.credits} onToggle={toggle}>
+                <CreditBox playerId={prof.player.id} playerName={prof.player.name} balanceCents={credits ?? 0} account={prof.player.account}
                   canCredit={canCredit} onBalance={setLiveCredits} />
               </Section>
 
@@ -333,16 +340,16 @@ export default function ContextPane({ threadId, phone, playerId, onClose }: {
                 {!prof.membership ? <Empty>Pays per match. Nothing to renew, nothing to cancel.</Empty> : (
                   <>
                     <Fact k="Status" v={prof.membership.canceledAt ? `${prof.membership.status} at MatchDay` : prof.membership.status} />
-                    {prof.membership.since && <Fact k="Since" v={dayOf(prof.membership.since)} />}
-                    {prof.membership.canceledAt && <Fact k="Cancelled" v={dayOf(prof.membership.canceledAt)} />}
-                    {prof.membership.renews && <Fact k={prof.membership.canceledAt ? "Ends" : "Renews"} v={dayOf(prof.membership.renews)} />}
-                    {prof.membership.price != null && <Fact k="Price" v={fmtUsd(prof.membership.price)} />}
+                    {prof.membership.since && <Fact k="Since" v={memDay(prof.membership.since, prof.membership.account)} />}
+                    {prof.membership.canceledAt && <Fact k="Cancelled" v={memDay(prof.membership.canceledAt, prof.membership.account)} />}
+                    {prof.membership.renews && <Fact k={prof.membership.canceledAt || prof.membership.oneMonth ? "Ends" : "Renews"} v={memDay(prof.membership.renews, prof.membership.account)} />}
+                    {prof.membership.price != null && <Fact k="Price" v={accountMoney(prof.membership.price, prof.membership.account)} />}
                   </>
                 )}
               </Section>
 
-              <Section id="payments" summary={paymentsSummary(payRows, payError)} open={open.payments} onToggle={toggle}>
-                {payError && <Empty>{payError} Nothing was retried.</Empty>}
+              <Section id="payments" summary={paymentsSummary(payRows, payError, payKind)} open={open.payments} onToggle={toggle}>
+                {payError && <Empty>{payError}{payKind === OTHER_ACCOUNT ? "" : " Nothing was retried."}</Empty>}
                 {!payError && (payRows?.length ?? 0) === 0 && <Empty>No charges on file for this account.</Empty>}
                 {(payRows ?? []).slice(0, 8).map((r) => (
                   <Line key={r.id}
@@ -436,16 +443,17 @@ export function Line({ left, sub, right, tone }: { left: string; sub: string; ri
  * this inbox. Every guard the Player Lookup panel carries comes with it, unchanged: a reason is
  * required, the amount is capped, one attempt with no retry on any outcome, and the route re-checks
  * the permission and the balance server-side against a fresh read. */
-export function CreditBox({ playerId, playerName, balanceCents, canCredit, onBalance }: {
-  playerId: number | null; playerName: string; balanceCents: number; canCredit: boolean; onBalance: (c: number) => void;
+export function CreditBox({ playerId, playerName, balanceCents, account, canCredit, onBalance }: {
+  playerId: number | null; playerName: string; balanceCents: number; account?: number; canCredit: boolean; onBalance: (c: number) => void;
 }) {
+  const money = useCallback((cents: number) => accountMoney(cents, account), [account]);
   const [amt, setAmt] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [res, setRes] = useState<{ verdict: string; text: string } | null>(null);
 
-  const v = validateAdjustment({ raw: amt, reason, beforeCents: balanceCents, playerName, canEdit: canCredit });
+  const v = validateAdjustment({ raw: amt, reason, beforeCents: balanceCents, playerName, canEdit: canCredit, money });
   const shown = v.errors.filter((e) => e !== REASON_REQUIRED || attempted);
 
   const apply = useCallback(async () => {
@@ -465,21 +473,21 @@ export function CreditBox({ playerId, playerName, balanceCents, canCredit, onBal
       if (!r.ok) { setRes({ verdict: j.outcome === "UNKNOWN" ? "UNKNOWN" : "FAILED", text: String(j.error ?? `HTTP ${r.status}`) }); return; }
       if (typeof j.balanceCents === "number") onBalance(j.balanceCents);
       if (j.landed) {
-        setRes({ verdict: "LANDED", text: `Balance is now ${fmtUsd(j.balanceCents)}. Logged with your reason.` });
+        setRes({ verdict: "LANDED", text: `Balance is now ${money(j.balanceCents)}. Logged with your reason.` });
         setAmt(""); setReason(""); setAttempted(false);
       } else {
-        setRes({ verdict: "NOT APPLIED", text: `The server accepted the write but a re-read shows ${fmtUsd(j.balanceCents)}. Nothing was retried.` });
+        setRes({ verdict: "NOT APPLIED", text: `The server accepted the write but a re-read shows ${money(j.balanceCents)}. Nothing was retried.` });
       }
     } catch (e) {
       setRes({ verdict: "UNKNOWN", text: `${e instanceof Error ? e.message : String(e)} — it may or may not have landed. Nothing was retried.` });
     } finally { setBusy(false); }
-  }, [v.ok, v.deltaCents, busy, playerId, balanceCents, reason, onBalance]);
+  }, [v.ok, v.deltaCents, busy, playerId, balanceCents, reason, onBalance, money]);
 
   return (
     <div data-testid="ctx-credit">
       <div className="flex items-baseline justify-between gap-3 pb-2">
         <span className="text-[11px] font-semibold" style={{ color: FAINT }}>Balance</span>
-        <span className="text-[13px] font-[760]" data-testid="ctx-credit-balance" data-cents={balanceCents} style={{ color: INK }}>{fmtUsd(balanceCents)}</span>
+        <span className="text-[13px] font-[760]" data-testid="ctx-credit-balance" data-cents={balanceCents} style={{ color: INK }}>{money(balanceCents)}</span>
       </div>
       {!canCredit ? (
         <p className="text-[11.5px]" data-testid="ctx-credit-locked" style={{ color: MUTED }}>

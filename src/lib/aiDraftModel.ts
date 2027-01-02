@@ -17,6 +17,8 @@
 // startDate, which is LOCAL WALL CLOCK wearing a "Z" (see CLAUDE.md) — it is formatted with
 // timeZone "UTC" so the wall clock prints as written, never re-shifted.
 
+import { OFF_US_FOR_MODEL } from "@/lib/aiDraftOffUs";
+import { accountMoney, isUsAccount } from "@/lib/cityAccount";
 import { whatsappWindowExpired } from "@/lib/crmWindow";
 import { cancelPolicyFor, MEMBERSHIP_POLICY_WORDS } from "@/lib/membershipCancelRule";
 export { cancelPolicyFor, LAST_FREE_CANCEL_DAY, type CancelPolicy } from "@/lib/membershipCancelRule";
@@ -216,6 +218,8 @@ export type DraftContextIn = {
   confirmed?: boolean;
   /** How many accounts carry this phone, when known. */
   accountCount?: number | null;
+  /** The Stripe account of this player, or of the city this chat is about (lib/cityAccount). Omitted = US. */
+  stripeAccount?: number;
   /** The player's city code (ATX, HOU, WAW...), for their time zone and the city schedule. */
   cityCode?: string | null;
   firstName: string | null;
@@ -291,6 +295,11 @@ export const isMemberNow = (c: Pick<DraftContextIn, "isMember" | "membership">) 
   c.isMember === true || (c.membership != null && /active|added_from_admin/i.test(c.membership.status ?? "") && !c.membership.canceledAt);
 
 export function buildDraftContext(c: DraftContextIn) {
+  /* ANOTHER STRIPE ACCOUNT (Ryan, 2027-01-01): no US rule, billing date or dollar leaves for the model. The
+   * extra field is there only for them, so a US player's context is exactly what it was. */
+  const offUs = !isUsAccount(c.stripeAccount);
+  const rule = offUs ? null : cancelPolicyFor(null, c.nowMs ?? Date.now());
+  const offUsNote = offUs ? { membership_billing: OFF_US_FOR_MODEL } : {};
   if (!accountConfirmed(c)) {
     // Built from nothing but the two flags: a field not named here cannot leave for the API.
     return {
@@ -313,7 +322,8 @@ export function buildDraftContext(c: DraftContextIn) {
       receipts: c.receipts ? receiptsForModel({ kind: "person", reason: RECEIPT_NO_ACCOUNT }) : null,
       // THE RULE IS NOT AN ACCOUNT FACT (Ryan, 2026-11-29): the membership cancel rule worked out from
       // today, the same for everyone, so a policy question gets real dates without an account.
-      membership_rule_today: cancelPolicyFor(null, c.nowMs ?? Date.now()),
+      membership_rule_today: rule,
+      ...offUsNote,
     };
   }
   const member = isMemberNow(c);
@@ -331,13 +341,13 @@ export function buildDraftContext(c: DraftContextIn) {
       ? {
           status: c.membership.status,
           since: dateOnly(c.membership.since, "UTC"),
-          next_charge: dateOnly(c.membership.renews, "UTC"),
+          next_charge: offUs ? null : dateOnly(c.membership.renews, "UTC"),
           cancelled_on: dateOnly(c.membership.canceledAt, "America/Chicago"),
-          price: usd(c.membership.price),
-          cancel_policy: cancelPolicyFor(c.membership.canceledAt, c.nowMs),
+          price: offUs ? null : usd(c.membership.price),
+          cancel_policy: offUs ? null : cancelPolicyFor(c.membership.canceledAt, c.nowMs),
         }
       : null,
-    credit_balance: usd(c.creditsCents),
+    credit_balance: offUs && c.creditsCents != null ? accountMoney(c.creditsCents, c.stripeAccount) : usd(c.creditsCents),
     matches_played: c.linked ? c.matchesPlayed : null,
     courtesy_credit_eligible: courtesyEligible,
     strikes: c.strikes,
@@ -364,7 +374,8 @@ export function buildDraftContext(c: DraftContextIn) {
       cancel_reason: m.cancelReason && (m.state === "club_cancelled" || m.state === "both_cancelled") ? CANCEL_REASON_WORDS[m.cancelReason] ?? null : null,
     })),
     recorded_fields: c.recordedFields ?? [],
-    membership_rule_today: cancelPolicyFor(null, c.nowMs ?? Date.now()),
+    membership_rule_today: rule,
+      ...offUsNote,
     city_unknown: c.cityUnknown === true,
     known_cities: c.knownCities ?? [],
     payment_rule: c.paymentRule ?? "unknown",
@@ -1397,6 +1408,7 @@ export function statesAccountFact(reply: string, allowedDates: readonly string[]
 /** The membership rule's dates for today, which any player may be told. */
 export function ruleDates(c: Pick<DraftContext, "membership_rule_today">): string[] {
   const p = c.membership_rule_today;
+  if (!p) return [];
   return p ? [p.charge_date, p.last_day_to_play, p.cancel_by, p.skips_charge_on].filter((x): x is string => !!x) : [];
 }
 

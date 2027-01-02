@@ -23,6 +23,7 @@
  * A refused run's message starts with SYNC_BLOCKED_PREFIX, which is how the Members by City banner and
  * the push (lib/subsBlockedAlert.ts) recognise it. */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { CITY_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "./cityAccount";
 
 export const SYNC_BLOCKED_PREFIX = "Blocked by safety check: ";
 /** The old wording, still in the log for the 2026-12-01 runs. */
@@ -69,9 +70,10 @@ export async function loadBreakerInput(sb: SupabaseClient, mode: "full" | "curre
   const basis = mode === "current" ? ["ACTIVE"] : ["ACTIVE", "PAST_DUE"];
   const held: { membership_id: number }[] = [];
   for (let off = 0; ; off += 1000) {
-    const { data, error } = await sb.from("mdapi_subscriptions").select("membership_id").in("status", basis).order("membership_id").range(off, off + 999);
+    const { data, error } = await sb.from("mdapi_subscriptions").select(`membership_id, city_identifier, ${CITY_ACCOUNT_SELECT}`).in("status", basis).order("membership_id").range(off, off + 999);
     if (error) throw new Error(`mdapi_subscriptions: safety check could not read the table, refusing to write blind: ${error.message}`);
-    held.push(...((data ?? []) as { membership_id: number }[]));
+    // US rows only, like the count it is compared with (lib/cityAccount).
+    held.push(...((data ?? []) as unknown as ({ membership_id: number } & CityAccountRow)[]).filter(isUsRow));
     if ((data ?? []).length < 1000) break;
   }
   const ids = held.map((r) => Number(r.membership_id));

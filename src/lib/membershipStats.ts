@@ -1,3 +1,4 @@
+import { isUsRow } from "./cityAccount";
 import type { FinMember } from "./useFinanceData";
 import { cityFromAbbr } from "./cityMap";
 
@@ -39,7 +40,10 @@ export type MemberLike = Pick<
 export function memberLikeFromSubscription(r: {
   status?: string | null; price?: number | null; member_email?: string | null;
   activation_date?: string | null; canceled_at?: string | null; city_identifier?: string | null;
+  city_account?: string | number | null;
 }): MemberLike | null {
+  // A CITY ON ITS OWN STRIPE ACCOUNT IS NOT A US MEMBER, mapped city or not (lib/cityAccount).
+  if (!isUsRow(r)) return null;
   const city = cityFromAbbr(r.city_identifier ?? null);
   if (!city) return null;
   return {

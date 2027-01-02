@@ -71,7 +71,10 @@ export type Validation = {
 // rather than by prose. It used to add "— it is written to the change log with the amount."
 export const REASON_REQUIRED = "A reason is required";
 
-export function validateAdjustment(input: { raw: string; reason: string; beforeCents: number; playerName: string; canEdit: boolean }): Validation {
+export function validateAdjustment(input: { raw: string; reason: string; beforeCents: number; playerName: string; canEdit: boolean;
+  /** The player's own currency (lib/cityAccount accountMoney). Dollars when not given. */
+  money?: (cents: number) => string }): Validation {
+  const fmt = input.money ?? fmtUsd;
   const errors: string[] = [];
   const parsed = parseAdjustment(input.raw);
   const delta = parsed.ok ? parsed.cents : null;
@@ -84,7 +87,7 @@ export function validateAdjustment(input: { raw: string; reason: string; beforeC
 
   if (delta != null && Math.abs(delta) > MAX_ADJUSTMENT_CENTS) {
     errors.push(
-      `${fmtUsd(Math.abs(delta))} is over the ${fmtUsd(MAX_ADJUSTMENT_CENTS)} limit for a single adjustment. ` +
+      `${fmt(Math.abs(delta))} is over the ${fmt(MAX_ADJUSTMENT_CENTS)} limit for a single adjustment. ` +
       `This is a typo guard, not a permission: if you mean it, do it in two steps and both will be logged.`);
   }
   if (!input.canEdit) errors.push("You do not hold EDIT CREDITS. This is granted separately from Match Ops.");
@@ -94,11 +97,11 @@ export function validateAdjustment(input: { raw: string; reason: string; beforeC
   // negative balance, and the only way to learn more would be to write one, which is not a probe
   // anyone should run against a real person. So Clubhouse refuses to be the thing that finds out.
   if (after != null && after < 0) {
-    errors.push(`That would take the balance to ${fmtUsd(after)}. Clubhouse does not send a negative balance — whether the API would accept one is untested, and this is not the place to find out.`);
+    errors.push(`That would take the balance to ${fmt(after)}. Clubhouse does not send a negative balance — whether the API would accept one is untested, and this is not the place to find out.`);
   }
 
   const consequence = delta == null || after == null ? null
-    : `${input.playerName}'s balance goes from ${fmtUsd(input.beforeCents)} to ${fmtUsd(after)}.`;
+    : `${input.playerName}'s balance goes from ${fmt(input.beforeCents)} to ${fmt(after)}.`;
 
   return {
     ok: errors.length === 0 && delta != null,
@@ -112,11 +115,11 @@ export function validateAdjustment(input: { raw: string; reason: string; beforeC
 // re-reads immediately before writing and calls this; a mismatch ABORTS. It does not re-base the
 // delta onto the new figure and carry on — the operator decided on a number they were shown, and
 // the honest response is to tell them what changed, not to quietly act on different facts.
-export function raceCheck(expectedBeforeCents: number, freshBeforeCents: number): { ok: true } | { ok: false; error: string } {
+export function raceCheck(expectedBeforeCents: number, freshBeforeCents: number, fmt: (cents: number) => string = fmtUsd): { ok: true } | { ok: false; error: string } {
   if (expectedBeforeCents === freshBeforeCents) return { ok: true };
   return {
     ok: false,
-    error: `Aborted — nothing was sent. The balance changed from ${fmtUsd(expectedBeforeCents)} to ${fmtUsd(freshBeforeCents)} ` +
+    error: `Aborted — nothing was sent. The balance changed from ${fmt(expectedBeforeCents)} to ${fmt(freshBeforeCents)} ` +
       `between the screen loading and this click. Re-enter the adjustment against the new figure if you still want it.`,
   };
 }

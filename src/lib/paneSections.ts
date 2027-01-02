@@ -28,6 +28,7 @@ export const SECTION_LABEL: Record<SectionId, string> = {
   account: "Account history",
 };
 
+import { OTHER_ACCOUNT, accountDay, accountMoney, isUsAccount } from "@/lib/cityAccount";
 import { isCancelled, type MatchState } from "@/lib/matchHistory";
 
 const usd = (cents: number | null | undefined): string =>
@@ -60,8 +61,8 @@ export function readSectionState(raw: string | null): Record<SectionId, boolean>
 // The summaries, each over its own section's data
 // ---------------------------------------------------------------------------
 
-export const creditsSummary = (cents: number | null): Summary =>
-  ({ text: usd(cents), tone: "plain" });
+export const creditsSummary = (cents: number | null, account?: number): Summary =>
+  ({ text: isUsAccount(account) ? usd(cents) : accountMoney(cents, account), tone: "plain" });
 
 export type MatchLike = { state: MatchState };
 
@@ -79,18 +80,24 @@ export function matchesSummary(matches: readonly MatchLike[]): Summary {
   return { text: parts.join(" · "), tone: "plain" };
 }
 
-export type MembershipLike = { status: string; canceledAt: string | null; renews: string | null } | null;
+export type MembershipLike = { status: string; canceledAt: string | null; renews: string | null;
+  /** lib/cityAccount. Absent = the US account. */
+  account?: number; oneMonth?: boolean } | null;
 
 /** currentPeriodEnd is a boundary (…T04:59:59Z = the last second of the month in Central), so it
  *  prints in UTC — the date the API and Stripe both name. canceledAt is a true instant and prints
  *  in Central. The membership card on Player Lookup makes exactly the same split. */
-const dayUTC = (iso: string | null) => iso && Number.isFinite(Date.parse(iso))
+const dayUTC_ = (iso: string | null) => iso && Number.isFinite(Date.parse(iso))
   ? new Date(Date.parse(iso)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : null;
-const dayCT = (iso: string | null) => iso && Number.isFinite(Date.parse(iso))
+const dayCT_ = (iso: string | null) => iso && Number.isFinite(Date.parse(iso))
   ? new Date(Date.parse(iso)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }) : null;
 
 export function membershipSummary(m: MembershipLike, nowMs = Date.now()): Summary {
   if (!m) return { text: "Not a member", tone: "plain" };
+  // Off the US account the member's own dates, on their own calendar; never the UTC reading of the 1st.
+  const off = !isUsAccount(m.account);
+  const dayUTC = (iso: string | null) => (off ? accountDay(iso, m.account) : dayUTC_(iso));
+  const dayCT = (iso: string | null) => (off ? accountDay(iso, m.account) : dayCT_(iso));
   if (m.canceledAt) {
     const runsTo = m.renews && Date.parse(m.renews) > nowMs ? dayUTC(m.renews) : null;
     // AMBER, NOT RED. A cancellation is worth a look; nothing is wrong with the account.
@@ -98,12 +105,13 @@ export function membershipSummary(m: MembershipLike, nowMs = Date.now()): Summar
   }
   const st = (m.status || "").toLowerCase();
   if (st.includes("past") || st.includes("due") || st.includes("unpaid")) return { text: "Past due", tone: "red" };
-  return { text: m.renews ? `Member · renews ${dayUTC(m.renews)}` : "Member", tone: "plain" };
+  return { text: m.renews ? `Member · ${m.oneMonth ? "runs to" : "renews"} ${dayUTC(m.renews)}` : "Member", tone: "plain" };
 }
 
 export type PaymentLike = { status: string; amount: number; isMembership: boolean };
 
-export function paymentsSummary(rows: readonly PaymentLike[] | null, error?: string | null): Summary {
+export function paymentsSummary(rows: readonly PaymentLike[] | null, error?: string | null, kind?: string | null): Summary {
+  if (kind === OTHER_ACCOUNT) return { text: "Could not be checked from here", tone: "plain" };
   if (error) return { text: "Could not read Stripe", tone: "amber" };
   if (!rows || rows.length === 0) return { text: "Nothing on file", tone: "plain" };
   const n = (s: string) => rows.filter((r) => r.status === s).length;

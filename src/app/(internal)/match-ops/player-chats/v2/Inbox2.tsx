@@ -457,7 +457,7 @@ export default function Inbox2({ onUseOld }: { onUseOld: () => void }) {
                 {holdLine}
                 {creditOpen && prof?.player.id != null ? (
                   <GiveCreditPanel playerId={prof.player.id} playerName={prof.player.name} firstName={firstName}
-                    balanceCents={ctx.credits ?? 0} canCredit={canCredit} onBalance={ctx.setLiveCredits}
+                    balanceCents={ctx.credits ?? 0} account={prof.player.account} canCredit={canCredit} onBalance={ctx.setLiveCredits}
                     onAddLine={(line) => setDraft(selectedId, appendLine(drafts[selectedId] ?? "", line))}
                     onClose={() => setCreditOpen(false)} />
                 ) : null}

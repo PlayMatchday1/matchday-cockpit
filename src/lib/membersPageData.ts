@@ -1,3 +1,4 @@
+import { CITY_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "./cityAccount";
 import "server-only";
 /* THE MEMBERS PAGE'S READS. Server only. Every decision lives in membersPageModel.ts; this file
  * only fetches and normalises.
@@ -34,6 +35,7 @@ type MirrorRow = {
   status: string | null; price: number | null; activation_date: string | null; canceled_at: string | null;
   cancel_reason: string | null; comment: string | null; suspended_to: string | null;
   strike_points: number | null; absent_owed: number | null; synced_at: string | null;
+  city_account?: string | null;
 };
 const MIRROR_COLS = "membership_id,user_id,city_identifier,city_member_slug,member_email,first_name,last_name,phone_number,status,price,activation_date,canceled_at,cancel_reason,comment,suspended_to,strike_points,absent_owed,synced_at";
 
@@ -67,10 +69,10 @@ const cache = new Map<string, { at: number; rows: MemberRow[]; syncedAt: string 
 export async function loadMemberRows(env: MatchdayEnv, sb: SupabaseClient, fresh = false): Promise<{ rows: MemberRow[]; syncedAt: string | null; source: "mirror" | "staging-api" }> {
   const hit = cache.get(env);
   if (!fresh && hit && Date.now() - hit.at < CACHE_MS) return { rows: hit.rows, syncedAt: hit.syncedAt, source: env === "production" ? "mirror" : "staging-api" };
-  let rows: MemberRow[]; let syncedAt: string | null = null;
+  let rows: MemberRow[]; const offUs = new Set<number>(); let syncedAt: string | null = null;
   if (env === "production") {
     const [raw, pd, ends] = await Promise.all([
-      selectAll<MirrorRow>(() => sb.from("mdapi_subscriptions").select(MIRROR_COLS).order("membership_id")),
+      selectAll<MirrorRow>(() => sb.from("mdapi_subscriptions").select(`${MIRROR_COLS},${CITY_ACCOUNT_SELECT}`).order("membership_id")),
       loadPastDue(sb, fresh),
       loadPastEnds(sb),
     ]);
@@ -85,14 +87,19 @@ export async function loadMemberRows(env: MatchdayEnv, sb: SupabaseClient, fresh
       const g = endGuardedStatus(corrected.status, end);
       return end ? { ...corrected, status: g.status, endedPending: g.endedPending, endedAt: end } : corrected;
     });
+    for (const r of raw) if (!isUsRow(r)) offUs.add(Number(r.membership_id));
     for (const r of raw) if (r.synced_at && (!syncedAt || r.synced_at > syncedAt)) syncedAt = r.synced_at;
   } else {
     rows = await walkStagingList(env);
+    for (const r of rows) if (!isUsRow({ city_identifier: r.city })) offUs.add(r.membershipId);
     syncedAt = new Date().toISOString();
   }
   // @matchday.com accounts are fake players with $0 memberships kept only for the gold badge; they
   // are not members (Ryan, 2026-11-16). Dropped here, so no tab, search, count, CSV or panel sees them.
-  rows = rows.filter((r) => !isFakeAccountEmail(r.email));
+  // A MEMBERSHIP IN A CITY ON ITS OWN STRIPE ACCOUNT IS NOT ON THIS PAGE (Ryan, 2027-01-01): every price,
+  // date and Stripe fact here is the US account's. Same place, so it is out of every tab, search, count,
+  // CSV and panel too (lib/cityAccount).
+  rows = rows.filter((r) => !isFakeAccountEmail(r.email) && !offUs.has(r.membershipId));
   cache.set(env, { at: Date.now(), rows, syncedAt });
   return { rows, syncedAt, source: env === "production" ? "mirror" : "staging-api" };
 }

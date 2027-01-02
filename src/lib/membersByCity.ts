@@ -47,6 +47,7 @@
  * Never share a date helper between this file and anything match-shaped.
  */
 
+import { isUsRow } from "./cityAccount";
 import { cityFromAbbr } from "./cityMap";
 import { PAID_MEMBER_EXCLUDES, isPaidExternalMember, memberLikeFromSubscription, parseMemberDate } from "./membershipStats";
 import { BUSINESS_TZ } from "./businessHours";
@@ -87,6 +88,8 @@ export type SubscriptionRow = {
   activation_date?: string | null;
   canceled_at?: string | null;
   city_identifier?: string | null;
+  /** The city's Stripe account setting (lib/cityAccount), read with CITY_ACCOUNT_SELECT. */
+  city_account?: string | number | null;
 };
 
 export type MixEntry = {
@@ -293,10 +296,13 @@ function makeRow(code: string, people: readonly Person[], cutoffYmd: string, fai
  * due; one Stripe stopped retrying is counted in Retries ended. Without `pastDue` (or for an id it does
  * not carry) the mirror's status stands, exactly as before. A person is in at most one of the three. */
 export function buildMembersByCity(
-  rows: readonly SubscriptionRow[],
+  allRows: readonly SubscriptionRow[],
   dates: ReportDates,
   pastDue: ReadonlyMap<number, PastDueLite> = new Map(),
 ): MembersByCityTable {
+  // US MEMBERSHIPS ONLY (lib/cityAccount), before anything else: collapseToPeople gives an unmapped city a
+  // stand-in US one, so a city on its own account would otherwise land in the unassigned line.
+  const rows = allRows.filter(isUsRow);
   const pdOf = (r: SubscriptionRow) => (r.membership_id == null ? undefined : pastDue.get(Number(r.membership_id)));
   const corrected = rows.map((r) => {
     const pd = pdOf(r);

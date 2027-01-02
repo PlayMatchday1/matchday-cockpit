@@ -1,3 +1,4 @@
+import { CITY_ACCOUNT_SELECT } from "./cityAccount";
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { supabase as defaultClient } from "./supabase";
 import { selectAll } from "./supabasePagination";
@@ -62,6 +63,7 @@ export async function refreshMembershipSnapshots(opts: {
     activation_date: string | null;
     canceled_at: string | null;
     city_identifier: string | null;
+    city_account: string | null;
   };
 
   const [rawMembers, joinedMatches] = await Promise.all([
@@ -71,7 +73,7 @@ export async function refreshMembershipSnapshots(opts: {
       sb
         .from("mdapi_subscriptions")
         .select(
-          "status, price, member_email, activation_date, canceled_at, city_identifier",
+          `status, price, member_email, activation_date, canceled_at, city_identifier, ${CITY_ACCOUNT_SELECT}`,
         )
         .order("membership_id"),
     ),

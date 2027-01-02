@@ -14,7 +14,7 @@ import AssignDropdown from "../components/AssignDropdown";
 import type { Assignee } from "@/components/AssigneeChip";
 import { CopyPhoneInline } from "@/components/CopyPhone";
 import { channelDisplay, type CrmChannel } from "@/components/ChannelChip";
-import { fmtUsd } from "@/lib/creditsModel";
+import { accountMoney } from "@/lib/cityAccount";
 import { matchLine, shortStamp, ymdIn, type Item, type MatchInfo } from "@/lib/appActivity";
 import { zoneOfCity } from "@/lib/matchTimezone";
 import { activityLine, initials, membershipLevel, nextMatch, wallClockWhen } from "@/lib/inbox2Model";
@@ -128,7 +128,7 @@ export default function PlayerStrip({
 
       <div className="flex items-center gap-2">
         <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto [scrollbar-width:none]" data-testid="strip-chips">
-          <Chip k="Credits" v={ctx.credits == null ? "—" : fmtUsd(ctx.credits)} />
+          <Chip k="Credits" v={ctx.credits == null ? "—" : accountMoney(ctx.credits, ctx.data?.profile?.player.account)} />
           <Chip k="Played" v={prof ? String(prof.player.matchesPlayed) : "—"} />
           <Chip k="Strikes" v={prof ? `${prof.strikes.activeCount} of ${prof.strikes.limit}` : "—"} />
           <Chip k="Membership" v={prof ? (prof.membership ? prof.membership.status : "None") : "—"} />

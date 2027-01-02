@@ -41,6 +41,8 @@
 // "Cancelled on …" notice when an active member has scheduled their
 // membership to end.
 
+import { playerStripeAccount } from "@/lib/membershipRouteCommon";
+import { OTHER_ACCOUNT, PAYMENTS_NOT_CHECKABLE, isUsAccount } from "@/lib/cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { assertThreadInScope } from "@/lib/crmScope";
 import { authenticateCrm } from "@/lib/crmAuth";
@@ -185,7 +187,7 @@ async function getRoute(req: Request, ctx: RouteCtx) {
    * different gate. Serving the profile without the same check would make the chat pane a way
    * around the refusal on the page. */
   let profile: PlayerProfile | null = null;
-  let payments: { ok: true; result: PaymentsResult } | { ok: false; error: string } | null = null;
+  let payments: { ok: true; result: PaymentsResult } | { ok: false; error: string; kind?: string } | null = null;
   if (thread.player_id != null) {
     const [rawRes, listRes] = await Promise.allSettled([
       apiGet<Record<string, unknown>>(ENV, `/admin/players/${thread.player_id}`),
@@ -209,7 +211,13 @@ async function getRoute(req: Request, ctx: RouteCtx) {
     /* STRIPE FIRST, so the charges can go on the rows in the same pass. It fails on its own: a
      * Stripe outage costs the Payments section and the money on each row, not the pane. */
     const emailForStripe = (player?.email ?? null) as string | null;
-    try {
+    // A player on another Stripe account is never looked up in US Stripe (lib/cityAccount).
+    const pcity = ((listRow ?? {}) as Record<string, unknown>).preferableCity;
+    const rawD = (raw && typeof raw === "object" && "data" in raw ? raw.data : raw) as Record<string, unknown> | null;
+    const account = await playerStripeAccount(supabase, thread.player_id as number, { ...(rawD ?? {}), ...(pcity ? { preferableCity: pcity } : {}) }).catch(() => null);
+    if (account == null) payments = { ok: false, error: "Stripe could not be read right now." };
+    else if (!isUsAccount(account)) payments = { ok: false, error: PAYMENTS_NOT_CHECKABLE, kind: OTHER_ACCOUNT };
+    else try {
       payments = { ok: true, result: await fetchPlayerPayments(emailForStripe, String(thread.player_id)) };
     } catch (e) {
       console.error("[crm:threads.context] payments read failed", e instanceof Error ? e.message.slice(0, 120) : e);
@@ -219,7 +227,7 @@ async function getRoute(req: Request, ctx: RouteCtx) {
     if (raw) {
       try {
         profile = await buildProfile({
-          raw, listRow,
+          raw, listRow, homeAccount: account,
           mirrorRows,
           charges: payments.ok ? payments.result.rows : null,
           resolveActor: async (userId) => {

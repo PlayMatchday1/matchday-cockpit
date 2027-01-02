@@ -9,9 +9,8 @@
  * WAITING IS NOT A MATCH. paidStatus WAITING is a checkout that never settled (CLAUDE.md, the
  * roster population). It is not played and not upcoming; the page shows it only under All. */
 
+import { accountMoney } from "@/lib/cityAccount";
 import type { HistoryRow } from "@/lib/matchHistory";
-
-const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
 
 export const isUnfinished = (r: Pick<HistoryRow, "paidStatus">): boolean => r.paidStatus === "WAITING";
 
@@ -25,11 +24,13 @@ export function promoLabel(code: string): string {
   return c;
 }
 
-export type PaidRow = Pick<HistoryRow, "price" | "credit" | "charge" | "paidStatus" | "isFirstMatch" | "promoCode" | "promocodeId" | "refunded">;
+export type PaidRow = Pick<HistoryRow, "price" | "credit" | "charge" | "paidStatus" | "isFirstMatch" | "promoCode" | "promocodeId" | "refunded" | "where">;
 
 export function paidLabel(r: PaidRow, opts: { member: boolean }): string {
   if (isUnfinished(r)) return "Not paid";
   const parts: string[] = [];
+  // In the match city's currency (lib/cityAccount): "$12.99", or "49.00 zł" in Warsaw.
+  const usd = (cents: number) => accountMoney(cents, r.where?.account);
   const price = r.price ?? null;
   const credit = r.credit ?? 0;
 

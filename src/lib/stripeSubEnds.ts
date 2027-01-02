@@ -17,6 +17,7 @@
  * new source is not in its allowlist yet). Output carries ids, statuses and dates — never a name or
  * an email. MatchDay calls are sequential with a gap (under three a second); Stripe calls likewise.
  */
+import { CITY_ACCOUNT_SELECT, isUsRow, type CityAccountRow } from "./cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectAll } from "./supabasePagination";
 import { isPaidMemberSubscription } from "./membershipStats";
@@ -44,8 +45,11 @@ export function spreadSample<T>(rows: T[], n: number): T[] {
 }
 
 export async function loadSubs(sb: SupabaseClient): Promise<SubRow[]> {
-  return selectAll<SubRow>(() => sb.from("mdapi_subscriptions")
-    .select("membership_id,user_id,status,price,member_email,activation_date,canceled_at").order("membership_id"));
+  // US MEMBERSHIPS ONLY (lib/cityAccount), here and in every read below: these are looked up in US Stripe,
+  // and one on another account would come back as "no such subscription", which is not true.
+  const rows = await selectAll<SubRow & CityAccountRow>(() => sb.from("mdapi_subscriptions")
+    .select(`membership_id,user_id,status,price,member_email,activation_date,canceled_at,city_identifier,${CITY_ACCOUNT_SELECT}`).order("membership_id"));
+  return rows.filter(isUsRow);
 }
 
 /* ── PROBE 1: MatchDay ids ────────────────────────────────────────────────────────────────── */
@@ -181,10 +185,10 @@ export type LowPlanRow = {
 };
 
 export async function probeLowPricePlans(sb: SupabaseClient) {
-  const subs = await selectAll<SubRow & { city_identifier: string | null }>(() => sb.from("mdapi_subscriptions")
-    .select("membership_id,user_id,status,price,member_email,activation_date,canceled_at,city_identifier")
+  const subs = await selectAll<SubRow & { city_identifier: string | null; city_account: string | null }>(() => sb.from("mdapi_subscriptions")
+    .select(`membership_id,user_id,status,price,member_email,activation_date,canceled_at,city_identifier,${CITY_ACCOUNT_SELECT}`)
     .eq("status", "ACTIVE").gt("price", 0).lt("price", 15).order("membership_id"));
-  const external = subs.filter((r) => !/@matchday\.|@playmatchday\./i.test(r.member_email ?? ""));
+  const external = subs.filter((r) => isUsRow(r) && !/@matchday\.|@playmatchday\./i.test(r.member_email ?? ""));
   const stripe = getStripe();
   const rows: LowPlanRow[] = [];
   for (const r of external) {
@@ -340,14 +344,14 @@ export async function syncSubEnds(sb: SupabaseClient, stripe: Stripe, opts: { li
   const started = opts.now ?? new Date();
   const gap = opts.gapMs ?? STRIPE_GAP_MS;
   const [subs, invoices, existing] = await Promise.all([
-    selectAll<{ membership_id: number; user_id: number; status: string | null; canceled_at: string | null }>(() =>
-      sb.from("mdapi_subscriptions").select("membership_id,user_id,status,canceled_at").order("membership_id")),
+    selectAll<{ membership_id: number; user_id: number; status: string | null; canceled_at: string | null } & CityAccountRow>(() =>
+      sb.from("mdapi_subscriptions").select(`membership_id,user_id,status,canceled_at,city_identifier,${CITY_ACCOUNT_SELECT}`).order("membership_id")),
     selectAll<SubIdInvoice>(() =>
       sb.from("stripe_member_invoices").select("md_membership_id,subscription_id,created_at_utc").order("invoice_id")),
     selectAll<ExistingEnd>(() =>
       sb.from("mdapi_subscription_stripe_end").select("membership_id,stripe_status,fetched_at").order("membership_id")),
   ]);
-  const plan = planSubEnds(subs, invoices, existing, started);
+  const plan = planSubEnds(subs.filter(isUsRow), invoices, existing, started);
   const batch = plan.slice(0, Math.max(0, opts.limit));
   const rows: EndRow[] = [];
   let asked = 0, noSub = 0, missing = 0, written = 0;

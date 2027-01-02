@@ -33,7 +33,12 @@
 //   3. Otherwise "ended about" the 1st of the month after the last paid month, "(estimated)". MatchDay
 //      records no end date, so this is only ever a fallback.
 
+import { accountDay, accountMoney, isUsAccount, isUsRow, NOT_CHECKABLE, rowAccount } from "./cityAccount";
+
 export type SubRow = {
+  /** The city and its Stripe account setting (lib/cityAccount). Absent = US. */
+  city_identifier?: string | null;
+  city_account?: string | number | null;
   membership_id: number;
   status: string | null;
   price: number | null;
@@ -73,6 +78,10 @@ export type LiveMembership = {
   canceledAt: string | null;
   renews: string | null;
   priceCents: number | null;
+  /** lib/cityAccount. Absent = the US account. */
+  account?: number;
+  /** One month bought at a time: it runs to a date and does not renew. */
+  oneMonth?: boolean;
 } | null;
 
 export type CellKind = "first" | "paid" | "none" | "refunded" | "failed";
@@ -106,6 +115,8 @@ export type History = {
     totalPaidCents: number;
     refundedCents: number;
     totalCaption: string;
+    /** Memberships on another Stripe account: what was paid for those could not be checked from here. */
+    offUs: "none" | "some" | "all";
   };
   /** Newest membership first, with a gap line between two memberships where one ended. */
   items: HistItem[];
@@ -373,6 +384,38 @@ function buildBlock(n: number, r: SubRow, invs: InvoiceRow[], refundsByPi: Map<s
   };
 }
 
+/* ── A MEMBERSHIP ON ANOTHER STRIPE ACCOUNT (lib/cityAccount) ────────────────────────────────────
+ * Every rule above is the US account's: the 1st of the month, a dollar sign, "no paid invoice on record"
+ * because we hold that account's invoices. None of it is true here, so this says only what MatchDay's own
+ * record says, in the city's currency and on the member's own dates, and says what could not be checked. */
+function buildOffUsBlock(n: number, r: SubRow, live: LiveMembership): Built {
+  const state = stateOf(r), account = rowAccount(r);
+  const day = (iso: string | null) => accountDay(iso, account, true);
+  const here = live != null && live.id != null && live.id === r.membership_id ? live : null;
+  const cents = here?.priceCents ?? (r.price == null ? null : Math.round(Number(r.price) * 100));
+  const events: HistEvent[] = [{ key: "joined", tone: "green", title: n > 1 ? "Joined again" : "Joined", sub: day(r.activation_date) }];
+  if (cents != null) events.push({ key: "plan", tone: "green", title: here?.oneMonth ? `${accountMoney(cents, account)} for one month` : `${accountMoney(cents, account)} a month` });
+  const removed = state === "ended" && !!r.canceled_at && isRetool(r.cancel_reason);
+  if (removed) events.push({ key: "cancel", tone: "red", title: `Removed by staff in Retool on ${day(r.canceled_at)}`, sub: "No reason was recorded." });
+  else if (r.canceled_at) {
+    const reason = (r.cancel_reason ?? "").trim();
+    events.push({ key: "cancel", tone: "red", title: `Asked to cancel · ${day(r.canceled_at)}`, ...(reason ? { quote: reason } : { sub: "No reason given." }) });
+  }
+  if (state === "ended" && !removed) events.push({ key: "ended", tone: "grey", title: "Ended, with no end date on record" });
+  else if (here?.renews) events.push({ key: "runs", tone: "grey", title: `${state === "active" && !here.oneMonth ? "Renews" : "Runs to"} ${day(here.renews)}` });
+  events.push({ key: "payments", tone: "grey", title: "Payments could not be checked from here", sub: NOT_CHECKABLE });
+  const end: BlockEnd | null = removed
+    ? { iso: r.canceled_at as string, exact: true, source: "retool", label: `Removed by staff in Retool on ${day(r.canceled_at)}` } : null;
+  return {
+    unpaid: [], lastPaidYm: null, regular: null, canceledAt: r.canceled_at, reason: r.cancel_reason,
+    block: {
+      n, membershipId: r.membership_id, state, badge: BADGE[state] || (r.status ?? "").toUpperCase(),
+      range: `${day(r.activation_date)} to ${state === "ended" ? (end ? day(end.iso) : "an unknown date") : "now"}`,
+      strip: [], events, end, activation: r.activation_date,
+    },
+  };
+}
+
 function gapText(prev: Built, cur: Built): string | null {
   const end = prev.block.end;
   if (prev.block.state !== "ended" || !end) return null;
@@ -415,11 +458,14 @@ export function buildMembershipHistory(input: {
   const refundsByPi = new Map<string, number>();
   for (const f of refunds) refundsByPi.set(f.payment_intent_id, (refundsByPi.get(f.payment_intent_id) ?? 0) + Math.abs(f.cents));
 
-  const built = rows.map((r, i) => buildBlock(i + 1, r, invoices.filter((v) => Number(v.md_membership_id) === Number(r.membership_id)), refundsByPi, live,
+  const built = rows.map((r, i) => !isUsRow(r) ? buildOffUsBlock(i + 1, r, live) : buildBlock(i + 1, r, invoices.filter((v) => Number(v.md_membership_id) === Number(r.membership_id)), refundsByPi, live,
     unpaidAll.filter((u) => Number(u.md_membership_id) === Number(r.membership_id))));
 
   // ── summary ──
-  const mine = new Set(rows.map((r) => Number(r.membership_id)));
+  const mine = new Set(rows.filter(isUsRow).map((r) => Number(r.membership_id)));
+  const liveOff = live != null && !isUsAccount(live.account);
+  const offCount = rows.filter((r) => !isUsRow(r)).length;
+  const offUs: History["summary"]["offUs"] = rows.length ? (offCount === 0 && !liveOff ? "none" : offCount === rows.length ? "all" : "some") : liveOff ? "all" : "none";
   const myInvoices = invoices.filter((v) => mine.has(Number(v.md_membership_id)));
   const paidMonths = new Set(myInvoices.filter((v) => v.amount_paid_cents > 0).map(invoiceYm));
   const gross = myInvoices.reduce((s, v) => s + v.amount_paid_cents, 0);
@@ -435,9 +481,20 @@ export function buildMembershipHistory(input: {
   const liveBlock = live?.id != null ? built.find((b) => b.block.membershipId === live.id) ?? null : null;
   const newest = built.length ? built[built.length - 1] : null;
   let nowLine: History["now"];
+  const rowOf = new Map(rows.map((r) => [Number(r.membership_id), r]));
+  const askedOn = (b: Built) => { const r = rowOf.get(Number(b.block.membershipId)); return r && !isUsRow(r) ? accountDay(b.canceledAt, rowAccount(r), true) : dateCT(b.canceledAt); };
   const plan = live?.priceCents != null ? `${money(live.priceCents)} plan` : null;
   if (never) {
     nowLine = { title: "Never been a member", tone: "none", badge: null, sub: "", sub2: null };
+  } else if (live && liveOff) {
+    // MatchDay's record only, in the city's money and on the member's own dates (lib/cityAccount).
+    const s = (live.statusRaw ?? "").toUpperCase(), to = live.renews ? accountDay(live.renews, live.account) : null;
+    const price = live.priceCents != null ? `${accountMoney(live.priceCents, live.account)} ${live.oneMonth ? "for one month" : "plan"}` : null;
+    const line = (verb: string) => [price, to ? `${verb} ${to}` : null].filter(Boolean).join(" · ");
+    if (s === "ADDED_FROM_ADMIN") nowLine = { title: "Comped", tone: "ok", badge: "COMPED", sub: "Added by staff", sub2: null };
+    else if (s === "PAST_DUE") nowLine = { title: "Payment overdue", tone: "bad", badge: "PAST DUE", sub: NOT_CHECKABLE, sub2: null };
+    else if (live.canceledAt) nowLine = { title: "Cancelling", tone: "warn", badge: "CANCELLING", sub: line("runs to"), sub2: null };
+    else nowLine = { title: "Active", tone: "ok", badge: null, sub: line(live.oneMonth ? "runs to" : "renews"), sub2: null };
   } else if (live) {
     const s = (live.statusRaw ?? "").toUpperCase();
     if (s === "ADDED_FROM_ADMIN") nowLine = { title: "Comped", tone: "ok", badge: "COMPED", sub: "Added by staff · never charged", sub2: null };
@@ -445,15 +502,15 @@ export function buildMembershipHistory(input: {
     else if (live.canceledAt) nowLine = { title: "Cancelling", tone: "warn", badge: "CANCELLING", sub: [plan, live.renews ? `runs to ${boundaryDay(live.renews)}` : null].filter(Boolean).join(" · "), sub2: `Asked to cancel ${dateCT(live.canceledAt)}` };
     else nowLine = { title: "Active", tone: "ok", badge: null, sub: [plan, live.renews ? `renews ${boundaryDay(live.renews)}` : null].filter(Boolean).join(" · "), sub2: null };
   } else if (newest && newest.block.state === "past_due") {
-    nowLine = { title: "Payment overdue", tone: "bad", badge: "PAST DUE", sub: pastDueSub(newest), sub2: null };
+    nowLine = { title: "Payment overdue", tone: "bad", badge: "PAST DUE", sub: mine.has(Number(newest.block.membershipId)) ? pastDueSub(newest) : NOT_CHECKABLE, sub2: null };
   } else if (newest && (newest.block.state === "active" || newest.block.state === "cancelling")) {
     nowLine = { title: "Active in our records", tone: "warn", badge: null, sub: "MatchDay's live record shows no current membership.", sub2: null };
   } else if (newest) {
     const b = newest.block;
     const cancelLine = b.end?.source === "retool" ? "No reason was recorded."
       : !newest.canceledAt ? (b.end?.source === "stripe" ? "Ended in Stripe. MatchDay has no cancel date or reason." : "No cancel date or reason on record.")
-      : (newest.reason ?? "").trim() ? `Asked to cancel on ${dateCT(newest.canceledAt)}: “${(newest.reason ?? "").trim()}”`
-      : `Asked to cancel on ${dateCT(newest.canceledAt)}. No reason given.`;
+      : (newest.reason ?? "").trim() ? `Asked to cancel on ${askedOn(newest)}: “${(newest.reason ?? "").trim()}”`
+      : `Asked to cancel on ${askedOn(newest)}. No reason given.`;
     const paidHere = b.strip.filter((c) => c.kind !== "none").length;
     nowLine = {
       title: b.end?.label ?? "Ended", tone: "none", badge: "ENDED", sub: cancelLine,
@@ -490,11 +547,12 @@ export function buildMembershipHistory(input: {
       monthsSinceJoining: sinceYm ? Math.max(1, monthsBetween(sinceYm, nowYm) + 1) : 0,
       totalPaidCents: gross - refunded,
       refundedCents: refunded,
-      totalCaption: earlyInvoice ? "incl. tax, refunds since Mar 2024 taken off" : "incl. tax, refunds taken off",
+      offUs,
+      totalCaption: (offUs === "some" ? "US memberships only, " : "") + (earlyInvoice ? "incl. tax, refunds since Mar 2024 taken off" : "incl. tax, refunds taken off"),
     },
     items,
     notices,
-    footer: `From MatchDay's membership records and Stripe's invoices, paid and unpaid. End dates come from Stripe; where Stripe's isn't on record, they are estimated from the last paid month.${asOf}`,
+    footer: offUs === "all" ? `From MatchDay's membership records. ${NOT_CHECKABLE}${asOf}` : `From MatchDay's membership records and Stripe's invoices, paid and unpaid. End dates come from Stripe; where Stripe's isn't on record, they are estimated from the last paid month.${asOf}`,
   };
 }
 

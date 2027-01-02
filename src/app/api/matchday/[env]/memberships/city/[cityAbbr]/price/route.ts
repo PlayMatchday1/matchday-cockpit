@@ -15,11 +15,12 @@ import { randomUUID } from "node:crypto";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { apiGet, apiWrite } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
-import { isEnv } from "@/lib/membershipRouteCommon";
+import { isEnv, cityStripeAccount } from "@/lib/membershipRouteCommon";
+import { accountMoney, isUsAccount } from "@/lib/cityAccount";
 import { errToResponse } from "@/lib/membershipRouteErrors";
 import { resolveCityScope, cityNameFor } from "@/lib/cityScope";
 import { getStripe } from "@/lib/stripePayments";
-import { planPriceRefusal, planName, twoFacts, usd, type StripeVerdict } from "@/lib/membersPageModel";
+import { planPriceRefusal, planName, twoFacts, type StripeVerdict } from "@/lib/membersPageModel";
 import type { Change } from "@/lib/changeLogModel";
 
 export const runtime = "nodejs";
@@ -51,6 +52,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; c
       return { price: Number(r?.price), stripePriceId: typeof r?.stripePriceId === "string" ? r.stripePriceId : null };
     };
     const before = await read();
+    const account = await cityStripeAccount(env, city.identifier);
     const why = planPriceRefusal(Number.isFinite(cents) ? cents : null, Number.isFinite(before.price as number) ? (before.price as number) : null);
     if (why) return Response.json({ error: why }, { status: 400 });
 
@@ -60,8 +62,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; c
       Number(a.price) === cents && !!a.stripePriceId && a.stripePriceId !== b.stripePriceId;
     const changes: Change[] = [{
       key: "planPrice", field: `${cityNameFor(city.identifier) ?? city.identifier} member price (new signups only)`,
-      before: Number.isFinite(before.price as number) ? usd(before.price as number) : "unknown",
-      after: usd(cents),
+      before: Number.isFinite(before.price as number) ? accountMoney(before.price as number, account) : "unknown",
+      after: accountMoney(cents, account),
     }];
     const { result, error, outcome, logged } = await recordWrite(
       {
@@ -78,7 +80,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; c
     const rowMoved = applied(before, after);
     let stripe: StripeVerdict = "absent";
     const priceId = typeof after.stripePriceId === "string" ? after.stripePriceId : null;
-    if (priceId && env === "production") {
+    if (account == null) stripe = "unreadable";
+    // A city on its own Stripe account: US Stripe has no such price and is not asked (lib/cityAccount).
+    else if (!isUsAccount(account)) stripe = "elsewhere";
+    else if (priceId && env === "production") {
       try {
         const p = await getStripe().prices.retrieve(priceId);
         stripe = p.unit_amount === cents && p.recurring?.interval === "month" ? "moved" : "unchanged";

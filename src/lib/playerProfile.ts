@@ -13,6 +13,7 @@ import "server-only";
  * issued a ban needs a second API call, which the caller supplies.
  */
 
+import { US_STRIPE_ACCOUNT_ID, cityObjectAccount, subscriptionAccount } from "@/lib/cityAccount";
 import type { MatchdayEnv } from "@/lib/matchdayStageApi";
 import {
   attachCharges, deriveMatchState, hoursBeforeKickoff, mergeHistory,
@@ -57,6 +58,8 @@ export async function buildProfile(args: {
   /** Stripe charges, when the caller has them. `undefined` means "not looked for", which a row
    *  renders differently from "looked and found none". */
   charges?: readonly ChargeLike[] | null;
+  /** The home city's Stripe account when the caller looked it up (the list row can be missing). */
+  homeAccount?: number | null;
 }) {
   const { raw, listRow, resolveActor, mirrorRows, charges } = args;
   const d: Record<string, unknown> =
@@ -162,6 +165,9 @@ export async function buildProfile(args: {
   }
 
   const sub = activeSub(d.userSubscriptions);
+  /* THE STRIPE ACCOUNT (lib/cityAccount): the membership held decides, else the home city. The screen takes
+   * its currency, its billing dates and whether US Stripe can answer at all from this one number. */
+  const account = subscriptionAccount(sub) ?? args.homeAccount ?? cityObjectAccount(listRow?.preferableCity ?? d.preferableCity) ?? US_STRIPE_ACCOUNT_ID;
   // Defensive mapping — the exact userSubscriptions shape for active members is
   // unconfirmed live; render only fields that are present, never "undefined".
   const membership = sub ? {
@@ -188,6 +194,9 @@ export async function buildProfile(args: {
     canceledAt: str(sub.canceledAt),
     price: num(sub.amount),
     city: str(sub.cityIdentifier),
+    account,
+    /** Bought one month at a time (BLIK): it has no Stripe subscription and does not renew. */
+    oneMonth: str(sub.billingKind) === "ONE_TIME_MONTH",
   } : null;
   return {
     player: {
@@ -201,6 +210,7 @@ export async function buildProfile(args: {
       goals: Array.isArray(d.goals) ? d.goals.length : 0,
       cityManager: Array.isArray(d.cityManagers) && d.cityManagers.length > 0,
       credits: num(d.creditAmount) ?? 0,
+      account,
       status: banStatus(d),
       banReason: str(d.banReason),
       bannedAt: str(d.bannedAt),

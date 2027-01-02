@@ -26,6 +26,7 @@
  * every column's happy answer is a small number.
  */
 
+import { CITY_ACCOUNT_SELECT, isUsRow } from "@/lib/cityAccount";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { selectAll } from "@/lib/supabasePagination";
@@ -36,7 +37,7 @@ import {
 } from "@/lib/membersByCity";
 import { SUBS_SOURCES, subsSyncProblem, type SyncProblem, type SubsLogRow } from "@/lib/subsBlockedRules";
 
-const COLS = "membership_id, user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at";
+const COLS = `membership_id, user_id, status, price, member_email, activation_date, canceled_at, city_identifier, synced_at, ${CITY_ACCOUNT_SELECT}` as const;
 
 type Loaded = { rows: (SubscriptionRow & { synced_at?: string | null })[]; pulled: number; expected: number | null; pastDue: Map<number, PastDueLite>; endedPending: number };
 
@@ -101,16 +102,17 @@ export default function MembersByCityView() {
       ]);
       // Ended at Stripe: CANCELED for every count on this page; endedPending counts the rows the mirror still holds as not ended.
       let endedPending = 0;
-      const rows = mirrorRows.map((r) => {
+      // US memberships only (lib/cityAccount), after the whole table was pulled and counted.
+      const rows = mirrorRows.filter(isUsRow).map((r) => {
         const end = r.membership_id == null ? undefined : ended.get(Number(r.membership_id));
         if (!end) return r;
         if ((r.status ?? "").toUpperCase() !== "CANCELED" && isPaidMemberSubscription(r)) endedPending++;
         return { ...r, status: "CANCELED" };
       });
       if (head.count != null && mirrorRows.length !== head.count) {
-        throw new Error(`incomplete pull — got ${rows.length} of ${head.count} rows`);
+        throw new Error(`incomplete pull — got ${mirrorRows.length} of ${head.count} rows`);
       }
-      setLoaded({ rows, pulled: rows.length, expected: head.count, pastDue, endedPending });
+      setLoaded({ rows, pulled: mirrorRows.length, expected: head.count, pastDue, endedPending });
       const log = await supabase.from("fin_sync_log").select("source, started_at, completed_at, error_message")
         .in("source", [...SUBS_SOURCES]).order("started_at", { ascending: false }).limit(400);
       if (log.error) { setBlockedErr(log.error.message); setBlocked(null); }

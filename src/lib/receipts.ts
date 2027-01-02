@@ -29,6 +29,7 @@ export const RECEIPT_PERSON_LEAD = "Receipt:";
 export const RECEIPT_NOT_OWN_PHONE = `${RECEIPT_PERSON_LEAD} the number this chat writes from isn't the phone on the linked account. A person sends it.`;
 export const RECEIPT_NO_ACCOUNT = `${RECEIPT_PERSON_LEAD} no account is linked to this chat. A person sends it.`;
 export const RECEIPT_MANY_ACCOUNTS = `${RECEIPT_PERSON_LEAD} this number is on more than one account. A person sends it.`;
+export const RECEIPT_OTHER_ACCOUNT = `${RECEIPT_PERSON_LEAD} this player's city is on a different Stripe account from the US one, so it could not be checked from here. A person sends it.`;
 export const RECEIPT_UNREADABLE = `${RECEIPT_PERSON_LEAD} Stripe couldn't be read. A person sends it.`;
 export const RECEIPT_NOT_RUN = `${RECEIPT_PERSON_LEAD} the receipt check didn't run. A person sends it.`;
 

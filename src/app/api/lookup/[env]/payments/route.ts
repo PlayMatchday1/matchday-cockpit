@@ -5,6 +5,8 @@
 // STRIPE_SECRET_KEY server-side via stripePayments — the key is never in the response,
 // never logged, never in an error string.
 
+import { paymentsStripeAccount } from "@/lib/membershipRouteCommon";
+import { OTHER_ACCOUNT, PAYMENTS_NOT_CHECKABLE, isUsAccount } from "@/lib/cityAccount";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth"; // Part D round 2 — a Match Ops READ (was is_admin)
 import { fetchPlayerPayments, StripeConfigError, StripeUnreachableError } from "@/lib/stripePayments";
 import { apiGet } from "@/lib/matchdayStageApi";
@@ -43,6 +45,17 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
     } catch {
       return Response.json({ error: CONFINED_CITY_ERROR }, { status: 403 });
     }
+  }
+
+  /* US STRIPE IS NEVER ASKED ABOUT A PLAYER ON ANOTHER ACCOUNT (Ryan, 2027-01-01). It would answer "no
+   * customer", which reads as "never paid". The player is found by id, or by email when that is all we got. */
+  try {
+    if (!isUsAccount(await paymentsStripeAccount(makeServerClient(), env as "staging" | "production", userId, email))) {
+      return Response.json({ ok: false, kind: OTHER_ACCOUNT, error: PAYMENTS_NOT_CHECKABLE, email }, { headers: { "cache-control": "no-store" } });
+    }
+  } catch (e) {
+    console.error(`[payments] account unknown: ${e instanceof Error ? e.message.slice(0, 160) : "unknown"}`);
+    return Response.json({ ok: false, error: "Could not read which Stripe account this player's city is on, so payments were not read.", kind: "unreachable" }, { status: 502 });
   }
 
   try {

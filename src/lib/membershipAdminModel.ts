@@ -91,7 +91,9 @@ export function endRefusal(m: MemFacts | null, reason: string): string | null {
  * not move" about an object that does not exist would be a false alarm. */
 export type WriteVerdict = {
   row: "moved" | "unchanged";
-  stripe: "moved" | "unchanged" | "absent" | "unreadable";
+  /** "elsewhere": the city bills on its own Stripe account (lib/cityAccount), which nothing here can read.
+   *  Never "absent": a one-month pass has no subscription id and was still paid for. */
+  stripe: "moved" | "unchanged" | "absent" | "unreadable" | "elsewhere";
   subscriptionId: string | null;
 };
 
@@ -100,6 +102,11 @@ export function verdictSentence(v: WriteVerdict, action: "end" | "price"): strin
   const what = action === "end" ? "ended" : "re-priced";
   if (v.row === "unchanged") {
     return `The membership was not ${what}. MatchDay reported success but the record did not change, so nothing was applied.`;
+  }
+  if (v.stripe === "elsewhere") {
+    return action === "end"
+      ? "Ended at MatchDay. This membership is billed on a different Stripe account from the US one, so whether billing has stopped could not be checked from here."
+      : "Re-priced at MatchDay. This membership is billed on a different Stripe account from the US one, so whether the charge changed could not be checked from here.";
   }
   if (v.stripe === "absent") {
     return action === "end"
@@ -122,6 +129,7 @@ export function verdictSentence(v: WriteVerdict, action: "end" | "price"): strin
 
 /** The change-log line for the Stripe half, so the log carries both facts and not just ours. */
 export function verdictLogValue(v: WriteVerdict): string {
+  if (v.stripe === "elsewhere") return "billed on another Stripe account, could not be checked from here";
   if (v.stripe === "absent") return "no Stripe subscription (comp)";
   if (v.stripe === "moved") return `Stripe ${v.subscriptionId} confirmed`;
   if (v.stripe === "unchanged") return `Stripe ${v.subscriptionId} UNCHANGED — swallowed failure, still billing`;

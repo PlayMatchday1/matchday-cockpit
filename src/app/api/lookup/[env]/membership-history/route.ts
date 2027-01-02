@@ -17,6 +17,7 @@
 // applies (home city OR a played match in the city), from our mirror. Staging has no copy of these
 // tables, so a staging request answers ok:false and says so.
 
+import { CITY_ACCOUNT_SELECT } from "@/lib/cityAccount";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { cityNameFor } from "@/lib/cityScope";
 import { CONFINED_CITY_ERROR, playerInConfinedScope } from "@/lib/cityConfinement";
@@ -61,7 +62,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
 
   const [subs, invs, ends, unpaidQ] = await Promise.all([
     sb.from("mdapi_subscriptions")
-      .select("membership_id, status, price, activation_date, canceled_at, cancel_reason, synced_at", { count: "exact" })
+      .select(`membership_id, status, price, activation_date, canceled_at, cancel_reason, synced_at, city_identifier, ${CITY_ACCOUNT_SELECT}`, { count: "exact" })
       .eq("user_id", uid).order("membership_id").limit(MAX),
     sb.from("stripe_member_invoices")
       .select("md_membership_id, amount_paid_cents, billing_reason, created_at_utc, payment_intent_id, attempt_count", { count: "exact" })
@@ -106,6 +107,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string }> 
   }
 
   const rows: SubRow[] = (subs.data ?? []).map((r) => ({
+    city_identifier: (r.city_identifier as string | null) ?? null, city_account: (r.city_account as string | null) ?? null,
     membership_id: Number(r.membership_id), status: r.status as string | null, price: r.price == null ? null : Number(r.price),
     activation_date: r.activation_date as string | null, canceled_at: r.canceled_at as string | null, cancel_reason: r.cancel_reason as string | null,
     stripe_status: endOf.get(Number(r.membership_id))?.status ?? null,

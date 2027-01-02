@@ -17,6 +17,8 @@
 // A DRAFT WHOSE ACTION WAS PRESSED IS NEVER REPLACED. Its reply describes money that moved, and a new
 // draft could propose moving it again.
 
+import { offUsHandoff } from "@/lib/aiDraftOffUs";
+import { isUsAccount, stripeAccountOf } from "@/lib/cityAccount";
 import { savedAnswersForModel } from "@/lib/botQuestions";
 import {
   buildDraftContext, buildDraftRequest, CONTEXT_MATCHES, capReached, draftCostUsd, draftEligibility, guardDraft,
@@ -33,7 +35,7 @@ import {
 } from "@/lib/aiDraftPolicy";
 import { CITY_SCOPES } from "@/lib/cityScope";
 import { guestCodeToFill, type GuestPassAnswer } from "@/lib/guestPass";
-import { asksForReceipt, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
+import { asksForReceipt, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, RECEIPT_OTHER_ACCOUNT, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
 import { staffConfirmedMembership } from "@/lib/aiDraftAction";
 import { fieldsForDraft, isPlaceQuestion, type FieldRecord } from "@/lib/aiDraftFields";
 import { matchesForDraft, matchTimeSources, pickMatches, upcomingBookings, type MatchRecord } from "@/lib/aiDraftMatches";
@@ -157,6 +159,10 @@ export type DraftDeps = {
   draftFlags?: (draftId: string) => Promise<string[]>;
   /** Recent messages from OTHER chats, oldest first, for past staff answers to similar questions. Optional. */
   loadPastMessages?: () => Promise<PastMsg[]>;
+  /** The Stripe account of a city code, from its own matches (lib/cityAccount). Optional: without it, the code alone decides. */
+  cityAccount?: (cityCode: string) => Promise<number>;
+  /** The Stripe account of a linked account's home city, for a chat whose account isn't confirmed. Nothing else is read. */
+  homeAccount?: (playerId: number) => Promise<number>;
   /** Why the last draft for this message couldn't be sent: the tick's one retry (Ryan, 2026-12-10). */
   repairNote?: string | null;
   /** Called ONLY for a confirmed thread: an unconfirmed one sends no account data at all. */
@@ -339,6 +345,16 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     keys = ["account"];
     reason = unconfirmedReason(ctxIn);
   }
+  /* WHICH STRIPE ACCOUNT (Ryan, 2027-01-01). A confirmed account answers for itself (the membership it holds,
+   * else its home city). Otherwise the account the phone is linked to, then the chat's own city. */
+  const accountOfCity = async (code: string) => (deps.cityAccount ? await deps.cityAccount(code).catch(() => stripeAccountOf(null, code)) : stripeAccountOf(null, code));
+  if (ctxIn.stripeAccount == null) {
+    const home = thread.player_id != null && deps.homeAccount ? await deps.homeAccount(thread.player_id).catch(() => null) : null;
+    const code = ctxIn.cityCode ?? thread.city_code ?? null;
+    if (home != null && !isUsAccount(home)) ctxIn.stripeAccount = home;
+    else if (code) ctxIn.stripeAccount = await accountOfCity(code);
+    else if (home != null) ctxIn.stripeAccount = home;
+  }
   // THE MEMBERSHIP REFUND RULE IS GONE (Ryan, 2026-12-10): no eligibility is worked out and none reaches the
   // model. A player who wants a membership charge back is escalated as a refund, and a person decides.
 
@@ -360,7 +376,9 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     const accounts = deps.accountsOnThreadPhone ? await deps.accountsOnThreadPhone().catch(() => null) : null;
     const access = receiptAccess({ linkedPlayerId: thread.player_id, accountsOnThreadPhone: accounts });
     // A MEMBERSHIP RECEIPT is a person's to send: Stripe is not read, and the phone check doesn't matter.
-    if (asksForMembershipReceipt(elig.pending.map((m) => m.body ?? "").join("\n"))) ctxIn.receipts = { kind: "person", reason: MEMBERSHIP_RECEIPT_REASON };
+    // Another Stripe account: US Stripe is never asked about this player (lib/cityAccount).
+    if (!isUsAccount(ctxIn.stripeAccount)) ctxIn.receipts = { kind: "person", reason: RECEIPT_OTHER_ACCOUNT };
+    else if (asksForMembershipReceipt(elig.pending.map((m) => m.body ?? "").join("\n"))) ctxIn.receipts = { kind: "person", reason: MEMBERSHIP_RECEIPT_REASON };
     else if (!access.ok) ctxIn.receipts = { kind: "person", reason: access.reason };
     else if (!accountConfirmed({ ...flags, confirmed: ctxIn.confirmed })) ctxIn.receipts = { kind: "person", reason: RECEIPT_MANY_ACCOUNTS };
     else if (!deps.loadReceipts) ctxIn.receipts = { kind: "person", reason: RECEIPT_NOT_RUN };
@@ -384,6 +402,9 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
   const texts = msgs.filter((m) => m.direction === "inbound").slice(-6).map((m) => m.body ?? "");
   const rows = await deps.loadScheduleRows(scheduleWindow(elig.basedOn.sent_at, playerTz ?? FALLBACK_TZ)).catch(() => [] as ScheduleRow[]);
   const schedule = selectSchedule({ rows, texts, cityCode: ctxIn.cityCode ?? null, now });
+
+  // Nobody known yet, and the field they named is in a city on another account.
+  if (ctxIn.stripeAccount == null && schedule.fieldCity) ctxIn.stripeAccount = await accountOfCity(schedule.fieldCity);
 
   // THE THREAD'S CITY: the linked account, else a field they named, else the model's read of the text.
   const known = (c: string) => CITY_SCOPES.some((x) => x.identifier === c);
@@ -496,6 +517,10 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     playerTexts: msgs.filter((m) => m.direction === "inbound").map((m) => m.body ?? ""),
   });
   if (!guarded.ok) return fail(guarded.error, reply);
+  /* MEMBERSHIP BILLING ON ANOTHER STRIPE ACCOUNT (Ryan, 2027-01-01): whatever was drafted, no US date or rule
+   * is kept, shown or sent; a person answers. The model's own read of the city counts when nothing else knew it. */
+  const guessed = ctxIn.stripeAccount == null && guarded.output.city_guess ? await accountOfCity(guarded.output.city_guess) : ctxIn.stripeAccount;
+  if (!isUsAccount(guessed)) guarded.output = offUsHandoff(guarded.output, pendingTexts.join("\n")).output;
   // WHICH GATE, WHICH LOT: the match chat answers that, so no question is raised for Ryan (2027-01-01). Only when
   // the field's record was in front of the model and it did answer.
   if (guarded.output.next_step === "bot_question" && guarded.output.reply.trim() && fields.list.length > 0 && isPlaceQuestion(guarded.output.bot_question?.question ?? "")) {

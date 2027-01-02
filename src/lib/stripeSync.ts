@@ -8,6 +8,7 @@
 // Used by /api/sync/stripe. Never imported into the browser bundle —
 // reads STRIPE_SECRET_KEY from the server env.
 
+import { CITY_ACCOUNT_SELECT, isUsRow } from "./cityAccount";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import Stripe from "stripe";
 import {
@@ -153,7 +154,7 @@ export async function syncStripeCharges(
   }>(() =>
     supabase
       .from("mdapi_subscriptions")
-      .select("member_email, city_identifier")
+      .select(`member_email, city_identifier, ${CITY_ACCOUNT_SELECT}`)
       .order("membership_id"),
   );
   const emailToCity = new Map<string, string>();
@@ -161,7 +162,8 @@ export async function syncStripeCharges(
   // covers. Same logic as before.
   let primaryCount = 0;
   for (const m of memberRows) {
-    if (m.member_email) {
+    // US memberships only (lib/cityAccount): the charges being placed are the US account's.
+    if (m.member_email && isUsRow(m)) {
       emailToCity.set(
         m.member_email.toLowerCase().trim(),
         cityFromAbbr(m.city_identifier) ?? DELETED_ACCOUNT_CITY,
