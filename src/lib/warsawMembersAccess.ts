@@ -7,10 +7,10 @@
  *           grant.
  * IT IS NOT EDIT MEMBERSHIPS ON PURPOSE. That grant also works from Player Lookup on any player who has PLAYED in
  * the account's city, so giving it to the Warsaw account would reach a US member who once played in Warsaw.
- * UNTIL RYAN HAS CHECKED THE PAGE it is Ryan's alone (2027-01-02): WARSAW_OPEN is false, and only an admin holding
- * the column passes, on the server and in the menu. Set it to true to open it to the rest of the rule above. While
- * it is false, a View as started by that same admin shows the page as the viewed person will have it (viewAs.ts
- * marks the row), and a View as can change nothing.
+ * THE TWO NAMED PEOPLE, FROM 2027-01-02 (Ryan: membership is live in Warsaw, Joao gets the page now with the same
+ * editing). WARSAW_OPEN stays false, which now means: only a holder of the column sees the page. Set it to true to let
+ * the other staff who open Members see Warsaw too, without changing anything. While it is false, a View as started by
+ * an account holding the column shows the page as the viewed person has it (viewAs.ts marks the row).
  * A confined account only ever gets its own city, whatever it holds. Until the migration runs the column is
  * missing and every answer is no. */
 import { can, E2E_SERVICE_EMAIL, type CapRow } from "./capabilities";
@@ -28,7 +28,7 @@ const machine = (row: CapRow, email?: string | null) =>
 const insideWarsaw = (row: CapRow) => !isConfined(row) || confinedCity(row) === WARSAW;
 
 const shown = (row: CapRow, open: boolean) =>
-  open || (row.is_admin === true && row[WARSAW_MEMBERS_COLUMN] === true) || row[WARSAW_PREVIEW_KEY] === true;
+  open || row[WARSAW_MEMBERS_COLUMN] === true || row[WARSAW_PREVIEW_KEY] === true;
 
 export function canEditWarsawMembers(row: CapRow | null | undefined, email?: string | null, open = WARSAW_OPEN): boolean {
   return !!row && shown(row, open) && row[WARSAW_MEMBERS_COLUMN] === true && !machine(row, email) && insideWarsaw(row);

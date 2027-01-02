@@ -6,7 +6,7 @@ import {
   backendIsReady, cityResult, day, dayNear, endCopy, endResult, fineRefusalW, firstPriceRefusal, fold, grosze, inWTab, isStripeRefusal, kindSplit,
   memberPriceResult, monthsLabel, monthsOf, paidLabel, priceRefusalW, typed, warsawCsv, warsawRow, wCounts, wView, W_TABS, zl, type WarsawRow,
 } from "../src/lib/warsawMembers";
-import { canEditWarsawMembers, WARSAW_OPEN, WARSAW_PREVIEW_KEY, canSeeWarsawMembers, warsawOnly } from "../src/lib/warsawMembersAccess";
+import { canEditWarsawMembers, WARSAW_PREVIEW_KEY, canSeeWarsawMembers, warsawOnly } from "../src/lib/warsawMembersAccess";
 import { assertConfinedRoute } from "../src/lib/cityConfinement";
 import { can, E2E_SERVICE_EMAIL } from "../src/lib/capabilities";
 import { withOpsLead } from "../src/lib/opsLead";
@@ -113,7 +113,7 @@ const ryan = { email: "a@x", is_admin: true, [R]: true }, admin = { email: "b@x"
 const joao = { email: "c@x", city_identifier: "WAW", can_access_matchops: true, can_manage_players: true, [R]: true };
 const other = { ...joao, [R]: false }, austin = { ...joao, city_identifier: "ATX", is_city_manager: true }, typo = { ...joao, city_identifier: "waw" };
 const lead = withOpsLead({ email: "d@x", is_ops_lead: true }), viewer = { email: "e@x", can_access_membership: true };
-// 2027-01-02: these cases are the rule once the page is open (the third argument). Until then it is the admin holder's alone.
+// These cases are the wider rule (third argument true). As shipped, from 2027-01-02, only the two holders of the right see the page.
 eq("change: a holder, and the Warsaw account holding it", [ryan, joao].map((r) => canEditWarsawMembers(r, null, true)), [true, true]);
 eq("  not another admin, an Ops lead, a viewer, the other Warsaw account, Austin's manager or a mistyped city", [admin, lead, viewer, other, austin, typo].map((r) => canEditWarsawMembers(r, null, true)), [false, false, false, false, false, false]);
 eq("  nor the E2E account, by email or by flag", [canEditWarsawMembers({ ...ryan, email: E2E_SERVICE_EMAIL }, null, true), canEditWarsawMembers({ ...ryan, is_service_account: true }, null, true)], [false, false]);
@@ -121,8 +121,8 @@ eq("  nor anyone before the migration", canEditWarsawMembers({ email: "a@x", is_
 eq("see: staff who open Members, and the Warsaw account", [admin, lead, viewer, joao].map((r) => canSeeWarsawMembers(r, null, true)), [true, true, true, true]);
 eq("  not the other Warsaw account or a city manager", [other, austin].map((r) => canSeeWarsawMembers(r, null, true)), [false, false]);
 const everyone = [ryan, admin, lead, viewer, joao, other, austin, typo];
-eq("before it is open, only the admin holder sees it", everyone.map((r) => canSeeWarsawMembers(r, null, false)), [true, false, false, false, false, false, false, false]);
-eq("  and only they may change it", everyone.map((r) => canEditWarsawMembers(r, null, false)), [true, false, false, false, false, false, false, false]);
+eq("as shipped, the two holders see it and nobody else", everyone.map((r) => canSeeWarsawMembers(r)), [true, false, false, false, true, false, false, false]);
+eq("  and the same two may change it", everyone.map((r) => canEditWarsawMembers(r)), [true, false, false, false, true, false, false, false]);
 eq("  a View as by them shows the viewed person's page: theirs if they will have it, nothing if not", [joao, other, austin].map((r) => canSeeWarsawMembers({ ...r, [WARSAW_PREVIEW_KEY]: true }, null, false)), [true, false, false]);
 yes("the Warsaw account gets Warsaw only", warsawOnly(joao) && !warsawOnly(ryan));
 const route = (p: string) => assertConfinedRoute(joao, `https://x.test${p}`).ok;
@@ -133,7 +133,7 @@ eq("the right opens nothing else for it", [can(joao, "membership"), can(joao, "e
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://x.test"; process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??= "x";
 const { visibleSections } = require("../src/app/(internal)/match-ops/sections") as typeof import("../src/app/(internal)/match-ops/sections");
 const menu = (r: Record<string, unknown>) => visibleSections(r as never).some((x) => x.key === "members");
-eq("Members is in the menu for the Warsaw account holding the right, not for the other one", [menu(joao), menu(other), menu(admin), menu({ ...joao, [WARSAW_PREVIEW_KEY]: true })], [WARSAW_OPEN, false, true, true]);
+eq("Members is in the menu for the Warsaw account holding the right, not for the other one", [menu(joao), menu(other), menu(admin), menu({ ...joao, [WARSAW_PREVIEW_KEY]: true })], [true, false, true, true]);
 
 console.log("source (an HTTP boundary): every Warsaw route asks the gate, and changes ask for the right");
 const src = (f: string) => readFileSync(`src/app/api/membership/warsaw/${f}`, "utf8");
