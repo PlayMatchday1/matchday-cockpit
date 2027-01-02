@@ -919,6 +919,11 @@ console.log("\nLENGTH, EXAMPLES AND CAMERAS:");
     eq("no recorded reason: null, so the reply gives none", withReason("club_cancelled", null), null);
     eq("a reason on a match the PLAYER cancelled is not passed on", withReason("player_cancelled", "players"), null);
     ok("rule 26 lets the bot say the minimum only on that recorded reason", /only\*\*\s+when the recorded reason is "not enough players"/.test(pb) && /With no recorded reason, say the match was\s+canceled and give no reason/.test(pb));
+    // AN AUTOMATIC CREDIT IS THE MATCH PRICE (Ryan, 2027-01-01): the rain answer said "what you paid for your spot".
+    ok("the rain answer: the match price comes back as MatchDay credit", /the match price comes back to you as MatchDay credit automatically/.test(pb));
+    const promised = pb.split("\n").filter((l) => l.startsWith(">") && /what you paid|full amount|everything you paid/i.test(l));
+    eq("  no suggested answer promises what they paid or the full amount", promised, []);
+    ok("  and the instructions say never to", /Every automatic credit[^.]*is the match price: never say they get back "what you paid"/.test(DRAFT_INSTRUCTIONS));
     ok("  and the plain cancel answer gives no reason", /The match was canceled, so \{match price\} went back/.test(pb) && !/Since we cancelled the match/.test(pb));
 
     // FACTS MOST LIKELY TO DRIFT. Each number is the backend's constant at ba1a8179 or production's setting.

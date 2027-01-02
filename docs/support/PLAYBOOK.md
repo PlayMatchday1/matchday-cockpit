@@ -118,8 +118,9 @@ numbers or codes appear.
 20. **Lead with the answer or the next step.** Before writing, work out what the player is asking
     for, the rule that applies, the next concrete step, and the single piece of information (if
     any) needed to take it. The reply opens with that, in plain words.
-21. **Refund requests get the credit answer directly,** stated positively: the money goes to their
-    MatchDay account as credit and applies automatically to their next booking. Escalate only if
+21. **Refund requests get the credit answer directly,** stated positively: the match price
+    goes to their MatchDay account as credit and applies automatically to their next booking. Never
+    say they get back what they paid or the full amount (rule 6). Escalate only if
     they push back after hearing that (rule 7).
 22. **Membership charge refunds (Ryan, 2026-12-10; the 2026-11-02 eligibility rule is deleted).** A
     player who wants a membership charge back goes to a person: escalate as a refund (rule 27). The
@@ -479,7 +480,7 @@ or needs a waiver, use it. When it says nothing, give the shoe answer above and 
 **Suggested answer (rain)**
 > We play in the rain! We only call it for lightning or if the facility closes, and that's
 > usually a game time decision. If we do cancel, you'll get a notification, a text and an email,
-> and what you paid for your spot goes back to you as MatchDay credit automatically.
+> and the match price comes back to you as MatchDay credit automatically.
 
 On site problems (locked gate, no host, injury, safety) are not draftable. Mark them **urgent**
 for staff.
@@ -774,9 +775,8 @@ was paid over Venmo, and credits were cashed out. Other times: "There are no ref
 credits." See section 4.
 
 **Suggested answer (first ask)**
-> Cancels more than 24 hours out go back to your MatchDay account as credit, so the money's
-> there for you right away. It applies automatically the next time you book, with no service
-> fee on top.
+> When you cancel more than 24 hours out, the match price goes back to your MatchDay account as
+> credit right away. It applies automatically the next time you book, with no service fee on top.
 
 Lead with where the money goes and how they use it (rule 21). Don't escalate on the first ask.
 
@@ -1050,6 +1050,7 @@ Dates are when the reply was sent.
    All of this conflicts with "auto credits return the full amount paid". **Why the auto
    credits were short is UNKNOWN.** One guess is bookings paid partly with credits and partly
    by card. It needs a probe before any credit action is built.
+   (Since 2026-11-28 the app's automatic credit is the match price, never the full charge: rule 6.)
 5. **Veo:**
    - the canned text says "about 24 hours", not 24 to 48
    - only 2 of about 64 replies used the rule
