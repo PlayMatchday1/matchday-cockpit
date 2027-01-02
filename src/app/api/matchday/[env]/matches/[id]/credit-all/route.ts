@@ -44,6 +44,7 @@
 
 import { randomUUID } from "node:crypto";
 import { authenticateCredits } from "@/lib/creditsAuth";
+import { assertMatchInScope } from "@/lib/matchOpsAuth";
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, StageHostGuardError, StageConfigError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
 import { CONFINED_CITY_ERROR, playerCityAllowed } from "@/lib/cityConfinement";
@@ -166,6 +167,13 @@ async function buildView(env: MatchdayEnv, id: string): Promise<View> {
   };
 }
 
+/** THE MATCH ITSELF MUST BE IN THE ACCOUNT'S CITY (2027-01-02), before its roster is read or anyone is credited. Each
+ *  player was already checked on the run; the preview was not, and showed another city's amounts. */
+async function matchScope(auth: { supabase: Parameters<typeof assertMatchInScope>[0]; confinedCity: string | null }, id: string, env: string): Promise<Response | null> {
+  const s = await assertMatchInScope(auth.supabase, auth.confinedCity, id, env);
+  return s.ok ? null : Response.json({ error: s.error }, { status: s.status });
+}
+
 export async function GET(req: Request, ctx: { params: Promise<{ env: string; id: string }> }) {
   // The dry run is gated on the same grant as the write: there is no reason to show a money surface
   // to somebody who can never use it.
@@ -174,6 +182,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ env: string; id
   const { env, id } = await ctx.params;
   if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
   if (!/^\d+$/.test(id)) return Response.json({ error: "match id must be numeric" }, { status: 400 });
+  const scope = await matchScope(auth, id, env);
+  if (scope) return scope;
   try {
     const view = await buildView(env, id);
     return Response.json({
@@ -190,6 +200,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string; i
   const { env, id } = await ctx.params;
   if (!isEnv(env)) return Response.json({ error: `unknown environment ${JSON.stringify(env)}` }, { status: 400 });
   if (!/^\d+$/.test(id)) return Response.json({ error: "match id must be numeric" }, { status: 400 });
+  const scope = await matchScope(auth, id, env);
+  if (scope) return scope;
 
   const body = (await req.json().catch(() => null)) as { notify?: unknown; message?: unknown } | null;
   const notify = body?.notify === true;

@@ -6,10 +6,13 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = "suite-secret";
 process.env.RESEND_API_KEY = "";
 export type FakeRow = Record<string, unknown> & { id: string; email: string };
 export type Write = { table: string; method: string; body: unknown };
-export function fakeSupabase(people: FakeRow[]) {
+/** `other` answers any other address (a made-up MatchDay); null from it is refused as before. */
+export function fakeSupabase(people: FakeRow[], other?: (method: string, u: URL) => unknown) {
   const writes: Write[] = [], reads: { url: string; auth: string | null }[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const r = new Request(input, init), u = new URL(r.url);
+    const made = u.host !== "fake.test" ? other?.(r.method, u) : null;
+    if (made != null) return new Response(JSON.stringify(made), { status: 200, headers: { "content-type": "application/json" } });
     if (u.host !== "fake.test") throw new Error(`a suite tried to reach ${u.host}`);
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json", "content-range": "0-0/*" } });
     if (u.pathname === "/auth/v1/user") {

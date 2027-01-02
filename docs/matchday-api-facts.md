@@ -11551,3 +11551,6 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
   22 tables have no rule in the repo (`RULE_NOT_IN_REPO`), so what a one-city account can read of those is UNKNOWN.
 - **`app_users` refuses a browser write without an error**, so "last login" was never saved from the website: 10 of 20 staff had
   none (2027-01-02). `POST /api/auth/signed-in` writes it now.
+- **Ban had no city check until 2027-01-02** (`lookup/[env]/ban`): an account held to one city could suspend, expel or lift any player
+  by number. Credit everyone showed another city's preview. Both now ask the same rule as strikes and credits
+  (`scripts/confined-player-writes-test.ts`, which fails on the code before). Found walking production as the Warsaw operator.

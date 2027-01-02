@@ -12,6 +12,8 @@ import { randomUUID } from "node:crypto";
 import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { apiGet, apiWrite, AmbiguousWriteError, WriteFailedError, DeniedFieldError, DeniedEndpointError, ProductionWriteBoltedError, StageHostGuardError, StageConfigError, NotAuthorizedError, type MatchdayEnv } from "@/lib/matchdayStageApi";
 import { recordWrite, supabaseLogStore } from "@/lib/changeLog";
+import { CONFINED_CITY_ERROR } from "@/lib/cityConfinement";
+import { confinementRefusal } from "@/lib/membershipRouteCommon";
 import type { Change } from "@/lib/changeLogModel";
 
 export const runtime = "nodejs";
@@ -83,6 +85,17 @@ export async function POST(req: Request, ctx: { params: Promise<{ env: string }>
   }];
 
   try {
+    /* AN ACCOUNT HELD TO ONE CITY MAY ONLY ACT ON ITS OWN PLAYERS (2027-01-02), the rule strikes, credits and
+     * memberships already ask. The id comes from the request, so the page not listing a player is not enough. A player
+     * that cannot be read is refused: the read throws before any write. */
+    if (auth.confined) {
+      const playerRaw = await apiGet<Record<string, unknown>>(env, `/admin/players/${id}`);
+      const refused = auth.confinedCity ? await confinementRefusal(env, auth.confinedCity, id, playerRaw) : CONFINED_CITY_ERROR;
+      if (refused) {
+        console.warn(`[manage-players] 403: ${auth.email} (confined to ${auth.confinedCity}) attempted ${op.action} on player ${id}`);
+        return Response.json({ error: refused }, { status: 403 });
+      }
+    }
     const before = await readResource();
     changes[0].before = banLabel(before);
     const { result, error, outcome, logged } = await recordWrite(

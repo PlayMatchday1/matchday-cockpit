@@ -432,6 +432,8 @@ const NODE_SUITES = [
   "scripts/members-page-test.ts",
   // Warsaw on the Members page: złoty amounts, the first price, what an end may claim, and who may change it.
   "scripts/warsaw-members-test.ts",
+  // A one-city account cannot ban, or credit the match of, another city's player by sending the number.
+  "scripts/confined-player-writes-test.ts",
   // Who can change staff rights: every route that writes app_users is called by each kind of non-admin.
   "scripts/app-users-writers-test.ts",
   // View as on the website: read only on the server, two hours, logged, and nothing read as the admin.
