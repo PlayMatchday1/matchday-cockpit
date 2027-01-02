@@ -12,14 +12,15 @@ const SRC = resolve("src"), files = (d: string): string[] => readdirSync(d).flat
 const find = (from: string, s: string) => { const b = s.startsWith("@/") ? join(SRC, s.slice(2)) : s.startsWith(".") ? resolve(dirname(from), s) : null; return b ? [".ts", ".tsx", "/index.ts", "/index.tsx"].map((x) => b + x).find((x) => existsSync(x)) ?? null : null; };
 const HANDED = ["mdapiMatchesRead.ts", "matchPnL.ts", "partnerStats.ts", "fieldEconomics.ts"];
 const HANDERS = ["useFinanceData.ts", "useMatchData.ts", "useFieldPnL.ts", "RevenueSection.tsx"];
-type Info = { imports: string[]; reads: Set<string>; browser: boolean };
+type Info = { imports: string[]; reads: Set<string>; writes: Set<string>; browser: boolean };
 const memo = new Map<string, Info>();
 function info(f: string): Info {
   const had = memo.get(f); if (had) return had;
   const s = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const imports = [...s.matchAll(/(?:^|\n)\s*(?:import|export)\s+(?!type\b)[^;'"]*?from\s*["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|(?:^|\n)import\s+["']([^"']+)["']/g)].map((m) => find(f, m[1] ?? m[2] ?? m[3])).filter((x): x is string => !!x);
   const reads = new Set([...s.replace(/storage\s*\.from\([^)]*\)/g, "").matchAll(/\.from\(\s*["']([a-z_]+)["']/g)].map((m) => m[1]).concat([...s.matchAll(/(?:\.rpc|pagedRpc(?:<[^(]*>)?)\(\s*(?:supabase,\s*)?["']([a-z_0-9]+)["']/g)].map((m) => `${m[1]}()`)));
-  const o = { imports: /^["']use server|import "server-only"/m.test(s) ? [] : imports, reads, browser: imports.includes(join(SRC, "lib/supabase.ts")) };
+  const writes = new Set([...s.matchAll(/\.from\(\s*["']([a-z_]+)["'](?:\s+as\s+\w+)?\s*\)\s*\.(insert|update|upsert|delete)\b/g)].flatMap((m) => (m[2] === "upsert" ? ["INSERT", "UPDATE"] : [m[2].toUpperCase()]).map((w) => `${m[1]} ${w}`)));
+  const o = { writes, imports: /^["']use server|import "server-only"/m.test(s) ? [] : imports, reads, browser: imports.includes(join(SRC, "lib/supabase.ts")) };
   memo.set(f, o); return o;
 }
 /** The permission that opens a page: PagePermissionGuard's, by where it is mounted. First match wins. */
@@ -28,13 +29,15 @@ const OPENS: [RegExp, string | null][] = [
   [/^\/lifecycle/, "lifecycle"], [/^\/membership|^\/match-ops\/members/, "membership"], [/^\/match-ops\/(player-chats|match-chats)/, "chats"], [/^\/match-ops/, "matchops"],
 ];
 const ROOT = join(SRC, "app/(internal)");
+const saves = new Set<string>();
 export const needs = new Map<string, Set<string>>(), why = new Map<string, Set<string>>();
 for (const p of files(join(SRC, "app")).filter((f) => /\/(page|layout|template)\.tsx$/.test(f))) {
   // A layout is drawn for everybody under it; the ones at the top are everybody's, so their reads count as "anyone".
   const path = (p.startsWith(ROOT) ? p.slice(ROOT.length) : p.slice(join(SRC, "app").length)).replace(/\/(page|layout|template)\.tsx$/, "") || "/", cap = OPENS.find(([r]) => r.test(path))?.[1] ?? "anyone";
   const seen = new Set<string>(), q = [p]; while (q.length) { const f = q.pop()!; if (seen.has(f) || f.includes("/app/api/")) continue; seen.add(f); q.push(...info(f).imports); }
   const handed = [...seen].some((f) => HANDERS.some((h) => f.endsWith(`/${h}`)));
-  for (const f of seen) if (info(f).browser || (handed && HANDED.some((h) => f.endsWith(`/${h}`)))) for (const r of info(f).reads) {
+  for (const f of seen) if (info(f).browser || (handed && HANDED.some((h) => f.endsWith(`/${h}`)))) for (const w of (info(f).writes.forEach((x) => saves.add(x)), info(f).reads)) {
+    const r = w;
     (needs.get(r) ?? needs.set(r, new Set()).get(r)!).add(cap); (why.get(r) ?? why.set(r, new Set()).get(r)!).add(`${path} via ${f.split("/").pop()}`);
   }
 }
@@ -56,6 +59,14 @@ t.is("every database function a page calls is kept", fns.filter((f) => !calls.in
 const UNSEEN = ["crm_assignment_log", "crm_messages", "crm_thread_reads", "crm_threads", "paid_member_subscription"];
 t.is("nothing is on the list, or open to a permission, that no page needs",
   [...list].flatMap(([n, caps]) => (UNSEEN.includes(n) ? [] : caps.filter((c) => !needs.get(n)?.has(c)).map((c) => `${n} ${c}`))), []);
+
+/* 0305: what a page saves itself. The ops_plan_* functions save with the caller's rights, so what they touch counts too. */
+const keepWrites = new Set([...readFileSync("supabase/migrations/0305_no_unused_writes.sql", "utf8").matchAll(/^ {2}\('([a-z_]+)', '\{([A-Z,]+)\}'\)[,;]$/gm)].flatMap((m) => m[2].split(",").map((w) => `${m[1]} ${w}`)));
+const FN_SAVES = ["plan_cities INSERT", "field_goal_rows INSERT", "field_goal_rows UPDATE", "field_goal_rows DELETE", "field_goal_plan INSERT", "field_goal_plan UPDATE", "field_goal_targets UPDATE"];
+t.yes("control: pages were seen saving, and the list was read", saves.size > 50 && keepWrites.size > 50, `${saves.size} ${keepWrites.size}`);
+t.is("every save a page makes itself is on 0305's list", [...saves].filter((w) => !w.startsWith("app_users ") && !keepWrites.has(w)), []);
+t.is("nothing on it that no page saves", [...keepWrites].filter((w) => !saves.has(w) && !FN_SAVES.includes(w)), []);
+t.is("no copy of MatchDay can be changed by a sign-in", [...keepWrites].filter((w) => /^(mdapi|stripe|crm)_/.test(w)), []);
 
 /* ONE-CITY ACCOUNTS (Warsaw, the city managers) read no table themselves. The pages they can open: the Match Ops layout's own
  * list for a city manager, the confined rail, the city pages and 2026 Daily Matches. */

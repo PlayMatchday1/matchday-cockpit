@@ -62,6 +62,11 @@ export function isConfined(row: ConfinableRow | null | undefined): boolean {
   return raw.length > 0;
 }
 
+/** Whose name an account held to `city` may see: somebody of that city, or somebody held to none. */
+export function worksWith(person: ConfinableRow, city: string | null): boolean {
+  return !isConfined(person) || (city !== null && confinedCity(person) === city);
+}
+
 /** The display name for the confined city — "Warsaw" for WAW. */
 export function confinedCityName(row: ConfinableRow | null | undefined): string | null {
   const id = confinedCity(row);

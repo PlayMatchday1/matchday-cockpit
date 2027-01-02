@@ -18,6 +18,7 @@
 //
 // Response: { thread: <updated row>, assignee: <app_users row | null> }
 
+import { worksWith } from "@/lib/cityConfinement";
 import { isOpsLead } from "@/lib/opsLead";
 import { cancelPendingBotReply } from "@/lib/autoSendCancel";
 import { authenticateCrm } from "@/lib/crmAuth";
@@ -127,6 +128,7 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
         { status: 403 },
       );
     }
+    if (auth.confinedCity && !worksWith(op.data, auth.confinedCity)) return Response.json({ error: "That person works in another city." }, { status: 403 });
     assignee = {
       id: op.data.id as string,
       email: op.data.email as string,

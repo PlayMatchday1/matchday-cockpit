@@ -8,9 +8,10 @@ import { checks, fakeSupabase } from "./lib-fake-supabase";
 
 const people = [
   { id: "admin", email: "admin@x.test", full_name: "Admin", is_admin: true },
-  { id: "cm", email: "cm@x.test", full_name: "Austin manager", is_city_manager: true, city_identifier: "ATX", can_access_matchops: true },
-  { id: "waw", email: "waw@x.test", full_name: "Warsaw operator", city_identifier: "WAW", can_access_matchops: true, can_manage_players: true, can_edit_warsaw_members: true },
+  { id: "cm", email: "cm@x.test", full_name: "Austin manager", is_city_manager: true, city_identifier: "ATX", can_access_matchops: true, can_access_chats: true },
+  { id: "waw", email: "waw@x.test", full_name: "Warsaw operator", city_identifier: "WAW", can_access_matchops: true, can_manage_players: true, can_edit_warsaw_members: true, can_access_chats: true },
   { id: "lead", email: "lead@x.test", full_name: "Ops lead", is_ops_lead: true },
+  { id: "lost", email: "lost@x.test", full_name: "Lost", city_identifier: "XYZ", can_access_chats: true },
   { id: "staff", email: "staff@x.test", full_name: "Staff", can_access_home: true, can_access_matchops: true, can_access_finance: true },
 ];
 const sb = fakeSupabase(people), t = checks("app-users-writers");
@@ -48,6 +49,13 @@ async function main() {
   const { GET } = await import("../src/app/api/staff/route");
   const names = async (who: string) => ((await (await GET(new Request("https://x.test/api/staff", { headers: { authorization: `Bearer tok-${who}` } }))).json()) as { staff: object[] }).staff;
   t.is("staff names: an account held to one city gets ids and names", [...new Set((await names("waw")).flatMap((x) => Object.keys(x)))], ["id", "full_name"]);
+  t.is("  only of its own city and of people with no city", (await names("waw")).map((x) => (x as { id: string }).id).sort(), ["admin", "lead", "staff", "waw"]);
+  t.is("  control: other staff see everybody", (await names("staff")).length, 6);
+  const { GET: ops } = await import("../src/app/api/crm/operators/route");
+  const offered = async (who: string) => { const r = await ops(new Request("https://x.test/api/crm/operators", { headers: { authorization: `Bearer tok-${who}` } })); return r.ok ? ((await r.json()) as { operators: { id: string }[] }).operators.map((x) => x.id).sort() : r.status; };
+  t.is("chat assign list: Warsaw is not offered the Austin manager", await offered("waw"), ["admin", "lead", "waw"]);
+  t.is("  control: an admin is", await offered("admin"), ["admin", "cm", "lead", "lost", "waw"]);
+  t.is("  an account held to an unknown city gets nothing", await offered("lost"), 403);
   t.is("  other staff also get what the pickers use", [...new Set((await names("staff")).flatMap((x) => Object.keys(x)))], ["id", "full_name", "email", "is_admin", "can_access_home"]);
   t.done();
 }

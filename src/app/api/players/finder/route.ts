@@ -24,7 +24,7 @@ import { authenticateMatchOpsRead } from "@/lib/matchOpsAuth";
 import { syncMdapiUsers, mdapiUsersLogPatch } from "@/lib/mdapiUsersSync";
 import { runWithLog } from "@/lib/syncLogging";
 import { assertScope } from "@/lib/cityConfinement";
-import { cityNameFor, resolveCityScope } from "@/lib/cityScope";
+import { cityIdentifierForLabel, cityNameFor, resolveCityScope } from "@/lib/cityScope";
 
 export const runtime = "nodejs";
 /* Refresh does source-sync (0.6s measured) + rebuild + the page reads. The rebuild was 3.1s when
@@ -498,7 +498,8 @@ export async function GET(req: Request) {
       // other filters.
       noHomeCity: Number(s.no_home_city ?? 0),
       // Every field that has hosted a match, with its city, so the Field select can narrow to it.
-      fields,
+      // The whole network's pitches is another city's data to an account held to one.
+      fields: boundary ? fields.filter((f) => cityIdentifierForLabel(f.city) === boundary) : fields,
       // WHAT THE SERVER ACTUALLY APPLIED, not what was asked for. The client lights its controls
       // from this, so a preset overridden by a range cannot stay lit, and a play window suppressed
       // by History = never played is visibly suppressed rather than quietly ignored.

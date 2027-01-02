@@ -14,7 +14,7 @@ import "server-only";
 
 import { timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { confinedCity, assertConfinedRoute } from "./cityConfinement";
+import { confinedCity, assertConfinedRoute, isConfined, CONFINED_ERROR } from "./cityConfinement";
 import { applyViewAs, viewAsToken, VIEW_AS_ADMINS_ONLY } from "./viewAs";
 import { isOpsAdmin, withOpsLead } from "./opsLead";
 
@@ -141,6 +141,8 @@ export async function authenticateCrm(req: Request): Promise<CrmAuthResult> {
   // THE CITY BOUNDARY. Chats is one of the six a confined account keeps, so this does not refuse —
   // it hands the route the scope it must push into its query.
   const scopeCity = confinedCity(row);
+  // Held to a city the Clubhouse does not know: nothing, never every city.
+  if (isConfined(row) && !scopeCity) return { ok: false, status: 403, error: CONFINED_ERROR };
   // Chats is one of the six, but /api/crm/* is not the only thing this gate opens.
   const routeCheck = assertConfinedRoute(row, req.url);
   if (!routeCheck.ok) return { ok: false, status: routeCheck.status, error: routeCheck.error };
