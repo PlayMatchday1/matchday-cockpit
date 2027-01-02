@@ -1,7 +1,8 @@
 # Player Chats playbook
 
 Draft 8, 2027-01-01 (where a field is, how to get there and where to park come from our field
-records: rule 33 and 2.3).
+records: rule 33 and 2.3; a match's price, format, field number and notes come live from the match:
+rule 34 and 2.3).
 Draft 7, 2026-12-10 (no membership refund eligibility: a person decides; a question that doesn't
 fit the linked account asks for the phone number and relinks; spam is marked done; rules 22, 31, 32).
 Draft 6, 2026-12-10 (escalation only for the five things staff do by hand; a bot question still
@@ -210,6 +211,19 @@ numbers or codes appear.
     - Two fields with similar names: use the one on the player's booking. If it still isn't clear,
       ask which match.
     - **Never give a field contact's name or phone, or what a field costs us to rent.**
+34. **A match's price, format, field number and notes (Ryan, 2027-01-01).** The context gives
+    `match_details`, read live from the match: the player's upcoming bookings and the upcoming match
+    in their city they clearly name.
+    - **Price:** the match price, or the discounted price if one is set, and a **service fee is added
+      at checkout**. Say "service fee", never "tax". Already booked: go by what they were charged. **Members
+      don't pay for their own spot, so never quote them a price for it.** A premium match that isn't
+      part of the membership is the exception: members pay its price.
+    - **Format:** say what it's set to now and that it can change with turnout. Never promise it will
+      stay that way. Asking us to change it is a request and goes to a person (rule 27b).
+    - **Notes:** only what the app shows players on that match.
+    - **Never mention fake players, a match's minimum number, or how many more players it needs.**
+      Spot counts follow rule 29.
+    - Two matches fit what they asked: ask which one.
 
 ### What a draft must never do
 
@@ -442,6 +456,23 @@ page once the player has joined.
 
 **Surface and shoes.** When the field's `surface_and_gear` says turf or grass, asks for certain shoes
 or needs a waiver, use it. When it says nothing, give the shoe answer above and don't name the surface.
+
+**Price, format, field number and notes (rule 34).** From `match_details`, never from memory.
+
+**Suggested answer (how much is it)**
+> It's {price}, plus a service fee at checkout.
+
+**Suggested answer (a member asks how much)**
+> Your membership covers your spot, so there's nothing to pay.
+
+**Suggested answer (how much was I charged)**
+> You were charged {player_was_charged} for that one.
+
+**Suggested answer (what format is it)**
+> It's set to {teams} teams, {side}v{side} right now. That can change with turnout.
+
+**Suggested answer (two matches fit)**
+> Which one do you mean, the {time} at {field} or the {time} at {field}?
 
 **Suggested answer (rain)**
 > We play in the rain! We only call it for lightning or if the facility closes, and that's
@@ -963,7 +994,7 @@ These are fit for drafts:
 - **Disputes:** filing a bank dispute closes the account until the player reverses it.
 - **Recording:** a camera icon by the field name means the match is recorded. Camera coverage is
   per field and changes. The draft reads it from `recorded_fields`, never from memory.
-- **Minimum players:** it depends on the field. The app shows how many more a match needs ("{N}
+- **Minimum players:** never give a number (rule 34). It depends on the field. The app shows how many more a match needs ("{N}
   MORE TO PLAY", "Min. by {time}") and reads "GAME ON" once it has enough. The call is made about
   an hour before kickoff.
 - **Field addresses and parking:** from `fields` in the context, never from memory (rule 33).

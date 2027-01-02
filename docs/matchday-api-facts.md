@@ -11472,3 +11472,17 @@ As the Austin test manager, on ZZ match 14256, the backend read straight after e
 - **A local script that queues MatchDay reads must start each timeout when it sends.** The gate's 15 s staff timeout
   starts before a wrapped `fetch` runs, so a 2 s queue of 11 requests timed itself out and opened the staff breaker, in
   that process only (`mdapiGate.ts`: staff is per instance).
+
+## A match's price, format, field number and notes, for the support bot (2027-01-01)
+
+- **Read live, one `GET /admin/matches/{id}` per match** (`aiDraftDeps.loadMatchRecords`): at most 3 of the player's
+  upcoming bookings plus the one match they named. Our copy (`mdapi_matches`) only picks which match.
+  `aiDraftMatches.toMatchRecord` names what reaches the model; the same answer carries `minPlayerCount`,
+  `fakeSpotLeft*`, `fakeNeeded*`, `_count.fakePlayers`, `managerIntro`, `ownNotes` and the host, and none are copied.
+- **The app prints the format as teams and a side** ("2 TEAMS · 12v12": `maxPlayerCount` over the team count,
+  `pageContent.ts:262`, frontend-193) and the notes as `notes` then each line of `description` (`matchNotes.ts notesFor`).
+- **Our copy's 574 upcoming matches, 2027-01-01:** `normalPrice` null on all (no discount is on), `notes` and `ownNotes`
+  empty on all (the notes are in `description`), `fieldNumber` set on 40 (the rest carry it in the name or not at all),
+  `isFreeMember` false on 20 (PARMER 16, Bemowo 3, Warszawianka 1). `currency` is `pln` on the 4 Warsaw matches: 3900 is 39 PLN.
+- **Two Katy waiver links, one waiver** (both opened 2027-01-01, HTTP 200): `katyisc.com/waiver` is the "Find your waiver"
+  page and links to `/waiver-form`, the form itself, whose Group Waiver list has MatchDay. Nothing was submitted.

@@ -27,6 +27,7 @@ import { membershipChargeFromMirror, priorMembershipRefundAny } from "@/lib/memb
 import { loadGuestPassFacts } from "@/lib/guestPassLoad";
 import { decideGuestPass } from "@/lib/guestPass";
 import { loadReceiptItems } from "@/lib/receiptsStripe";
+import { toMatchRecord, type MatchRecord } from "@/lib/aiDraftMatches";
 import { bookingFor, type RosterRow } from "@/lib/creditMatch";
 import { creditedMatchIds } from "@/lib/creditMatchServer";
 import { toFieldRecord, type FieldRecord } from "@/lib/aiDraftFields";
@@ -280,7 +281,7 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
           ctxIn.matches = p.matches.map((m) => ({
             fieldId: m.matchId != null ? where.get(m.matchId)?.id ?? null : null, fieldName: m.matchId != null ? where.get(m.matchId)?.name ?? null : null,
             name: m.name, startDate: m.startDate, startDateUtc: m.startDateUtc, state: m.state,
-            price: m.price, charged: m.charged, creditUsed: m.credit ?? null, playerCancelledAt: m.playerCancelledAt,
+            price: m.price, charged: m.charged, creditUsed: m.credit ?? null, paidStatus: m.paidStatus ?? null, playerCancelledAt: m.playerCancelledAt,
             matchId: m.matchId ?? null, cutShort: m.matchId != null ? cut.get(m.matchId) ?? null : null,
             cancelReason: m.matchId != null ? why.get(m.matchId) ?? null : null,
             activeSpots: bookingOf(m.matchId)?.spots ?? null, bookingRows: bookingOf(m.matchId)?.rows ?? null,
@@ -321,7 +322,7 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
     async loadScheduleRows({ fromWall, toWall }) {
       const r = await supabase
         .from("mdapi_matches")
-        .select("api_id, field_title, start_date, start_date_utc, city_identifier, is_cancelled, player_count, max_player_count")
+        .select("api_id, name, field_title, start_date, start_date_utc, city_identifier, is_cancelled, player_count, max_player_count")
         .gte("start_date", fromWall)
         .lt("start_date", toWall)
         .is("deleted_at", null)
@@ -396,6 +397,14 @@ export function draftDataDeps(args: DraftDataArgs): DataDeps {
       const rows = Array.isArray(r) ? r : r.data;
       if (!Array.isArray(rows) || !rows.length) throw new Error("the field list came back empty");
       return rows.map(toFieldRecord).filter((f): f is FieldRecord => f != null);
+    },
+
+    // THE MATCHES THEMSELVES, live: one GET per match, at most four (aiDraftMatches.pickMatches). One that can't be
+    // read is left out, and the reply points to the match page for it. toMatchRecord names what may be told.
+    async loadMatchRecords(ids) {
+      const got = await Promise.allSettled(ids.map((id) => apiGet<unknown>(ENV, `/admin/matches/${id}`)));
+      for (const g of got) if (g.status === "rejected") console.error("[ai-draft] match unreadable", g.reason instanceof Error ? g.reason.message.slice(0, 160) : "unknown");
+      return got.map((g) => (g.status === "fulfilled" ? toMatchRecord(g.value) : null)).filter((m): m is MatchRecord => m != null);
     },
 
     loadImage: (messageId, storagePath) => loadDraftImage(supabase, messageId, storagePath),

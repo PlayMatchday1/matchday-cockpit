@@ -92,6 +92,8 @@ export function buildClock(args: { now: number; tz: string; latestPlayerMsgIso: 
 export type ScheduleRow = {
   api_id: number;
   field_title: string | null;
+  /** The match's own name ("NEMP - Field 12"), for telling two at one field apart. */
+  name?: string | null;
   start_date: string | null; // wall clock
   start_date_utc: string | null; // instant
   city_identifier: string | null;

@@ -27,6 +27,7 @@ import { STILL_BOOKED, SEVERAL_SPOTS, ALREADY_CREDITED, promisesCredit } from "@
 import { receiptsForModel, receiptReplyProblem, RECEIPT_CATEGORY, RECEIPT_PERSON_LEAD, RECEIPT_NOT_RUN, RECEIPT_NO_ACCOUNT, asksAboutTax, TAX_QUESTION_REASON, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptLinksIn, receiptSendProblem, type ReceiptAnswer } from "@/lib/receipts";
 import { stallPhrase, waitingOnLookup, complainsCutShort, WAITING_ON_LOOKUP, NOT_MARKED_CUT_SHORT, type CutShort } from "@/lib/aiDraftPolicy";
 import { LIVE_PLAYER_LINE } from "@/lib/liveMatchAlert";
+import { matchReplyProblem, withoutMatchPrices, NO_MATCHES, type DraftMatches } from "@/lib/aiDraftMatches";
 import { fieldReplyProblem, givesAddress, NO_FIELDS, type DraftFields } from "@/lib/aiDraftFields";
 
 // THE ONE PLACE THE MODEL IS NAMED: the drafts (aiDraftDeps.callModel) and the teaching calls (botTeach.ts) read it.
@@ -173,6 +174,8 @@ export type DraftMatchIn = {
   charged: number | null; // cents
   /** Cents of the player's own credit this booking used at checkout. Absent or null: not known. */
   creditUsed?: number | null;
+  /** The booking row's paidStatus. WAITING is a checkout that never settled, so not a booking. */
+  paidStatus?: string | null;
   playerCancelledAt: string | null;
   /** The match id, for the cut-short mark. */
   matchId?: number | null;
@@ -243,6 +246,8 @@ export type DraftContextIn = {
   paymentRule?: PaymentRule;
   /** Where their fields are and where to park (aiDraftFields). Omitted = not read. */
   fields?: DraftFields;
+  /** Their upcoming matches as the match page shows them, read live (aiDraftMatches). Omitted = not read. */
+  matchDetails?: DraftMatches;
 };
 
 // One field in the player's city with a camera on at least one match. Read from the camera marker
@@ -281,6 +286,9 @@ export function unconfirmedReason(c: Pick<DraftContextIn, "linked" | "accountCou
   return c.accountCount != null && c.accountCount > 1 ? `Number is on ${c.accountCount} accounts.` : "Number is on more than one account.";
 }
 
+/** Is this account a member right now? */
+export const isMemberNow = (c: Pick<DraftContextIn, "isMember" | "membership">) =>
+  c.isMember === true || (c.membership != null && /active|added_from_admin/i.test(c.membership.status ?? "") && !c.membership.canceledAt);
 
 export function buildDraftContext(c: DraftContextIn) {
   if (!accountConfirmed(c)) {
@@ -298,6 +306,8 @@ export function buildDraftContext(c: DraftContextIn) {
       payment_rule: c.paymentRule ?? "unknown",
       // A field's address is not an account fact: runDraft gives only the fields this player named.
       fields: c.fields ?? NO_FIELDS,
+      // Nor is what a match costs or its format: only the match this player named, and never a booking.
+      match_details: c.matchDetails ?? NO_MATCHES,
       guest_pass: c.guestPass ? guestPassForModel({ kind: "ask_phone" }) : null,
       // A receipt is never sent to an account we can't confirm, whatever was worked out: a person.
       receipts: c.receipts ? receiptsForModel({ kind: "person", reason: RECEIPT_NO_ACCOUNT }) : null,
@@ -306,7 +316,7 @@ export function buildDraftContext(c: DraftContextIn) {
       membership_rule_today: cancelPolicyFor(null, c.nowMs ?? Date.now()),
     };
   }
-  const member = c.isMember === true || (c.membership != null && /active|added_from_admin/i.test(c.membership.status ?? "") && !c.membership.canceledAt);
+  const member = isMemberNow(c);
   // ONE COURTESY CREDIT PER ACCOUNT, LIFETIME (rule 5). Unknown (the read failed) is NOT eligible:
   // no courtesy on a guess. Members stay out: they pay nothing per match, so there is nothing to credit.
   const courtesyEligible = c.linked && c.priorCourtesyCredit === false && !member;
@@ -359,6 +369,7 @@ export function buildDraftContext(c: DraftContextIn) {
     known_cities: c.knownCities ?? [],
     payment_rule: c.paymentRule ?? "unknown",
     fields: c.fields ?? NO_FIELDS,
+    match_details: c.matchDetails ?? NO_MATCHES,
     guest_pass: guestPassForModel(c.guestPass),
     receipts: receiptsForModel(c.receipts),
   };
@@ -401,18 +412,28 @@ How to write the reply:
 - SAVED ANSWERS, when present, are Ryan's own answers to questions the bot asked him. They're policy: use them like the playbook.
 - WHERE A FIELD IS, HOW TO GET THERE, WHERE TO PARK (Ryan, Jan 1 2027): answer from fields in PLAYER CONTEXT. fields.list has the fields of their upcoming and recent matches (their_matches) and any field they named, read from our records just now, so on an address or parking it beats SAVED ANSWERS and PAST STAFF ANSWERS. Category logistics, request_kind "question". Give the address with its zipcode and what parking_note says (shorten a long one; if it only says parking is at the field, say that), and tell them to open the match in the app and tap Directions. Use walking_steps when they ask about the way in, a gate or an entrance. This reply may run to 40 words.
   - Something missing from a field's entry (no parking_note, no address): leave it out and say nothing about it being missing. Never say an address or parking isn't recorded, isn't listed or that you don't have it.
-  - Something the entry doesn't cover (which gate, which lot, which field number): give what it does have and say the match chat is the place to ask (it opens once they've joined the match). This is next_step "answer", never a bot_question. A locked gate, no lights or nobody there is a problem happening now, not this.
+  - Something the entry doesn't cover (which gate, which lot): give what it does have and say the match chat is the place to ask (it opens once they've joined the match). This is next_step "answer", never a bot_question. A locked gate, no lights or nobody there is a problem happening now, not this.
   - Which field: the one they named, else the one their upcoming match is at. If fields.unclear_which lists names, or they have upcoming matches at different fields and it isn't clear which they mean, next_step "ask_player" and ask which match, naming the choices. Never pick one, and give no address yet.
   - If fields.readable is false, or the field they mean isn't in fields.list, tell them to open the match in the app: the field is on the match page, and Directions opens it in maps.
   - surface_and_gear is what our records say about the surface, shoes or a waiver. Use it for those questions only, never for a format, a time or a price. If it's missing, go by the playbook and don't name the surface.
   - Never give a name or phone number for anyone at a field, and never say what a field costs us or what renting it costs.
+- WHAT A MATCH COSTS, ITS FORMAT, ITS FIELD NUMBER, ITS NOTES (Ryan, Jan 1 2027): answer from match_details in PLAYER CONTEXT, read live just now: their upcoming bookings and the match they named (asked_about true is the one they mean). On these facts it beats SCHEDULE, recent_matches, SAVED ANSWERS and PAST STAFF ANSWERS. request_kind "question", category "booking" for a price and "logistics" for the rest.
+  - If unclear_which lists matches, two or more fit what they asked: next_step "ask_player" and ask which one, naming two or three of them, or asking for the day and field when there are more. Give no price, format, number or note yet. This is only for these questions: where a field is and where to park follow fields.
+  - PRICE, a match they haven't booked: give price and say a service fee is added at checkout. discounted true means price is already the discounted one: give it, and don't add a second number. Write the currency as it is there (39 PLN is not $39). It is a "service fee", never a tax, and never say how much the fee is. members_play_free true: we don't know their account, so add that members play it free.
+  - PRICE, a match they booked (booked_by_player true): go by player_was_charged, for all spots_booked together. Never quote what the match costs now as what they paid. No player_was_charged there: say nothing about the amount and point to the match in the app.
+  - own_spot "covered by their membership": they don't pay for their own spot. Say their membership covers it and give no amount. guest_price is only for when they ask about bringing someone: give it, with the service fee at checkout. A member with no own_spot and a price on that match does pay: that match isn't part of the membership.
+  - FORMAT: say what format_now says it's set to right now and that it can change with turnout. Never promise it stays that way, and never work a format out from max_players. Asking us to change it is still A REQUEST TO CHANGE A MATCH.
+  - field_number is the field to go to. None there: say the match chat is the place to ask, never a bot_question.
+  - notes_in_app is what the app shows players on that match (arrival, rules, age, waivers). Use the line that answers them, in your own words, and nothing that isn't there.
+  - Never mention fake players, a match's minimum number, or how many more players it needs. Spot counts keep following OPEN SPOTS.
+  - A match they ask about that isn't in list, or readable false: give no price, format, number or note for it. Tell them the match page in the app shows it.
 - PAST STAFF ANSWERS, when present, are real questions from OTHER players that look like this one, each with how a person on the team answered. Use them for how things work (rules, app steps, what's true at a field), as long as they don't contradict the playbook or SAVED ANSWERS, which win. Never take an account fact from them (an amount, date, match, code or name belongs to that other player), and never repeat a one-off exception, courtesy credit or refund a person gave there.
 - EXAMPLES OF HOW THE TEAM WRITES, when present, show length and voice only. Copy how they sound. Never take a fact, amount, date, match or name from them.
 - POLICY QUESTIONS ARE ANSWERED FOR EVERYONE (Ryan, 2026-11-29). How membership billing and cancelling works, how booking, credits, guests, spot swaps and cancels work, how refunds and payments work: these rules are the same for every player, so answer them even when account_confirmed is false. For membership, membership_rule_today gives today's real dates (if they cancel today: charged_again, charge_date, last_day_to_play; and cancel_by, skips_charge_on). Use category "policy" for a question about how something works that no other category fits, and set request_kind to "question". Only a request to DO something to a specific account (a refund, a credit, changing or cancelling a membership for them, a dispute, a charge to look into) is request_kind "action": that one escalates, or asks for the phone number on the account first if it isn't confirmed.
 - Answer what you can before you ask. If PLAYER CONTEXT says account_confirmed is false, we don't know which account is writing: state no account facts at all (no credits, bookings, membership, strikes or matches, and nothing about what happened to their booking). The rules themselves are not account facts, so still explain the rule that applies to what they asked (for example, a cancel more than 24 hours before kickoff goes back to their account automatically as credit), then ask for the phone number on their MatchDay account (it's in their profile in the app; never ask for an email). Don't make them wait a round trip just to learn the policy. When a player sends the phone number on their account and it matches exactly one account, the system links it before you write, so PLAYER CONTEXT already has their account: answer their real question in this reply. If account_confirmed is still false after they sent a number, answer the rule part of what they asked and ask once more for the phone number on their account; escalate (needs_person "account_access") only when they can't get into their account at all.
 - Time matters. CLOCK says what time it is now and when the player wrote. Read "today", "tonight" and "tomorrow" from when the PLAYER wrote, not from now. If what they asked about has already happened, say so kindly and point to the next real option.
 - Never work out how long ago a match was, or say a video should be up by now, unless the context gives that match's date and time. If it doesn't, ask the player which match.
-- SCHEDULE lists the real matches at the field they named (or in their city). Quote match times ONLY from SCHEDULE. Never state a match time that isn't there. If SCHEDULE is empty or missing what they need, ask the player which field and day, or point them to the app for times.
+- SCHEDULE lists the real matches at the field they named (or in their city). Quote match times ONLY from SCHEDULE and match_details. Never state a match time that isn't there. If neither has what they need, ask the player which field and day, or point them to the app for times.
 - Apologize only when we actually caused a problem: a match we cancelled, a mistake on our side, or a wait over 24 hours (CLOCK says reply_is_very_late is true; then open with a short, natural sorry for the wait). Never open with an apology by default, and never apologize for a wait under 24 hours. (Separately, never apologize for how long a video takes.)
 - When a player asks for a refund, give the credit answer directly and positively: where the money goes (their MatchDay account, as credit) and how they use it (it applies automatically on their next booking). Don't escalate on the first ask. Escalate (flag "escalate" and "refund_pushback", needs_person "refund") only if they push back after hearing it.
 - payment_rule in PLAYER CONTEXT says when players in this chat's city are charged. "at_join": a player who joins a match with open spots is charged when they join, whether or not the match has reached its minimum. "when_match_makes": that city charges only once a match makes (use the playbook's answers written for that setting). "unknown": state neither, and say the Match Review screen shows it before they pay. Unless payment_rule is "when_match_makes", never say or imply that a player only pays if the match makes. The only joins not charged at the join are the full match waitlist and a tournament that is still building: those charge when the player gets a spot.
@@ -779,6 +800,9 @@ export function guardDraft(raw: DraftOutput, ctx: GuardCtx): GuardResult {
   // A FIELD'S CONTACT AND WHAT IT COSTS US never reach a player (Ryan, 2027-01-01).
   const leak = texts.map((t) => fieldReplyProblem(t, output.category, ctx.playerTexts)).find(Boolean);
   if (leak) return { ok: false, error: `${leak} Not shown.` };
+  // FAKES, MINIMUMS, HOW MANY MORE WE NEED, a tax, or a price for a member's own spot (Ryan, 2027-01-01).
+  const mp = texts.map((t) => matchReplyProblem(t, ctx.context?.match_details ?? NO_MATCHES)).find(Boolean);
+  if (mp) return { ok: false, error: `${mp} Not shown.` };
   const moved = texts.map(movePromise).find(Boolean);
   if (moved) return { ok: false, error: `Draft said we'd move the player ("${moved}"). Players swap their own spot from View Teams. Not shown.` };
   if (ctx.nearKickoff && texts.some(statesSpotCount)) return { ok: false, error: "Draft stated a spot count for a match within 3 hours of kickoff. Not shown." };
@@ -1477,7 +1501,7 @@ export function decideAutoSend(draft: DecisionDraft, ctx: DecisionContext, confi
   // A membership POLICY answer to an unknown account may name any date: there are no account dates to state
   // (the context carries none), so a date there is the rule worked out, like "cancel on Nov 30" for "the 30".
   const policyAnswer = draft.category === "membership_billing" && draft.request_kind === "question" && !draft.action;
-  if (!ctx.context.account_confirmed && statesAccountFact(draft.reply, ruleDates(ctx.context), policyAnswer)) return human("The account is unconfirmed and the reply states an account fact.");
+  if (!ctx.context.account_confirmed && statesAccountFact(withoutMatchPrices(draft.reply, ctx.context.match_details), ruleDates(ctx.context), policyAnswer)) return human("The account is unconfirmed and the reply states an account fact.");
   // DRAFT ONLY (the dial's middle setting): a person sends it. The rest is still worked out, so the review
   // can show what the agent would have done with the category on (Ryan 2026-11-08: one day on draft only).
   // A question in a human-only category is a policy question for the dial: "policy" decides whether it sends.

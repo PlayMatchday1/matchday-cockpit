@@ -319,6 +319,9 @@ const NODE_SUITES = [
   // Where a field is and where to park (aiDraftFields.ts): the right one of two similar names, nothing said about
   // a missing parking note, and never a field's contact, phone or rental rate in a reply.
   "scripts/field-info-test.ts",
+  // A match's price, format, field number and notes (aiDraftMatches.ts): the discounted price, never a price for
+  // a member's own spot, the right one of two that night, and never fakes, minimums or staff notes in a reply.
+  "scripts/match-info-test.ts",
   // A bot credit is for one match (creditMatch.ts): never for an upcoming match the player is still booked in,
   // never on a price that matches a different match, one credit per match, and the booking re-read before the write.
   "scripts/credit-match-test.ts",

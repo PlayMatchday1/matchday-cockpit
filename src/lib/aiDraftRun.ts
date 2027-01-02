@@ -21,7 +21,7 @@ import { savedAnswersForModel } from "@/lib/botQuestions";
 import {
   buildDraftContext, buildDraftRequest, CONTEXT_MATCHES, capReached, draftCostUsd, draftEligibility, guardDraft,
   monthStartUtcIso, parseDraftOutput, finalStaffNotes, MONTHLY_CAP_USD, SKIP_REASON_TEXT, AI_DRAFT_MODEL,
-  accountConfirmed, unconfirmedReason, extractPhoneNumbers, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
+  accountConfirmed, isMemberNow, unconfirmedReason, extractPhoneNumbers, decideLinkSuggestion, staffRepliesConfirmAccount, isStaffReply, selectExamples, imagesToAttach,
   pastExchanges, selectPastAnswers, type PastMsg,
   type PaymentRule, type DraftContext, type DraftContextIn, type DraftImage, type DraftMsg, type DraftOutput, type DraftRequest, type SkipReason, type LinkSuggestion,
 } from "@/lib/aiDraftModel";
@@ -36,6 +36,7 @@ import { guestCodeToFill, type GuestPassAnswer } from "@/lib/guestPass";
 import { asksForReceipt, asksForMembershipReceipt, MEMBERSHIP_RECEIPT_REASON, receiptAccess, fillReceiptLinks, receiptRefsIn, receiptNote, RECEIPT_MANY_ACCOUNTS, RECEIPT_NOT_RUN, RECEIPT_UNREADABLE, type ReceiptAnswer, type ReceiptItem } from "@/lib/receipts";
 import { staffConfirmedMembership } from "@/lib/aiDraftAction";
 import { fieldsForDraft, isPlaceQuestion, type FieldRecord } from "@/lib/aiDraftFields";
+import { matchesForDraft, matchTimeSources, pickMatches, upcomingBookings, type MatchRecord } from "@/lib/aiDraftMatches";
 
 export const SCHEMA_FAILED_STOP = "schema_enforcement_failed";
 export const SCHEMA_FAILED_MESSAGE = "The draft didn't come back in the agreed shape (the model said so itself). Try Regenerate.";
@@ -169,6 +170,8 @@ export type DraftDeps = {
   /** Our field records, read now and already cut down (aiDraftFields.toFieldRecord). Throws when unreadable.
    *  Optional: without it, or on a failed read, the bot points to the match page. */
   loadFields?: () => Promise<FieldRecord[]>;
+  /** These matches, read live now and already cut down (aiDraftMatches.toMatchRecord). One that can't be read is left out. */
+  loadMatchRecords?: (ids: number[]) => Promise<MatchRecord[]>;
   /** Every non-deleted match whose WALL CLOCK start_date is in [fromWall, toWall), all cities. */
   loadScheduleRows: (window: { fromWall: string; toWall: string }) => Promise<ScheduleRow[]>;
   /** The category of this thread's latest categorized draft, if it has one. */
@@ -400,13 +403,29 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     console.error("[ai-draft] fields unreadable", e instanceof Error ? e.message.slice(0, 160) : e);
     return null;
   }) : null;
-  const fields = fieldsForDraft({
-    records, now, matches: accountConfirmed({ ...flags, confirmed: ctxIn.confirmed }) ? ctxIn.matches.slice(0, CONTEXT_MATCHES) : [],
-    texts: [elig.pending.map((m) => m.body ?? ""), texts],
-    cityCodes: [accountCity, thread.city_code],
-  });
+  const knownAccount = accountConfirmed({ ...flags, confirmed: ctxIn.confirmed });
+  const fieldArgs = { records, now, matches: knownAccount ? ctxIn.matches.slice(0, CONTEXT_MATCHES) : [], cityCodes: [accountCity, thread.city_code] };
+  const pendingTexts = elig.pending.map((m) => m.body ?? "");
+  const fields = fieldsForDraft({ ...fieldArgs, texts: [pendingTexts, texts] });
   ctxIn.fields = fields;
   keys = [...keys, `fields:${fields.readable ? fields.list.length : "unreadable"}`];
+
+  // THE MATCHES (Ryan, 2027-01-01): format, price, field number and notes, live from the match record, for their
+  // upcoming bookings and the one upcoming match in their city they clearly named.
+  const booked = knownAccount ? upcomingBookings(ctxIn.matches, now) : [];
+  const wroteAt = Date.parse(elig.basedOn.sent_at), firstAt = Date.parse(elig.pending[0]?.sent_at ?? elig.basedOn.sent_at);
+  const pick = pickMatches({
+    rows, booked, now, tz: playerTz ?? tzForCity(schedule.fieldCity) ?? FALLBACK_TZ, wroteAtMs: wroteAt, cityCodes: fieldArgs.cityCodes,
+    pending: pendingTexts.join("\n"),
+    earlier: msgs.filter((m) => m.direction === "inbound" && Date.parse(m.sent_at) < firstAt && Date.parse(m.sent_at) > firstAt - 86400e3).map((m) => m.body ?? "").join("\n"),
+    fieldsIn: (said) => {
+      const f = fieldsForDraft({ ...fieldArgs, texts: [[said]] });
+      return f.readable ? [...new Set([...f.list.filter((x) => x.named_by_player).map((x) => x.field), ...f.unclear_which])] : null;
+    },
+  });
+  const matchRecords = pick.ids.length && deps.loadMatchRecords ? await deps.loadMatchRecords(pick.ids).catch(() => [] as MatchRecord[]) : [];
+  ctxIn.matchDetails = matchesForDraft({ records: matchRecords, pick, booked, member: knownAccount && isMemberNow(ctxIn), accountConfirmed: knownAccount, now });
+  keys = [...keys, `match_details:${matchRecords.length}/${pick.ids.length}`];
 
   const context = buildDraftContext(ctxIn);
   const playbook = deps.playbook();
@@ -470,7 +489,7 @@ export async function runDraft(deps: DraftDeps): Promise<DraftResult> {
     imagesAttached: images.length > 0,
     appliedActions: await deps.appliedActions().catch(() => [{ kind: "credit" }, { kind: "issue_guest_code" }]),
     veryLate: clock.reply_is_very_late,
-    allowedTimeSources: [...schedule.entries.map((e) => e.when_local), ...msgs.map((m) => m.body ?? ""), playbook.text, ...(context.receipts?.payments ?? []).map((p) => ("kickoff_local" in p ? p.kickoff_local ?? "" : ""))],
+    allowedTimeSources: [...schedule.entries.map((e) => e.when_local), ...msgs.map((m) => m.body ?? ""), playbook.text, ...matchTimeSources(context.match_details), ...(context.receipts?.payments ?? []).map((p) => ("kickoff_local" in p ? p.kickoff_local ?? "" : ""))],
     guestPass: ctxIn.guestPass ?? null,
     receipts: ctxIn.receipts ?? null,
     nearKickoff: schedule.nearKickoff,
